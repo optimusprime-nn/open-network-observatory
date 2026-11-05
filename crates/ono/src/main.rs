@@ -6,6 +6,7 @@ mod demo;
 mod discovery;
 mod identify;
 mod log;
+mod metrics;
 mod monitor;
 mod net;
 #[cfg(windows)]
