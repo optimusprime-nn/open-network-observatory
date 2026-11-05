@@ -698,6 +698,7 @@ const FIELDS = {
     ['interval_minutes', 'num', 'Interval (minutes)', '0 = only when you press Scan now'], ['icmp', 'bool', 'ICMP ping'], ['tcp_ports', 'nums', 'TCP ports'],
     ['timeout_ms', 'num', 'Probe timeout (ms)'], ['workers', 'num', 'Parallel probes'], ['max_hosts', 'num', 'Maximum addresses per run'],
     ['reverse_dns', 'bool', 'Reverse DNS names'], ['arp', 'bool', 'Read ARP table'],
+    ['ipv6', 'bool', 'IPv6 addresses', 'Attach IPv6 addresses from the neighbor cache to discovered devices'],
     ['identify', 'bool', 'Fingerprint devices', 'MAC vendor, NetBIOS, mDNS, UPnP/SSDP, SSH and HTTP banners. For full vendor coverage put the IEEE oui.csv next to the database']],
   snmp: [['enabled', 'bool', 'SNMP discovery'], ['communities', 'secrets', 'Communities (v1/v2c)', 'Tried in order. Read-only communities are enough.'],
     ['timeout_ms', 'num', 'Timeout (ms)'], ['retries', 'num', 'Retries'], ['max_repetitions', 'num', 'GetBulk repetitions'], ['poll_minutes', 'num', 'Interface poll (minutes)']],

@@ -262,6 +262,19 @@ pub fn run_pass(
         }
     }
 
+    // IPv6: neighbors whose MAC belongs to a host found above (so scope still
+    // follows the configured IPv4 networks) add that device's IPv6 addresses.
+    if d.ipv6 {
+        let macs: std::collections::HashSet<_> = found.iter().filter_map(|o| o.mac).collect();
+        for (ip, mac) in net::ipv6_neighbors() {
+            if macs.contains(&mac) {
+                let mut o = HostObservation::new(ip, ObservationSource::LocalArp, now_ms() as u64);
+                o.mac = Some(mac);
+                found.push(o);
+            }
+        }
+    }
+
     // Multicast fingerprinting (mDNS, SSDP) also reveals hosts that ignore
     // ICMP and TCP probes; add in-scope responders.
     let (oui, mc) = if d.identify {

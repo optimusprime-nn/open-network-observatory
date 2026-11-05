@@ -156,6 +156,53 @@ pub fn parse_arp_a(text: &str) -> Vec<(IpAddr, Mac)> {
     out
 }
 
+/// IPv6 neighbor cache: (address, MAC) for global and unique-local
+/// addresses (link-local and multicast entries are skipped).
+pub fn ipv6_neighbors() -> Vec<(IpAddr, Mac)> {
+    let (program, args): (&str, &[&str]) = if cfg!(windows) {
+        ("netsh", &["interface", "ipv6", "show", "neighbors"])
+    } else if cfg!(target_os = "linux") {
+        ("ip", &["-6", "neigh", "show"])
+    } else {
+        ("ndp", &["-an"])
+    };
+    match std::process::Command::new(program).args(args).output() {
+        Ok(o) if o.status.success() => parse_ipv6_neighbors(&String::from_utf8_lossy(&o.stdout)),
+        _ => Vec::new(),
+    }
+}
+
+/// Parses netsh, `ip -6 neigh` and `ndp -an` output: any line with an IPv6
+/// address (zone suffix allowed) and a MAC address.
+pub fn parse_ipv6_neighbors(text: &str) -> Vec<(IpAddr, Mac)> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        if line.contains("INCOMPLETE") || line.contains("FAILED") || line.contains("Unreachable") {
+            continue;
+        }
+        let tokens: Vec<&str> = line.split_whitespace().collect();
+        let ip = tokens
+            .iter()
+            .find_map(|t| t.split('%').next()?.parse::<std::net::Ipv6Addr>().ok());
+        let mac = tokens.iter().find_map(|t| t.parse::<Mac>().ok());
+        if let (Some(ip), Some(mac)) = (ip, mac) {
+            let seg = ip.segments()[0];
+            let link_local = seg & 0xffc0 == 0xfe80;
+            if !link_local
+                && !ip.is_multicast()
+                && !ip.is_loopback()
+                && !ip.is_unspecified()
+                && mac.is_unicast()
+            {
+                out.push((IpAddr::V6(ip), mac));
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
 pub fn reverse_dns(ip: IpAddr) -> Option<String> {
     let name = dns_lookup::lookup_addr(&ip).ok()?;
     (name != ip.to_string()).then_some(name)
@@ -364,6 +411,31 @@ mod tests {
         assert_eq!(parse_arp_a(bsd).len(), 1);
         let proc = "IP address       HW type     Flags       HW address            Mask     Device\n10.0.0.1         0x1         0x2         00:0d:b9:aa:bb:cc     *        eth0\n";
         assert_eq!(parse_proc_arp(proc).len(), 1);
+    }
+
+    #[test]
+    fn ipv6_neighbor_parsing() {
+        let netsh = "Interface 7: Ethernet
+
+Internet Address                              Physical Address   Type
+--------------------------------------------  -----------------  -----------
+2001:db8::10                                  a4-2b-b0-11-22-33  Reachable
+fe80::1                                       a4-2b-b0-11-22-34  Stale
+ff02::1                                       33-33-00-00-00-01  Permanent
+";
+        let got = parse_ipv6_neighbors(netsh);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].0.to_string(), "2001:db8::10");
+        let linux = "2001:db8::20 dev eth0 lladdr 00:11:22:33:44:55 REACHABLE
+fd00::5 dev eth0  INCOMPLETE
+fd00::6 dev eth0 lladdr 00:11:22:33:44:66 STALE
+";
+        assert_eq!(parse_ipv6_neighbors(linux).len(), 2);
+        let bsd = "Neighbor                             Linklayer Address  Netif Expire    S Flags
+2001:db8::30                         00:0d:b9:aa:bb:cc     igb0 23h59m58s S R
+fe80::1%igb0                         00:0d:b9:aa:bb:cc     igb0 permanent R
+";
+        assert_eq!(parse_ipv6_neighbors(bsd).len(), 1);
     }
 
     #[test]
