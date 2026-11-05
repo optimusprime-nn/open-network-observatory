@@ -15,9 +15,12 @@ Source: `crates/ono-core/src/netflow/`. Status as of the phase-1 hardening work:
 | 9. Receive time kept beside exporter times | Collector receive time is stored; flow start/end derived from uptime when plausible |
 | 10. Sequence diagnostics with modular arithmetic and reorder window | Implemented: in-order, gap, late, duplicate, restart; wraparound tested |
 
-Not yet: IPFIX, sFlow, NetFlow v5, per-interface sampling scopes (sampling is tracked per
-exporter/source ID and sampler ID), and a cargo-fuzz harness (a deterministic mutation test runs
-in the unit tests).
+NetFlow v5, IPFIX and sFlow v5 are now decoded by the same `Decoder` (protocol detected per
+datagram); see [PROTOCOLS.md](PROTOCOLS.md) for their support, mapping and gaps. They are tested
+with synthetic fixtures only, not yet against real exporters.
+
+Not yet: per-interface sampling scopes (sampling is tracked per exporter/source ID and sampler
+ID), and a cargo-fuzz harness (a deterministic mutation test runs in the unit tests).
 
 ## Wire-format reference
 
