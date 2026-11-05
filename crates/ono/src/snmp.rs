@@ -215,9 +215,9 @@ pub fn poll_interfaces(ip: IpAddr, cfg: &Snmp) -> Option<Vec<InterfaceFacts>> {
 mod tests {
     use super::*;
     use ono_core::inventory::{HostObservation, ObservationSource};
-    use ono_snmp::testing::{
-        agent::{Agent, AgentConfig},
-        fixtures,
+    use ono_snmp::{
+        test_agent::{Agent, AgentConfig},
+        test_fixtures as fixtures,
     };
 
     #[test]
