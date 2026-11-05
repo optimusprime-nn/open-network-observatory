@@ -55,4 +55,6 @@ mod tests {
     }
 }
 
+pub mod collector;
 pub mod netflow;
+pub mod scan;
