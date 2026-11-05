@@ -50,5 +50,7 @@ Windows 11 x86_64 MSVC, Rust/Cargo 1.99.1, branch `phase1-collector-hardening`
 | Loopback end-to-end | `ono serve` + `ono generate` (200 packets, 4,000 flows): all ingested, 0 queue drops; discovery of 127.0.0.1/32; API and UI served |
 | Dashboard | Checked in a browser with `ono demo`: overview, map (layout, click-through), devices, device panel, traffic |
 | OPNsense template | `test/render_ono_toml.py` passes locally (a stand-in for configd, not configd itself) |
-| FreeBSD (agent run, before the daemon existed) | FreeBSD 14.3 VM: workspace build/tests passed; rc.d lifecycle verified with a stub binary; plugin package built |
-| Not tested | Real NetFlow exporters, real SNMP devices, Linux/FreeBSD runtime of the daemon outside CI, OPNsense appliance, Windows installer on a clean machine, load/capacity, long-running soak |
+| Hosted CI on `dcca1f9` | Rust CI (Ubuntu + Windows), dependency audit, Release build (Windows installer + zip, Linux archive) and FreeBSD workflow all passed |
+| FreeBSD 14.3 (CI VM) | Workspace build and tests passed; `ono-0.1.0.pkg` built and installed; `service ono start` ran the daemon as user `ono`; `/api/v1/health` returned `"status":"ok"`; `service ono stop` stopped it. `os-ono-0.1.pkg` plugin package built from the upstream plugins tree |
+| OPNsense plugin lint | `php -l`, `xmllint`, `shellcheck` and the template render check passed in CI |
+| Not tested | Real NetFlow exporters, real SNMP devices, Linux runtime outside unit tests, OPNsense appliance, Windows installer on a clean machine, load/capacity, long-running soak |
