@@ -1,0 +1,9 @@
+<menu>
+    <Services>
+        <ONO VisibleName="Network Observatory" cssClass="fa fa-sitemap fa-fw">
+            <Dashboard order="10" url="/ui/ono/dashboard"/>
+            <Settings order="20" url="/ui/ono/settings"/>
+            <Log VisibleName="Log File" order="30" url="/ui/diagnostics/log/core/ono"/>
+        </ONO>
+    </Services>
+</menu>

@@ -1,8 +1,23 @@
 # NetFlow v9 protocol notes
 
-Source inspected: `crates/ono-core/src/netflow.rs`. Template/data decoding and IPv4/IPv6 extraction exist. Cache keys are exporter IP, source ID and template ID. Expiry is 30 minutes of inactivity and is refreshed by both templates and data. Limits exist for packet size, fields/template, record width and decoded record count, but there is no global cache capacity limit.
+Source: `crates/ono-core/src/netflow/`. Status as of the phase-1 hardening work:
 
-Known gaps: options and unknown templates are skipped; header count/uptime/sequence are ignored; no sampling semantics, restart invalidation or health counters exist. Cache mutations are not rolled back if a later FlowSet is invalid. Template padding accepts short zero tails; data padding is limited to three zero bytes, but tiny records can make padding ambiguous. The existing four decoder tests cover one IPv4/byte-count example, bad FlowSet length, truncation and an unknown template; IPv6 and exporter isolation have implementation paths but lack dedicated existing tests.
+| Requirement (from the policy below) | Status |
+| --- | --- |
+| 1. Complete header, checked offsets, no-progress FlowSets rejected | Implemented and tested |
+| 2. Field-count/record-width limits, zero width rejected, atomic replacement | Implemented: the whole datagram is validated before any state changes |
+| 3. Cache by exporter IP + source ID + template ID; source port ignored | Implemented and tested (`exporter_and_source_id_isolation`) |
+| 4. Global and per-exporter caps, expiry, restart invalidation | Implemented and tested |
+| 5. Count unknown-template data; options decoded | Counted per packet and per exporter; options templates/data decoded |
+| 6. Recognized fields at supported widths only; unknown fields skipped | Implemented and tested |
+| 7. Padding only at a record boundary, ≤3 zero bytes | Implemented; records narrower than 4 bytes remain ambiguous with padding and are decoded as records |
+| 8. 64-bit unsigned counters, sampling metadata, no extrapolation | Implemented; storage keeps values > i64::MAX as NULL and counts them |
+| 9. Receive time kept beside exporter times | Collector receive time is stored; flow start/end derived from uptime when plausible |
+| 10. Sequence diagnostics with modular arithmetic and reorder window | Implemented: in-order, gap, late, duplicate, restart; wraparound tested |
+
+Not yet: IPFIX, sFlow, NetFlow v5, per-interface sampling scopes (sampling is tracked per
+exporter/source ID and sampler ID), and a cargo-fuzz harness (a deterministic mutation test runs
+in the unit tests).
 
 ## Wire-format reference
 

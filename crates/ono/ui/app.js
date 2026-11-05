@@ -1,0 +1,733 @@
+// Open Network Observatory dashboard. Plain JS, no external dependencies.
+// Everything from the network (names, descriptions) is inserted as text, never HTML.
+'use strict';
+
+const $ = (s, el = document) => el.querySelector(s);
+const view = $('#view');
+const KINDS = ['router', 'firewall', 'switch', 'access_point', 'server', 'workstation', 'printer', 'phone', 'iot', 'unknown'];
+const KIND_LABEL = { router: 'Router', firewall: 'Firewall', switch: 'Switch', access_point: 'Access point', server: 'Server',
+  workstation: 'Workstation', printer: 'Printer', phone: 'Phone', iot: 'IoT', unknown: 'Unknown', external: 'External' };
+const KIND_GLYPH = { router: 'R', firewall: 'F', switch: 'S', access_point: 'A', server: '▣', workstation: '▭', printer: 'P', phone: '☏', iot: '•', unknown: '?', external: '☁' };
+const PROTO = { 1: 'ICMP', 6: 'TCP', 17: 'UDP', 47: 'GRE', 50: 'ESP', 58: 'ICMPv6', 132: 'SCTP' };
+const PORT = { 22: 'ssh', 23: 'telnet', 25: 'smtp', 53: 'dns', 67: 'dhcp', 80: 'http', 110: 'pop3', 123: 'ntp', 137: 'netbios', 143: 'imap',
+  161: 'snmp', 389: 'ldap', 443: 'https', 445: 'smb', 514: 'syslog', 587: 'submission', 853: 'dot', 993: 'imaps', 1194: 'openvpn', 1433: 'mssql',
+  1883: 'mqtt', 2055: 'netflow', 3306: 'mysql', 3389: 'rdp', 5060: 'sip', 5353: 'mdns', 5432: 'postgres', 5900: 'vnc', 6379: 'redis',
+  8006: 'proxmox', 8080: 'http-alt', 8443: 'https-alt', 9100: 'printer', 51820: 'wireguard' };
+
+// ---------- helpers ----------
+function h(tag, attrs, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v == null || v === false) continue;
+    if (k === 'class') el.className = v;
+    else if (k === 'style' && typeof v === 'object') Object.assign(el.style, v);
+    else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (k === 'value') el.value = v;
+    else if (k === 'checked') el.checked = !!v;
+    else el.setAttribute(k, v === true ? '' : v);
+  }
+  for (const kid of kids.flat(Infinity)) {
+    if (kid == null || kid === false) continue;
+    el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+  }
+  return el;
+}
+const css = (name) => getComputedStyle(document.documentElement).getPropertyValue('--' + name).trim();
+const kindColor = (k) => css(k) || css('unknown');
+function bytes(n) {
+  if (n == null) return '–';
+  const u = ['B', 'KB', 'MB', 'GB', 'TB', 'PB']; let i = 0; n = Number(n);
+  while (Math.abs(n) >= 1000 && i < u.length - 1) { n /= 1000; i++; }
+  return (i ? n.toFixed(n < 10 ? 2 : n < 100 ? 1 : 0) : n) + ' ' + u[i];
+}
+const bps = (bytesPerS) => bytesPerS == null ? '–' : bytes(bytesPerS * 8).replace('B', 'b') + '/s';
+const rate = (bitsPerS) => bitsPerS == null ? '–' : bytes(bitsPerS).replace('B', 'b') + '/s';
+const num = (n) => n == null ? '–' : Number(n).toLocaleString();
+function ago(ms) {
+  if (!ms) return '–';
+  const s = Math.max(0, (Date.now() - ms) / 1000);
+  if (s < 60) return Math.round(s) + 's ago';
+  if (s < 3600) return Math.round(s / 60) + 'm ago';
+  if (s < 86400) return Math.round(s / 3600) + 'h ago';
+  return Math.round(s / 86400) + 'd ago';
+}
+const when = (ms) => ms ? new Date(ms).toLocaleString() : '–';
+const portName = (p, proto) => p == null || p < 0 ? '–' : (PORT[p] ? `${p} ${PORT[p]}` : String(p)) + (proto != null && proto >= 0 ? '/' + (PROTO[proto] || proto).toString().toLowerCase() : '');
+const protoName = (p) => p == null || p < 0 ? '–' : PROTO[p] || String(p);
+const kindPill = (k) => h('span', { class: 'pill' }, h('span', { class: 'dot', style: { background: kindColor(k) } }), KIND_LABEL[k] || k);
+const statusDot = (s) => h('span', { class: 'dot ' + (s === 'up' ? 'up' : 'down'), title: s });
+const empty = (title, ...text) => h('div', { class: 'empty' }, h('b', {}, title), h('div', {}, ...text));
+
+// ---------- API ----------
+let token = '';
+try { token = localStorage.getItem('ono.token') || ''; } catch (_) { /* storage blocked */ }
+async function api(path, opts = {}) {
+  const headers = { 'Content-Type': 'application/json' };
+  if (token) headers.Authorization = 'Bearer ' + token;
+  const res = await fetch('/api/v1' + path, { ...opts, headers });
+  if (res.status === 401) { askToken(); throw new Error('authentication required'); }
+  const body = res.headers.get('content-type')?.includes('json') ? await res.json() : await res.text();
+  if (!res.ok) throw new Error(body?.error || res.statusText);
+  return body;
+}
+function askToken() {
+  const m = $('#modal');
+  if (!m.hidden) return;
+  const input = h('input', { type: 'password', placeholder: 'API token', style: { width: '100%' } });
+  const save = () => { token = input.value.trim(); try { localStorage.setItem('ono.token', token); } catch (_) {} m.hidden = true; route(); };
+  m.replaceChildren(h('div', { class: 'box' }, h('h2', {}, 'Token required'),
+    h('p', { class: 'muted' }, 'This ONO server requires the token from its configuration ([server] token).'),
+    input, h('div', { class: 'row', style: { marginTop: '12px', justifyContent: 'flex-end' } }, h('button', { class: 'primary', onclick: save }, 'Continue'))));
+  m.hidden = false; input.focus();
+  input.addEventListener('keydown', (e) => e.key === 'Enter' && save());
+}
+
+// ---------- routing ----------
+let timers = [];
+let cleanup = [];
+function every(ms, fn) { fn(); timers.push(setInterval(fn, ms)); }
+const pages = { overview, map, devices, device: deviceDetail, traffic, exporters, discovery, settings };
+function route() {
+  timers.forEach(clearInterval); timers = [];
+  cleanup.forEach((f) => f()); cleanup = [];
+  closeDrawer();
+  const [, page = 'overview', arg] = location.hash.split('/');
+  const fn = pages[page] || overview;
+  document.querySelectorAll('#nav a').forEach((a) => a.classList.toggle('active', a.dataset.page === (page === 'device' ? 'devices' : page)));
+  view.className = page === 'map' ? 'full' : '';
+  view.replaceChildren();
+  $('#title').textContent = { overview: 'Overview', map: 'Network map', devices: 'Devices', device: 'Device', traffic: 'Traffic',
+    exporters: 'NetFlow exporters', discovery: 'Discovery', settings: 'Settings' }[page] || 'Overview';
+  fn(arg).catch((e) => view.replaceChildren(empty('Could not load this page', e.message)));
+}
+window.addEventListener('hashchange', route);
+
+// ---------- global controls ----------
+$('#scan-now').addEventListener('click', async (e) => {
+  e.target.disabled = true;
+  try { await api('/discovery/run', { method: 'POST', body: '{}' }); toast('Discovery started'); }
+  catch (err) { toast(err.message); }
+  setTimeout(() => (e.target.disabled = false), 3000);
+});
+$('#global-search').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') location.hash = '#/devices/?q=' + encodeURIComponent(e.target.value);
+});
+function toast(text) {
+  const b = $('#banner'); b.textContent = text; b.hidden = false;
+  clearTimeout(toast.t); toast.t = setTimeout(() => (b.hidden = true), 4000);
+}
+async function footer() {
+  try {
+    const s = await api('/stats');
+    const nf = s.netflow;
+    const pend = s.restart_pending?.length ? ' · restart to apply: ' + s.restart_pending.join(', ') : '';
+    $('#nav-foot').replaceChildren(
+      h('div', {}, 'v' + s.version),
+      h('div', {}, nf.running ? `NetFlow ${nf.listen}` : nf.enabled ? 'NetFlow: not listening' : 'NetFlow off'),
+      h('div', {}, s.discovery.running ? `Scanning ${s.discovery.probed}/${s.discovery.total}` : 'Discovery idle'),
+      pend && h('div', { style: { color: 'var(--warn)' } }, pend));
+    $('#scan-now').disabled = s.discovery.running;
+    $('#scan-now').textContent = s.discovery.running ? `Scanning… ${s.discovery.probed}/${s.discovery.total}` : 'Scan now';
+  } catch (_) { /* shown by pages */ }
+}
+setInterval(footer, 5000); footer();
+
+// ---------- charts ----------
+/// Per-minute series with missing minutes filled as zero, so gaps and short bursts are visible.
+function fillMinutes(points, minutes) {
+  const step = 60000, end = Math.floor(Date.now() / step) * step, start = end - (minutes - 1) * step;
+  const at = new Map(points.map((p) => [p.t, p]));
+  const out = [];
+  const stride = Math.max(1, Math.ceil(minutes / 720));
+  for (let t = start; t <= end; t += step * stride) {
+    let acc = { t, bytes: 0, packets: 0, flows: 0 };
+    for (let i = 0; i < stride; i++) { const p = at.get(t + i * step); if (p) { acc.bytes += p.bytes; acc.packets += p.packets; acc.flows += p.flows; } }
+    out.push(acc);
+  }
+  return out;
+}
+function areaChart(canvas, points, { label = (v) => bytes(v), field = 'bytes', color = css('accent'), minutes } = {}) {
+  if (minutes) points = points.length ? fillMinutes(points, minutes) : [];
+  const dpr = window.devicePixelRatio || 1;
+  const w = canvas.clientWidth, hgt = canvas.clientHeight;
+  canvas.width = w * dpr; canvas.height = hgt * dpr;
+  const c = canvas.getContext('2d'); c.scale(dpr, dpr); c.clearRect(0, 0, w, hgt);
+  const pad = { l: 64, r: 10, t: 10, b: 24 };
+  c.font = '11px system-ui'; c.fillStyle = css('muted'); c.strokeStyle = css('line');
+  if (!points.length) { c.fillText('No traffic recorded in this period yet.', pad.l, hgt / 2); return; }
+  const xs = points.map((p) => p.t), ys = points.map((p) => p[field]);
+  const x0 = Math.min(...xs), x1 = Math.max(...xs, x0 + 60000), ymax = Math.max(...ys, 1) * 1.1;
+  const X = (t) => pad.l + (t - x0) / (x1 - x0) * (w - pad.l - pad.r);
+  const Y = (v) => hgt - pad.b - v / ymax * (hgt - pad.t - pad.b);
+  for (let i = 0; i <= 4; i++) {
+    const v = ymax * i / 4, y = Y(v);
+    c.beginPath(); c.moveTo(pad.l, y); c.lineTo(w - pad.r, y); c.stroke();
+    c.fillText(label(v), 4, y + 4);
+  }
+  const ticks = Math.min(6, points.length);
+  for (let i = 0; i < ticks; i++) {
+    const t = x0 + (x1 - x0) * i / Math.max(1, ticks - 1);
+    c.fillText(new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), X(t) - 14, hgt - 6);
+  }
+  c.beginPath(); c.moveTo(X(xs[0]), Y(0));
+  points.forEach((p) => c.lineTo(X(p.t), Y(p[field])));
+  c.lineTo(X(xs[xs.length - 1]), Y(0)); c.closePath();
+  c.fillStyle = color + '33'; c.fill();
+  c.beginPath(); points.forEach((p, i) => (i ? c.lineTo : c.moveTo).call(c, X(p.t), Y(p[field])));
+  c.strokeStyle = color; c.lineWidth = 2; c.stroke();
+}
+
+function topTable(rows, { columns, onclick }) {
+  if (!rows.length) return empty('No traffic yet', 'Point a NetFlow v9 exporter at this server (see Exporters).');
+  const max = Math.max(...rows.map((r) => r.bytes), 1);
+  return h('table', {},
+    h('thead', {}, h('tr', {}, columns.map((c) => h('th', { class: c.num ? 'num' : '' }, c.title)), h('th', { class: 'num' }, 'Bytes'), h('th', {}, ''))),
+    h('tbody', {}, rows.map((r) => h('tr', { class: onclick ? 'click' : '', onclick: onclick && (() => onclick(r)) },
+      columns.map((c) => h('td', { class: (c.num ? 'num ' : '') + (c.mono ? 'mono' : '') }, c.get(r))),
+      h('td', { class: 'num' }, bytes(r.bytes)),
+      h('td', { style: { width: '22%' } }, h('div', { class: 'bar', style: { width: (r.bytes / max * 100).toFixed(1) + '%' } }))))));
+}
+const endpoint = (ip, label) => label ? h('span', {}, label, ' ', h('span', { class: 'muted mono' }, ip)) : h('span', { class: 'mono' }, ip || '–');
+
+// ---------- Overview ----------
+async function overview() {
+  const cards = h('div', { class: 'grid cards' });
+  const chart = h('canvas', { class: 'chart' });
+  const talkers = h('div'), ports = h('div'), kinds = h('div');
+  view.append(cards, h('div', { style: { height: '16px' } }),
+    h('div', { class: 'card' }, h('h2', {}, 'Traffic, last hour', h('a', { href: '#/traffic' }, 'Details →')), chart),
+    h('div', { style: { height: '16px' } }),
+    h('div', { class: 'grid two' },
+      h('div', { class: 'card' }, h('h2', {}, 'Top talkers (1h)'), talkers),
+      h('div', { class: 'card' }, h('h2', {}, 'Top services (1h)'), ports),
+      h('div', { class: 'card' }, h('h2', {}, 'Inventory by type', h('a', { href: '#/devices' }, 'All devices →')), kinds)));
+  every(10000, async () => {
+    const [o, s, series, top, pt] = await Promise.all([api('/overview'), api('/stats'), api('/traffic/series?minutes=60'),
+      api('/traffic/top?by=talkers&minutes=60&limit=8'), api('/traffic/top?by=ports&minutes=60&limit=8')]);
+    const stat = (v, l, sub) => h('div', { class: 'card stat' }, h('div', { class: 'v' }, v), h('div', { class: 'l' }, l), sub && h('div', { class: 's' }, sub));
+    const nf = s.netflow.collector;
+    cards.replaceChildren(
+      stat(num(o.devices), 'Devices', `${num(o.devices_up)} seen recently`),
+      stat(num(o.snmp_devices), 'Managed (SNMP)', `${num(o.links)} links mapped`),
+      stat(bytes(o.bytes_last_hour), 'Traffic, last hour', `${num(o.flows_last_hour)} flows`),
+      stat(num(o.exporters), 'Flow exporters', nf ? `${num(nf.datagrams_received)} datagrams · ${num(nf.queue_drops)} dropped` : (s.netflow.error || 'collector off')),
+      stat(s.discovery.running ? `${s.discovery.probed}/${s.discovery.total}` : ago(s.discovery.last_finished_ms), 'Discovery', s.discovery.running ? 'scanning ' + s.discovery.phase : (s.discovery.next_run_ms ? 'next ' + new Date(s.discovery.next_run_ms).toLocaleTimeString() : 'on demand')));
+    areaChart(chart, series, { minutes: 60 });
+    talkers.replaceChildren(topTable(top, { columns: [{ title: 'Host', get: (r) => endpoint(r.key, r.label) }], onclick: (r) => r.device_id && (location.hash = '#/device/' + r.device_id) }));
+    ports.replaceChildren(topTable(pt, { columns: [{ title: 'Service', get: (r) => portName(r.port, r.protocol) }] }));
+    const total = o.kinds.reduce((a, [, n]) => a + n, 0) || 1;
+    kinds.replaceChildren(o.kinds.length ? h('table', {}, h('tbody', {}, o.kinds.map(([k, n]) => h('tr', {},
+      h('td', {}, kindPill(k)), h('td', { class: 'num' }, num(n)),
+      h('td', { style: { width: '50%' } }, h('div', { class: 'bar', style: { width: (n / total * 100) + '%', background: kindColor(k) } }))))))
+      : empty('No devices yet', 'Discovery runs automatically a few seconds after start, or press Scan now.'));
+  });
+}
+
+// ---------- Network map ----------
+async function map() {
+  const wrap = h('div', { id: 'map-wrap' });
+  const canvas = h('canvas', { id: 'map' });
+  const search = h('input', { type: 'search', placeholder: 'Highlight…' });
+  const hideHosts = h('input', { type: 'checkbox' });
+  const showArp = h('input', { type: 'checkbox', checked: true });
+  const animate = h('input', { type: 'checkbox', checked: true });
+  const window_ = h('select', {}, [['1', 'Traffic: 1 min'], ['5', '5 min'], ['15', '15 min'], ['60', '1 hour']].map(([v, t]) => h('option', { value: v, selected: v === '5' }, t)));
+  const hidden = new Set(JSON.parse(store.get('ono.map.hidden') || '[]'));
+  const legend = h('div', { class: 'legend' },
+    [...KINDS, 'external'].map((k) => h('label', {}, h('input', { type: 'checkbox', checked: !hidden.has(k), onchange: (e) => { e.target.checked ? hidden.delete(k) : hidden.add(k); store.set('ono.map.hidden', JSON.stringify([...hidden])); } }),
+      h('span', { class: 'dot', style: { background: kindColor(k) } }), KIND_LABEL[k])),
+    h('span', { class: 'muted' }, h('span', { class: 'edge-key' }), ' LLDP/CDP ', h('span', { class: 'edge-key medium' }), ' switch port ', h('span', { class: 'edge-key low' }), ' ARP/flow'));
+  wrap.append(canvas,
+    h('div', { class: 'map-tools' }, search, window_,
+      h('label', { class: 'pill' }, hideHosts, 'Infrastructure only'),
+      h('label', { class: 'pill' }, showArp, 'Inferred links'),
+      h('label', { class: 'pill' }, animate, 'Animate traffic'),
+      h('button', { onclick: () => { layout.reset(); } }, 'Re-layout'),
+      h('button', { onclick: () => { userCam = false; fit(); } }, 'Fit')),
+    legend);
+  view.append(wrap);
+
+  const ctx = canvas.getContext('2d');
+  let nodes = [], edges = [], byId = new Map();
+  let cam = { x: 0, y: 0, k: 1 }, hover = null, dragNode = null, panning = null, selected = null, tick = 0, userCam = false;
+  const saved = JSON.parse(store.get('ono.map.pos') || '{}');
+  const infra = new Set(['router', 'firewall', 'switch', 'access_point', 'external']);
+
+  const layout = {
+    reset() { nodes.forEach((n) => { n.x = (Math.random() - .5) * 600; n.y = (Math.random() - .5) * 600; n.pinned = false; }); store.set('ono.map.pos', '{}'); this.heat = 1; userCam = false; },
+    heat: 1,
+  };
+  function visible(n) {
+    if (hidden.has(n.kind)) return false;
+    if (hideHosts.checked && !infra.has(n.kind)) return false;
+    return true;
+  }
+  function visibleEdges() {
+    return edges.filter((e) => e.a && e.b && visible(e.a) && visible(e.b) && (showArp.checked || e.confidence !== 'low'));
+  }
+  async function load() {
+    const t = await api('/topology?minutes=' + window_.value);
+    const old = byId;
+    byId = new Map();
+    nodes = t.nodes.map((n) => {
+      const prev = old.get(n.id) || {};
+      const p = saved[n.id];
+      const node = { ...n, x: prev.x ?? p?.[0] ?? (Math.random() - .5) * 600, y: prev.y ?? p?.[1] ?? (Math.random() - .5) * 600, vx: 0, vy: 0, pinned: prev.pinned ?? !!p };
+      byId.set(n.id, node); return node;
+    });
+    edges = t.edges.map((e) => ({ ...e, a: byId.get(e.from), b: byId.get(e.to) }));
+    // New nodes start next to an already-placed neighbor instead of at random.
+    for (const e of edges) {
+      for (const [n, other] of [[e.a, e.b], [e.b, e.a]]) {
+        if (n && other && !old.has(n.id) && !saved[n.id] && (old.has(other.id) || infra.has(other.kind)) && e.kind !== 'flow') {
+          n.x = other.x + (Math.random() - .5) * 80; n.y = other.y + (Math.random() - .5) * 80;
+        }
+      }
+    }
+    for (const n of nodes) n.degree = 0;
+    for (const e of edges) { if (e.a) e.a.degree++; if (e.b) e.b.degree++; }
+    if (old.size === 0) layout.heat = 1;
+    else if (nodes.length !== old.size) layout.heat = Math.max(layout.heat, .5);
+    if (!nodes.length) {
+      wrap.append(h('div', { class: 'empty', id: 'map-empty', style: { position: 'absolute', top: '40%', width: '100%' } },
+        h('b', {}, 'Nothing mapped yet'), h('div', {}, 'Press Scan now. Add SNMP communities in Settings to map switches and routers (LLDP/CDP, port tables).')));
+    } else $('#map-empty')?.remove();
+  }
+  const radius = (n) => n.kind === 'external' ? 22 : infra.has(n.kind) ? 16 + Math.min(8, n.degree) : 9 + Math.min(4, Math.log10(1 + n.bytes_per_s));
+
+  function step() {
+    const vs = nodes.filter(visible), es = visibleEdges();
+    if (layout.heat < .002 || !vs.length) return;
+    const k = layout.heat;
+    for (let i = 0; i < vs.length; i++) {
+      const a = vs[i];
+      for (let j = i + 1; j < vs.length; j++) {
+        const b = vs[j];
+        let dx = a.x - b.x, dy = a.y - b.y; let d2 = dx * dx + dy * dy || .01;
+        if (d2 > 640000) continue;
+        const f = 6000 / d2; const d = Math.sqrt(d2);
+        dx /= d; dy /= d; a.vx += dx * f; a.vy += dy * f; b.vx -= dx * f; b.vy -= dy * f;
+      }
+      a.vx -= a.x * .002; a.vy -= a.y * .002; // gentle gravity
+    }
+    for (const e of es) {
+      const ext = e.kind === 'flow';
+      const want = ext ? 320 : e.confidence === 'high' ? 190 : e.confidence === 'medium' ? 55 : 90;
+      const dx = e.b.x - e.a.x, dy = e.b.y - e.a.y, d = Math.sqrt(dx * dx + dy * dy) || 1;
+      const f = (d - want) * (ext ? .002 : e.confidence === 'medium' ? .05 : .02);
+      const fx = dx / d * f, fy = dy / d * f;
+      e.a.vx += fx; e.a.vy += fy; e.b.vx -= fx; e.b.vy -= fy;
+    }
+    for (const n of vs) {
+      if (n.pinned || n === dragNode) { n.vx = n.vy = 0; continue; }
+      n.x += Math.max(-30, Math.min(30, n.vx * k)); n.y += Math.max(-30, Math.min(30, n.vy * k));
+      n.vx *= .6; n.vy *= .6;
+    }
+    layout.heat *= .992;
+  }
+  function fit() {
+    const vs = nodes.filter(visible); if (!vs.length) return;
+    const xs = vs.map((n) => n.x), ys = vs.map((n) => n.y);
+    const [x0, x1, y0, y1] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+    const w = canvas.clientWidth, hh = canvas.clientHeight;
+    cam.k = Math.min(2, Math.max(.15, Math.min(w / (x1 - x0 + 160), hh / (y1 - y0 + 160))));
+    cam.x = -(x0 + x1) / 2 * cam.k; cam.y = -(y0 + y1) / 2 * cam.k;
+  }
+  const toWorld = (px, py) => [(px - canvas.clientWidth / 2 - cam.x) / cam.k, (py - canvas.clientHeight / 2 - cam.y) / cam.k];
+  function pick(px, py) {
+    const [x, y] = toWorld(px, py);
+    let best = null, bd = Infinity;
+    for (const n of nodes) {
+      if (!visible(n)) continue;
+      const d = Math.hypot(n.x - x, n.y - y);
+      if (d < radius(n) + 4 && d < bd) { best = n; bd = d; }
+    }
+    return best;
+  }
+  function draw() {
+    const dpr = window.devicePixelRatio || 1, w = canvas.clientWidth, hh = canvas.clientHeight;
+    if (canvas.width !== w * dpr || canvas.height !== hh * dpr) { canvas.width = w * dpr; canvas.height = hh * dpr; }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, hh);
+    ctx.translate(w / 2 + cam.x, hh / 2 + cam.y); ctx.scale(cam.k, cam.k);
+    const q = search.value.trim().toLowerCase();
+    const match = (n) => q && [n.label, n.ip, n.vendor, n.kind].some((v) => v && String(v).toLowerCase().includes(q));
+    const focus = selected || hover;
+    const near = new Set();
+    const es = visibleEdges();
+    if (focus) { near.add(focus); es.forEach((e) => { if (e.a === focus) near.add(e.b); if (e.b === focus) near.add(e.a); }); }
+    const maxRate = Math.max(1, ...es.map((e) => e.bytes_per_s));
+    const muted = css('muted'), accent = css('accent'), line = css('line'), text = css('text'), panel = css('panel');
+    for (const e of es) {
+      const dim = focus && !(near.has(e.a) && near.has(e.b));
+      ctx.globalAlpha = dim ? .12 : .85;
+      ctx.setLineDash(e.confidence === 'high' ? [] : e.confidence === 'medium' ? [7, 5] : [2, 5]);
+      ctx.lineWidth = (1.2 + (e.bytes_per_s ? 5 * Math.log1p(e.bytes_per_s) / Math.log1p(maxRate) : 0)) / Math.sqrt(cam.k);
+      ctx.strokeStyle = e.bytes_per_s ? accent : (e.confidence === 'low' ? line : muted);
+      ctx.beginPath(); ctx.moveTo(e.a.x, e.a.y); ctx.lineTo(e.b.x, e.b.y); ctx.stroke();
+      if (animate.checked && e.bytes_per_s > 0 && !dim) {
+        ctx.setLineDash([]);
+        const n = Math.min(5, 1 + Math.floor(Math.log10(1 + e.bytes_per_s)));
+        const speed = .002 + .006 * Math.log1p(e.bytes_per_s) / Math.log1p(maxRate);
+        ctx.fillStyle = accent;
+        for (let i = 0; i < n; i++) {
+          const t = (tick * speed + i / n) % 1;
+          ctx.beginPath(); ctx.arc(e.a.x + (e.b.x - e.a.x) * t, e.a.y + (e.b.y - e.a.y) * t, 2.6 / Math.sqrt(cam.k), 0, 7); ctx.fill();
+        }
+      }
+      if (cam.k > .9 && !dim && (e.from_port || e.to_port) && focus) {
+        ctx.globalAlpha = 1; ctx.fillStyle = muted; ctx.font = '10px system-ui';
+        const lab = (p, from, to) => p && ctx.fillText(p, from.x + (to.x - from.x) * .22, from.y + (to.y - from.y) * .22 - 4);
+        lab(e.from_port, e.a, e.b); lab(e.to_port, e.b, e.a);
+      }
+    }
+    ctx.setLineDash([]);
+    for (const n of nodes) {
+      if (!visible(n)) continue;
+      const r = radius(n), dim = focus && !near.has(n);
+      ctx.globalAlpha = dim ? .25 : 1;
+      ctx.fillStyle = kindColor(n.kind);
+      ctx.beginPath();
+      if (n.kind === 'switch') ctx.roundRect(n.x - r, n.y - r * .7, r * 2, r * 1.4, 4);
+      else if (n.kind === 'router' || n.kind === 'firewall') { for (let i = 0; i < 6; i++) { const a = Math.PI / 3 * i + Math.PI / 6; ctx.lineTo(n.x + r * Math.cos(a), n.y + r * Math.sin(a)); } ctx.closePath(); }
+      else ctx.arc(n.x, n.y, r, 0, 7);
+      ctx.fill();
+      if (n.status !== 'up') { ctx.strokeStyle = css('bad'); ctx.lineWidth = 2.5; ctx.stroke(); }
+      if (n === selected || match(n)) { ctx.strokeStyle = css('warn'); ctx.lineWidth = 3.5; ctx.stroke(); }
+      ctx.fillStyle = '#fff'; ctx.font = `bold ${Math.round(r * .9)}px system-ui`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(KIND_GLYPH[n.kind] || '?', n.x, n.y + 1);
+      if (cam.k > .45 || infra.has(n.kind) || n === focus || match(n)) {
+        ctx.font = `${n === focus ? 'bold ' : ''}12px system-ui`; ctx.textBaseline = 'top';
+        const label = n.label.length > 28 ? n.label.slice(0, 27) + '…' : n.label;
+        ctx.lineWidth = 3; ctx.strokeStyle = panel; ctx.strokeText(label, n.x, n.y + r + 4);
+        ctx.fillStyle = text; ctx.fillText(label, n.x, n.y + r + 4);
+      }
+      ctx.textAlign = 'start'; ctx.textBaseline = 'alphabetic';
+    }
+    ctx.globalAlpha = 1;
+  }
+  let raf;
+  function frame() {
+    tick++;
+    for (let i = 0; i < 2; i++) step();
+    // Keep the whole network in view until the user pans or zooms.
+    if (!userCam && nodes.length && tick % 8 === 0) fit();
+    draw();
+    raf = requestAnimationFrame(frame);
+  }
+  const savePositions = () => { const o = {}; nodes.forEach((n) => { if (n.pinned) o[n.id] = [Math.round(n.x), Math.round(n.y)]; }); store.set('ono.map.pos', JSON.stringify(o)); };
+
+  canvas.addEventListener('mousedown', (e) => {
+    const n = pick(e.offsetX, e.offsetY);
+    if (n) { dragNode = n; dragNode.moved = false; dragNode.down = [e.clientX, e.clientY]; } else panning = { x: e.clientX, y: e.clientY, cx: cam.x, cy: cam.y };
+    canvas.classList.add('dragging');
+  });
+  const onMove = (e) => {
+    const r = canvas.getBoundingClientRect(), px = e.clientX - r.left, py = e.clientY - r.top;
+    if (dragNode) {
+      if (!dragNode.moved && Math.hypot(e.clientX - dragNode.down[0], e.clientY - dragNode.down[1]) < 5) return;
+      [dragNode.x, dragNode.y] = toWorld(px, py); dragNode.pinned = true; dragNode.moved = true; userCam = true; layout.heat = Math.max(layout.heat, .08); return;
+    }
+    if (panning) { cam.x = panning.cx + e.clientX - panning.x; cam.y = panning.cy + e.clientY - panning.y; userCam = true; return; }
+    if (e.target !== canvas) return;
+    hover = pick(px, py);
+    const tip = $('#tooltip');
+    if (hover) {
+      tip.replaceChildren(h('b', {}, hover.label), h('div', {}, KIND_LABEL[hover.kind] || hover.kind, hover.ip ? ' · ' + hover.ip : ''),
+        hover.vendor && h('div', { class: 'muted' }, hover.vendor), h('div', {}, 'Traffic: ', bps(hover.bytes_per_s)),
+        h('div', { class: 'muted' }, hover.status === 'up' ? 'Seen ' + ago(hover.last_seen) : 'Not seen since ' + when(hover.last_seen)));
+      tip.style.left = e.clientX + 14 + 'px'; tip.style.top = e.clientY + 14 + 'px'; tip.hidden = false;
+    } else tip.hidden = true;
+    canvas.style.cursor = hover ? 'pointer' : '';
+  };
+  const onUp = () => {
+    if (dragNode) { if (!dragNode.moved) select(dragNode); else savePositions(); }
+    else if (panning && Math.hypot(cam.x - panning.cx, cam.y - panning.cy) < 3) { selected = null; closeDrawer(); }
+    dragNode = null; panning = null; canvas.classList.remove('dragging');
+  };
+  window.addEventListener('mousemove', onMove); window.addEventListener('mouseup', onUp);
+  canvas.addEventListener('dblclick', (e) => { const n = pick(e.offsetX, e.offsetY); if (n) { n.pinned = false; layout.heat = .3; savePositions(); } });
+  canvas.addEventListener('wheel', (e) => {
+    e.preventDefault(); userCam = true;
+    const f = Math.exp(-e.deltaY * .0015), r = canvas.getBoundingClientRect();
+    const px = e.clientX - r.left - canvas.clientWidth / 2, py = e.clientY - r.top - canvas.clientHeight / 2;
+    const k = Math.min(4, Math.max(.08, cam.k * f)); const ratio = k / cam.k;
+    cam.x = px - (px - cam.x) * ratio; cam.y = py - (py - cam.y) * ratio; cam.k = k;
+  }, { passive: false });
+  canvas.addEventListener('mouseleave', () => { $('#tooltip').hidden = true; });
+  function select(n) {
+    selected = n;
+    if (n.id < 0) { openDrawer(h('div', {}, h('h2', {}, 'External / unknown'), h('p', { class: 'muted' }, 'Traffic to addresses that are not in the inventory (internet, other sites, or hosts not yet discovered).'), h('a', { href: '#/traffic' }, 'See conversations →'))); return; }
+    showDevice(n.id);
+  }
+  window_.addEventListener('change', load);
+  [hideHosts, showArp].forEach((c) => c.addEventListener('change', () => { layout.heat = Math.max(layout.heat, .3); }));
+  cleanup.push(() => { cancelAnimationFrame(raf); window.removeEventListener('mousemove', onMove); window.removeEventListener('mouseup', onUp); $('#tooltip').hidden = true; });
+  await load();
+  frame();
+  timers.push(setInterval(() => load().catch(() => {}), 15000));
+}
+
+// ---------- device drawer and detail ----------
+function openDrawer(content) {
+  const d = $('#drawer');
+  d.replaceChildren(h('button', { class: 'close', onclick: closeDrawer }, '✕'), content);
+  d.hidden = false;
+}
+function closeDrawer() { $('#drawer').hidden = true; }
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { closeDrawer(); $('#modal').hidden = true; } });
+
+function deviceBody(d, { full = false } = {}) {
+  const kindSel = h('select', {}, KINDS.map((k) => h('option', { value: k, selected: k === d.kind }, KIND_LABEL[k])));
+  const label = h('input', { type: 'text', value: d.label || '', placeholder: d.name });
+  const notes = h('textarea', { rows: 2, style: { width: '100%' } }); notes.value = d.notes || '';
+  const save = async () => {
+    try { await api('/devices/' + d.id, { method: 'PATCH', body: JSON.stringify({ label: label.value, kind: kindSel.value, notes: notes.value }) }); toast('Saved'); }
+    catch (e) { toast(e.message); }
+  };
+  const ifaces = d.interfaces || [];
+  return h('div', {},
+    h('h2', {}, statusDot(d.status), ' ', d.name),
+    h('div', { class: 'row' }, kindPill(d.kind), d.vendor && h('span', { class: 'pill' }, d.vendor), d.snmp && h('span', { class: 'pill' }, 'SNMP'),
+      !full && h('a', { href: '#/device/' + d.id }, 'Open full page →')),
+    h('dl', {},
+      h('dt', {}, 'Address'), h('dd', { class: 'mono' }, (d.addresses || []).map((a) => a.ip).join(', ') || d.ip || '–'),
+      h('dt', {}, 'MAC'), h('dd', { class: 'mono' }, (d.macs || []).slice(0, 4).join(', ') || d.mac || '–'),
+      d.hostname && [h('dt', {}, 'DNS name'), h('dd', {}, d.hostname)],
+      d.sys_name && [h('dt', {}, 'System name'), h('dd', {}, d.sys_name)],
+      d.sys_descr && [h('dt', {}, 'Description'), h('dd', {}, d.sys_descr)],
+      d.location && [h('dt', {}, 'Location'), h('dd', {}, d.location)],
+      d.uptime_s != null && [h('dt', {}, 'Uptime'), h('dd', {}, (d.uptime_s / 86400).toFixed(1) + ' days')],
+      h('dt', {}, 'Open ports'), h('dd', {}, d.open_ports?.length ? d.open_ports.map((p) => portName(p)).join(', ') : '–'),
+      h('dt', {}, 'Traffic (1h)'), h('dd', {}, d.traffic_last_hour ? `${bytes(d.traffic_last_hour.bytes)} · ${num(d.traffic_last_hour.flows)} flows` : '–'),
+      h('dt', {}, 'First seen'), h('dd', {}, when(d.first_seen)),
+      h('dt', {}, 'Last seen'), h('dd', {}, when(d.last_seen))),
+    d.neighbors?.length > 0 && [h('h3', {}, 'Connections'), h('table', {}, h('tbody', {}, d.neighbors.map((n) => h('tr', { class: 'click', onclick: () => showDevice(n.device_id) },
+      h('td', {}, n.local_port || '–'), h('td', {}, kindPill(n.kind)), h('td', {}, n.name, n.remote_port ? h('span', { class: 'muted' }, ' · ' + n.remote_port) : ''),
+      h('td', { class: 'muted' }, n.link)))))],
+    d.top_peers?.length > 0 && [h('h3', {}, 'Talks most with (1h)'), topTable(d.top_peers, { columns: [{ title: 'Peer', get: (r) => endpoint(r.key, r.label) }], onclick: (r) => r.device_id && showDevice(r.device_id) })],
+    ifaces.length > 0 && [h('h3', {}, `Interfaces (${ifaces.length})`), h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Name'), h('th', {}, ''), h('th', { class: 'num' }, 'Speed'), h('th', { class: 'num' }, 'In'), h('th', { class: 'num' }, 'Out'))),
+      h('tbody', {}, ifaces.slice(0, full ? 1000 : 40).map((i) => h('tr', {}, h('td', {}, i.name || i.descr, i.alias ? h('div', { class: 'muted' }, i.alias) : ''),
+        h('td', {}, i.oper_up == null ? '' : statusDot(i.oper_up ? 'up' : 'down')), h('td', { class: 'num' }, i.speed_bps ? rate(i.speed_bps) : '–'),
+        h('td', { class: 'num' }, rate(i.in_bps)), h('td', { class: 'num' }, rate(i.out_bps))))))],
+    h('h3', {}, 'Edit'),
+    h('div', { class: 'grid', style: { gap: '8px' } }, label, kindSel, notes,
+      h('div', { class: 'row' }, h('button', { class: 'primary', onclick: save }, 'Save'), h('span', { class: 'muted' }, 'Setting the type stops automatic reclassification.'),
+        h('span', { class: 'spacer' }),
+        h('button', { class: 'danger', onclick: async () => { if (confirm('Forget this device? It will reappear if discovered again.')) { await api('/devices/' + d.id, { method: 'DELETE' }); closeDrawer(); toast('Removed'); } } }, 'Forget'))));
+}
+async function showDevice(id) {
+  const d = await api('/devices/' + id);
+  openDrawer(deviceBody(d));
+}
+async function deviceDetail(id) {
+  const d = await api('/devices/' + id);
+  $('#title').textContent = d.name;
+  const chart = h('canvas', { class: 'chart' });
+  view.append(h('div', { class: 'grid two' }, h('div', { class: 'card' }, deviceBody(d, { full: true })),
+    h('div', { class: 'card' }, h('h2', {}, 'Traffic, last 24 hours'), chart)));
+  areaChart(chart, await api(`/traffic/series?minutes=1440&device=${id}`), { minutes: 1440 });
+}
+
+// ---------- Devices ----------
+async function devices() {
+  const params = new URLSearchParams(location.hash.split('?')[1] || '');
+  const q = h('input', { type: 'search', placeholder: 'Filter by name, IP, MAC, vendor, type…', value: params.get('q') || '', style: { width: '340px' } });
+  const kindF = h('select', {}, h('option', { value: '' }, 'All types'), KINDS.map((k) => h('option', { value: k }, KIND_LABEL[k])));
+  const statusF = h('select', {}, h('option', { value: '' }, 'Any status'), h('option', { value: 'up' }, 'Up'), h('option', { value: 'down' }, 'Not seen recently'));
+  const body = h('div');
+  let sortKey = 'kind', dir = 1, rows = [];
+  view.append(h('div', { class: 'card' }, h('div', { class: 'row', style: { marginBottom: '12px' } }, q, kindF, statusF, h('span', { class: 'spacer' }),
+    h('button', { onclick: exportCsv }, 'Export CSV')), body));
+  const order = (d) => ({ kind: KINDS.indexOf(d.kind), name: d.name.toLowerCase(), ip: ipKey(d.ip), mac: d.mac || '', vendor: d.vendor || '', last_seen: -d.last_seen }[sortKey]);
+  function render() {
+    const f = rows.filter((d) => (!kindF.value || d.kind === kindF.value) && (!statusF.value || d.status === statusF.value));
+    f.sort((a, b) => (order(a) < order(b) ? -1 : order(a) > order(b) ? 1 : ipKey(a.ip) < ipKey(b.ip) ? -1 : 1) * dir);
+    const th = (k, t) => h('th', { class: 'sort', onclick: () => { dir = sortKey === k ? -dir : 1; sortKey = k; render(); } }, t, sortKey === k ? (dir > 0 ? ' ▲' : ' ▼') : '');
+    body.replaceChildren(f.length ? h('table', {},
+      h('thead', {}, h('tr', {}, h('th', {}, ''), th('name', 'Name'), th('kind', 'Type'), th('ip', 'Address'), th('mac', 'MAC'), th('vendor', 'Vendor'), h('th', {}, 'Services'), th('last_seen', 'Last seen'))),
+      h('tbody', {}, f.map((d) => h('tr', { class: 'click', onclick: () => showDevice(d.id) },
+        h('td', {}, statusDot(d.status)), h('td', {}, d.name, d.snmp ? h('span', { class: 'pill', style: { marginLeft: '6px' } }, 'SNMP') : ''), h('td', {}, kindPill(d.kind)),
+        h('td', { class: 'mono' }, d.ip || '–'), h('td', { class: 'mono' }, d.mac || '–'), h('td', {}, d.vendor || ''),
+        h('td', { class: 'muted' }, d.open_ports.slice(0, 6).map((p) => PORT[p] || p).join(', ')), h('td', { class: 'muted' }, ago(d.last_seen))))))
+      : empty('No matching devices', rows.length ? 'Try a different filter.' : 'Press Scan now to discover your network.'));
+    body.prepend(h('div', { class: 'muted', style: { marginBottom: '6px' } }, `${f.length} of ${rows.length} devices`));
+  }
+  function exportCsv() {
+    const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+    const lines = [['name', 'type', 'ip', 'mac', 'vendor', 'hostname', 'ports', 'last_seen'].join(',')]
+      .concat(rows.map((d) => [d.name, d.kind, d.ip, d.mac, d.vendor, d.hostname, d.open_ports.join(' '), new Date(d.last_seen).toISOString()].map(esc).join(',')));
+    const a = h('a', { href: URL.createObjectURL(new Blob([lines.join('\n')], { type: 'text/csv' })), download: 'ono-devices.csv' });
+    a.click(); URL.revokeObjectURL(a.href);
+  }
+  let t;
+  const load = async () => { rows = await api('/devices?limit=5000&q=' + encodeURIComponent(q.value)); render(); };
+  q.addEventListener('input', () => { clearTimeout(t); t = setTimeout(load, 250); });
+  [kindF, statusF].forEach((s) => s.addEventListener('change', render));
+  every(20000, load);
+}
+function ipKey(ip) {
+  if (!ip) return 'z';
+  return ip.includes('.') ? ip.split('.').map((x) => x.padStart(3, '0')).join('.') : 'y' + ip;
+}
+
+// ---------- Traffic ----------
+async function traffic() {
+  const minutes = h('select', {}, [['15', 'Last 15 min'], ['60', 'Last hour'], ['360', 'Last 6 hours'], ['1440', 'Last 24 hours'], ['10080', 'Last 7 days']].map(([v, t]) => h('option', { value: v, selected: v === '60' }, t)));
+  const chart = h('canvas', { class: 'chart' });
+  const tabs = ['conversations', 'talkers', 'ports', 'protocols', 'exporters'];
+  let tab = 'conversations';
+  const tabBar = h('div', { class: 'tabs' });
+  const tableBox = h('div');
+  const flowIp = h('input', { type: 'search', placeholder: 'IP filter' }), flowPort = h('input', { type: 'number', placeholder: 'Port', style: { width: '90px' } });
+  const flowsBox = h('div');
+  view.append(h('div', { class: 'row', style: { marginBottom: '12px' } }, minutes),
+    h('div', { class: 'card' }, h('h2', {}, 'Throughput'), chart), h('div', { style: { height: '16px' } }),
+    h('div', { class: 'card' }, tabBar, tableBox), h('div', { style: { height: '16px' } }),
+    h('div', { class: 'card' }, h('h2', {}, 'Recent flow records', h('span', { class: 'row' }, flowIp, flowPort)), flowsBox));
+  const colsFor = {
+    conversations: [{ title: 'Source', get: (r) => endpoint(r.key, r.label) }, { title: 'Destination', get: (r) => endpoint(r.peer, r.peer_label) }, { title: 'Service', get: (r) => portName(r.port, r.protocol) }, { title: 'Flows', num: true, get: (r) => num(r.flows) }],
+    talkers: [{ title: 'Host', get: (r) => endpoint(r.key, r.label) }, { title: 'Flows', num: true, get: (r) => num(r.flows) }, { title: 'Packets', num: true, get: (r) => num(r.packets) }],
+    ports: [{ title: 'Service', get: (r) => portName(r.port, r.protocol) }, { title: 'Flows', num: true, get: (r) => num(r.flows) }],
+    protocols: [{ title: 'Protocol', get: (r) => protoName(r.protocol) }, { title: 'Flows', num: true, get: (r) => num(r.flows) }, { title: 'Packets', num: true, get: (r) => num(r.packets) }],
+    exporters: [{ title: 'Exporter', get: (r) => endpoint(r.key, r.label) }, { title: 'Flows', num: true, get: (r) => num(r.flows) }],
+  };
+  function bar() { tabBar.replaceChildren(...tabs.map((t) => h('button', { class: t === tab ? 'on' : '', onclick: () => { tab = t; bar(); loadTop(); } }, t[0].toUpperCase() + t.slice(1)))); }
+  async function loadTop() {
+    const rows = await api(`/traffic/top?by=${tab}&minutes=${minutes.value}&limit=50`);
+    tableBox.replaceChildren(topTable(rows, { columns: colsFor[tab], onclick: (r) => { if (r.device_id) showDevice(r.device_id); else if (tab === 'conversations' || tab === 'talkers') { flowIp.value = r.key; loadFlows(); } } }));
+  }
+  async function loadFlows() {
+    const p = new URLSearchParams({ minutes: Math.min(Number(minutes.value), 1440), limit: 200 });
+    if (flowIp.value) p.set('ip', flowIp.value.trim());
+    if (flowPort.value) p.set('port', flowPort.value);
+    const rows = await api('/flows?' + p);
+    flowsBox.replaceChildren(rows.length ? h('table', {}, h('thead', {}, h('tr', {}, ['Received', 'Exporter', 'Source', 'Destination', 'Proto', 'Bytes', 'Packets', 'Sampling'].map((t) => h('th', {}, t)))),
+      h('tbody', {}, rows.map((f) => h('tr', {}, h('td', { class: 'muted' }, new Date(f.received_ms).toLocaleTimeString()), h('td', { class: 'mono' }, f.exporter),
+        h('td', { class: 'mono' }, `${f.src || '–'}${f.src_port != null ? ':' + f.src_port : ''}`), h('td', { class: 'mono' }, `${f.dst || '–'}${f.dst_port != null ? ':' + f.dst_port : ''}`),
+        h('td', {}, protoName(f.protocol)), h('td', { class: 'num' }, bytes(f.bytes)), h('td', { class: 'num' }, num(f.packets)),
+        h('td', { class: 'muted' }, f.sampling_interval ? '1:' + f.sampling_interval : 'unknown'))))) : empty('No flow records', 'Raw records are kept for the configured retention (default 48 hours).'));
+  }
+  const loadAll = async () => { areaChart(chart, await api('/traffic/series?minutes=' + minutes.value), { minutes: Number(minutes.value) }); await loadTop(); await loadFlows(); };
+  minutes.addEventListener('change', loadAll);
+  let t; [flowIp, flowPort].forEach((i) => i.addEventListener('input', () => { clearTimeout(t); t = setTimeout(loadFlows, 300); }));
+  bar();
+  every(30000, loadAll);
+}
+
+// ---------- Exporters ----------
+async function exporters() {
+  const box = h('div'), stats = h('div');
+  view.append(h('div', { class: 'card' }, h('h2', {}, 'Exporters'), box), h('div', { style: { height: '16px' } }),
+    h('div', { class: 'card' }, h('h2', {}, 'Collector health'), stats), h('div', { style: { height: '16px' } }),
+    h('div', { class: 'card' }, h('h2', {}, 'Sending flows to ONO'),
+      h('p', {}, 'Configure routers, firewalls or switches to export NetFlow v9 to this server on UDP port 2055 (or the [netflow] listen port).'),
+      h('ul', {},
+        h('li', {}, 'OPNsense: Reporting → NetFlow, set the destination to this host:2055, version v9.'),
+        h('li', {}, 'pfSense: install softflowd, version 9, host = this server.'),
+        h('li', {}, 'Cisco IOS: flow exporter → destination <ip>, transport udp 2055, export-protocol netflow-v9.'),
+        h('li', {}, 'MikroTik: IP → Traffic Flow, version 9, target <ip>:2055.'),
+        h('li', {}, 'Linux: softflowd -i eth0 -n <ip>:2055 -v 9.')),
+      h('p', { class: 'muted' }, 'Windows: allow inbound UDP 2055 in Windows Defender Firewall for remote exporters. Test locally with: ono generate 127.0.0.1:2055')));
+  every(10000, async () => {
+    const [rows, s] = await Promise.all([api('/exporters'), api('/stats')]);
+    box.replaceChildren(rows.length ? h('table', {}, h('thead', {}, h('tr', {}, ['Exporter', 'Source ID', 'Last packet', 'Packets', 'Flows', 'Missing', 'Restarts', 'Rejected', 'No template', 'Sampling'].map((t, i) => h('th', { class: i > 2 ? 'num' : '' }, t)))),
+      h('tbody', {}, rows.map((e) => h('tr', {}, h('td', {}, endpoint(e.ip, e.label)), h('td', {}, e.source_id), h('td', {}, ago(e.last_seen)),
+        h('td', { class: 'num' }, num(e.packets)), h('td', { class: 'num' }, num(e.flows)),
+        h('td', { class: 'num', title: 'export packets missing from sequence numbers (upper bound)' }, num(e.seq_missing)),
+        h('td', { class: 'num' }, num(e.restarts)), h('td', { class: 'num' }, num(e.rejected)),
+        h('td', { class: 'num', title: 'data FlowSets received before their template' }, num(e.unknown_template_flowsets)),
+        h('td', { class: 'num' }, e.sampling_interval ? '1:' + e.sampling_interval : 'unknown')))))
+      : empty('No exporters yet', 'Nothing has sent NetFlow to this server.'));
+    const c = s.netflow.collector;
+    stats.replaceChildren(c ? h('dl', { class: 'grid cards' }, ...[
+      ['Listening', s.netflow.listen], ['Datagrams', num(c.datagrams_received)], ['Received', bytes(c.bytes_received)], ['Flows decoded', num(c.flows)],
+      ['Malformed', num(c.malformed)], ['Queue drops', num(c.queue_drops)], ['Not allowed', num(c.not_allowed)], ['Templates cached', num(c.templates_cached)],
+      ['Store drops', num(s.storage.queue_drops)], ['Database', bytes(s.storage.db_bytes)]].map(([l, v]) => h('div', { class: 'stat' }, h('div', { class: 'l' }, l), h('div', { style: { fontWeight: 600 } }, v))))
+      : empty('Collector not running', s.netflow.error || 'NetFlow collection is disabled in Settings.'));
+  });
+}
+
+// ---------- Discovery ----------
+async function discovery() {
+  const status = h('div'), runs = h('div');
+  const nets = h('input', { type: 'text', placeholder: 'e.g. 192.168.1.0/24, 10.0.0.1 (blank = configured / attached networks)', style: { width: '100%', maxWidth: '520px' } });
+  view.append(h('div', { class: 'card' }, h('h2', {}, 'Run discovery'),
+    h('div', { class: 'row' }, nets, h('button', { class: 'primary', onclick: async () => {
+      const networks = nets.value.split(/[\s,]+/).filter(Boolean);
+      try { await api('/discovery/run', { method: 'POST', body: JSON.stringify({ networks }) }); toast('Discovery started'); } catch (e) { toast(e.message); }
+    } }, 'Scan')), h('p', { class: 'muted' }, 'Discovery pings and TCP-probes each address, reads the ARP table, resolves names, and queries SNMP (system info, interfaces, LLDP/CDP neighbors, switch port tables, router ARP tables) to draw the map. Only scan networks you administer.'),
+    status), h('div', { style: { height: '16px' } }), h('div', { class: 'card' }, h('h2', {}, 'History'), runs));
+  every(2000, async () => {
+    const d = await api('/discovery/status');
+    const s = d.status;
+    const pct = s.total ? (s.probed / s.total * 100) : 0;
+    status.replaceChildren(s.running
+      ? h('div', {}, h('div', { class: 'row' }, h('b', {}, `Scanning ${s.networks.join(', ')}`), h('span', { class: 'muted' }, `${s.phase} · ${s.probed}/${s.total} probed · ${s.found} found`)),
+        h('div', { class: 'progress', style: { marginTop: '8px' } }, h('div', { style: { width: pct + '%' } })))
+      : h('div', { class: 'muted' }, `Idle. Last finished ${ago(s.last_finished_ms)}.`, s.next_run_ms ? ` Next scheduled run ${new Date(s.next_run_ms).toLocaleTimeString()}.` : ' Scheduled runs are off.',
+        s.icmp === false && s.started_ms ? ' ICMP was unavailable, so hosts were detected by TCP and ARP only.' : '', s.last_error ? h('div', { style: { color: 'var(--bad)' } }, s.last_error) : ''));
+    runs.replaceChildren(d.runs.length ? h('table', {}, h('thead', {}, h('tr', {}, ['Started', 'Networks', 'Duration', 'Probed', 'Devices', 'SNMP', ''].map((t) => h('th', {}, t)))),
+      h('tbody', {}, d.runs.map((r) => h('tr', {}, h('td', {}, when(r.started_ms)), h('td', { class: 'mono' }, r.networks), h('td', {}, r.finished_ms ? ((r.finished_ms - r.started_ms) / 1000).toFixed(0) + 's' : '–'),
+        h('td', {}, num(r.hosts_probed)), h('td', {}, num(r.hosts_found)), h('td', {}, num(r.snmp_devices)), h('td', { style: { color: 'var(--bad)' } }, r.error || '')))))
+      : empty('No discovery runs yet', ''));
+  });
+}
+
+// ---------- Settings ----------
+const FIELDS = {
+  discovery: [['enabled', 'bool', 'Scheduled discovery'], ['networks', 'list', 'Networks', 'CIDRs or addresses; blank = attached subnets'], ['exclude', 'list', 'Exclude'],
+    ['interval_minutes', 'num', 'Interval (minutes)', '0 = only when you press Scan now'], ['icmp', 'bool', 'ICMP ping'], ['tcp_ports', 'nums', 'TCP ports'],
+    ['timeout_ms', 'num', 'Probe timeout (ms)'], ['workers', 'num', 'Parallel probes'], ['max_hosts', 'num', 'Maximum addresses per run'],
+    ['reverse_dns', 'bool', 'Reverse DNS names'], ['arp', 'bool', 'Read ARP table']],
+  snmp: [['enabled', 'bool', 'SNMP discovery'], ['communities', 'secrets', 'Communities (v1/v2c)', 'Tried in order. Read-only communities are enough.'],
+    ['timeout_ms', 'num', 'Timeout (ms)'], ['retries', 'num', 'Retries'], ['max_repetitions', 'num', 'GetBulk repetitions'], ['poll_minutes', 'num', 'Interface poll (minutes)']],
+  netflow: [['enabled', 'bool', 'NetFlow collector'], ['listen', 'text', 'Listen address', 'UDP address:port; restart required'], ['allow', 'list', 'Allowed exporters', 'blank = accept any'], ['queue', 'num', 'Receive queue']],
+  storage: [['path', 'text', 'Database file', 'blank = next to the config file; restart required'], ['raw_retention_hours', 'num', 'Keep flow records (hours)'],
+    ['aggregate_retention_days', 'num', 'Keep traffic history (days)'], ['max_db_mb', 'num', 'Database size limit (MB)']],
+  server: [['listen', 'text', 'Dashboard address', 'Use 0.0.0.0:8787 to allow other machines (a token is then required); restart required'], ['token', 'secret', 'Access token']],
+};
+async function settings() {
+  const { config, path } = await api('/config');
+  let tab = 'discovery';
+  const tabBar = h('div', { class: 'tabs' }), form = h('div', { class: 'form' });
+  view.append(h('div', { class: 'card' }, tabBar, form,
+    h('div', { class: 'row', style: { marginTop: '18px' } }, h('button', { class: 'primary', onclick: save }, 'Save settings'),
+      h('span', { class: 'muted' }, 'Saved to ', h('span', { class: 'mono' }, path)),
+      h('span', { class: 'spacer' }),
+      h('label', { class: 'pill' }, 'Theme ', h('select', { onchange: (e) => { store.set('ono.theme', e.target.value); applyTheme(); } },
+        ['auto', 'light', 'dark'].map((t) => h('option', { value: t, selected: (store.get('ono.theme') || 'auto') === t }, t)))))));
+  function render() {
+    tabBar.replaceChildren(...Object.keys(FIELDS).map((t) => h('button', { class: t === tab ? 'on' : '', onclick: () => { tab = t; render(); } }, t === 'snmp' ? 'SNMP' : t === 'netflow' ? 'NetFlow' : t[0].toUpperCase() + t.slice(1))));
+    form.replaceChildren(...FIELDS[tab].flatMap(([key, type, label, help]) => {
+      const sec = config[tab]; const v = sec[key];
+      let input;
+      if (type === 'bool') input = h('input', { type: 'checkbox', checked: v, onchange: (e) => (sec[key] = e.target.checked) });
+      else if (type === 'num') input = h('input', { type: 'number', value: v, min: 0, oninput: (e) => (sec[key] = Number(e.target.value)) });
+      else if (type === 'list' || type === 'nums' || type === 'secrets') input = h('input', { type: 'text', value: (v || []).join(', '), oninput: (e) => {
+        const parts = e.target.value.split(/[\s,]+/).filter(Boolean); sec[key] = type === 'nums' ? parts.map(Number).filter((n) => n > 0 && n < 65536) : parts; } });
+      else input = h('input', { type: type === 'secret' ? 'password' : 'text', value: v, oninput: (e) => (sec[key] = e.target.value) });
+      return [h('label', {}, label), input, help && h('div', { class: 'help' }, help)].filter(Boolean);
+    }));
+    if (tab === 'snmp') form.append(h('div', { class: 'help', style: { gridColumn: '1 / -1' } }, `SNMPv3 users: ${config.snmp.v3.length} configured (edit [[snmp.v3]] in the config file).`));
+  }
+  async function save() {
+    try {
+      const r = await api('/config', { method: 'PUT', body: JSON.stringify(config) });
+      toast(r.restart_required.length ? 'Saved. Restart ONO to apply: ' + r.restart_required.join(', ') : 'Saved. Changes apply on the next discovery run.');
+    } catch (e) { toast('Not saved: ' + e.message); }
+  }
+  render();
+}
+
+// ---------- prefs ----------
+const store = {
+  get(k) { try { return localStorage.getItem(k); } catch (_) { return null; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch (_) { /* ignore */ } },
+};
+function applyTheme() {
+  const t = store.get('ono.theme');
+  if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; else delete document.documentElement.dataset.theme;
+}
+applyTheme();
+route();

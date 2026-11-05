@@ -1,0 +1,75 @@
+name: Release
+
+# Pushing a tag such as v0.2.0 builds and publishes a GitHub release.
+# The tag must match [workspace.package] version in Cargo.toml.
+# Pull requests build the installer and archives without publishing.
+on:
+  push:
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Version check
+        id: v
+        shell: pwsh
+        run: |
+          $v = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and "v$v" -ne $env:GITHUB_REF_NAME) { throw "tag $env:GITHUB_REF_NAME does not match Cargo version $v" }
+          "version=$v" >> $env:GITHUB_OUTPUT
+      - run: rustup toolchain install stable --profile minimal
+      - run: cargo +stable test --locked --workspace
+      - run: cargo +stable build --locked --release -p ono
+      - name: Installer
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /DVersion=${{ steps.v.outputs.version }} "/DSourceExe=$PWD\target\release\ono.exe" "/Odist" packaging\windows\ono.iss
+      - name: Portable zip
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist\ono | Out-Null
+          Copy-Item target\release\ono.exe, README.md, LICENSE, NOTICE, docs\CONFIG.md dist\ono\
+          Compress-Archive -Path dist\ono\* -DestinationPath dist\ono-${{ steps.v.outputs.version }}-windows-x64.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/*.*
+
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal
+      - run: cargo +stable build --locked --release -p ono
+      - run: |
+          v=$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)
+          mkdir -p dist
+          tar -C target/release -czf "dist/ono-$v-linux-x86_64.tar.gz" ono
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: dist/*
+
+  publish:
+    if: github.ref_type == 'tag'
+    needs: [windows, linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - run: cd dist && sha256sum * > SHA256SUMS
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes

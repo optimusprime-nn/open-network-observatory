@@ -1,6 +1,6 @@
 # SQLite and storage plan
 
-Status: proposed. The inspected workspace has no database implementation or third-party dependencies. SQLite is the agreed initial direction for approximately 1,000 devices. Flow rate and retention, rather than inventory count, determine the demanding part of the workload.
+Status: implemented in `crates/ono-store` (schema v1) following this plan, with these choices: `synchronous=NORMAL` in WAL mode (not yet benchmarked against FULL), raw counters as SQLite INTEGER with values above `i64::MAX` stored as NULL and counted, addresses stored as canonical text. Backup/restore tooling and disk-full behavior tests are still open. SQLite is the agreed initial direction for approximately 1,000 devices. Flow rate and retention, rather than inventory count, determine the demanding part of the workload.
 
 ## Ownership and durability
 

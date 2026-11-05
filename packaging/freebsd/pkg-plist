@@ -1,0 +1,13 @@
+# Files in the "ono" FreeBSD package, relative to the /usr/local prefix.
+# build-pkg.sh refuses to build if this list and the staged files differ.
+# /var/db/ono and /usr/local/etc/ono get their ownership in +POST_INSTALL and
+# are not removed on deinstall. ono.toml is copied from ono.toml.sample in
+# +POST_INSTALL when absent and removed on deinstall only if still identical
+# to the sample (the ports-tree @sample keyword is not available to a plain
+# "pkg create" without /usr/ports/Keywords).
+sbin/ono
+etc/rc.d/ono
+etc/ono/ono.toml.sample
+share/doc/ono/LICENSE
+share/doc/ono/NOTICE
+share/doc/ono/README.FreeBSD.md

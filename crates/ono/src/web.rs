@@ -1,0 +1,448 @@
+//! HTTP API (docs/API.md) and the embedded dashboard.
+
+use crate::{config::Config, discovery::Engine};
+use axum::{
+    Json, Router,
+    extract::{Path, Query, Request, State},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use ono_core::collector::CollectorStats;
+use ono_store::{Store, TopBy};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex, RwLock},
+    time::Instant,
+};
+
+pub struct App {
+    pub config: Arc<RwLock<Config>>,
+    pub config_path: PathBuf,
+    pub store: Arc<Store>,
+    pub discovery: Engine,
+    pub collector: Arc<Mutex<Option<ono_core::collector::Collector>>>,
+    pub collector_error: Option<String>,
+    pub started: Instant,
+    /// Set when saved settings need a restart to take effect.
+    pub restart_pending: Mutex<Vec<String>>,
+}
+
+impl App {
+    fn online_window_ms(&self) -> i64 {
+        let minutes = self
+            .config
+            .read()
+            .map(|c| c.discovery.interval_minutes)
+            .unwrap_or(30);
+        ((minutes.max(30) * 2 * 60_000) as i64).max(3_600_000)
+    }
+
+    fn collector_stats(&self) -> Option<CollectorStats> {
+        self.collector.lock().ok()?.as_ref().map(|c| c.stats())
+    }
+}
+
+type Shared = Arc<App>;
+
+struct ApiError(StatusCode, String);
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (self.0, Json(json!({ "error": self.1 }))).into_response()
+    }
+}
+
+type ApiResult = Result<Json<Value>, ApiError>;
+
+/// Run a blocking store query off the async executor.
+async fn blocking<T, F>(app: &Shared, f: F) -> Result<T, ApiError>
+where
+    T: Send + 'static,
+    F: FnOnce(&App) -> Result<T, String> + Send + 'static,
+{
+    let app = app.clone();
+    tokio::task::spawn_blocking(move || f(&app))
+        .await
+        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e))
+}
+
+fn s<E: std::fmt::Display>(e: E) -> String {
+    e.to_string()
+}
+
+pub fn router(app: Shared) -> Router {
+    let api = Router::new()
+        .route("/stats", get(stats))
+        .route("/overview", get(overview))
+        .route("/devices", get(devices))
+        .route(
+            "/devices/{id}",
+            get(device).patch(patch_device).delete(delete_device),
+        )
+        .route("/topology", get(topology))
+        .route("/traffic/top", get(top))
+        .route("/traffic/series", get(series))
+        .route("/flows", get(flows))
+        .route("/exporters", get(exporters))
+        .route("/discovery/run", post(discovery_run))
+        .route("/discovery/status", get(discovery_status))
+        .route("/config", get(get_config).put(put_config))
+        .layer(middleware::from_fn_with_state(app.clone(), auth));
+    Router::new()
+        .route("/api/v1/health", get(health))
+        .nest("/api/v1", api)
+        .route("/", get(index))
+        .route("/app.js", get(app_js))
+        .route("/app.css", get(app_css))
+        .fallback(get(index))
+        .with_state(app)
+        .layer(middleware::from_fn(security_headers))
+}
+
+async fn security_headers(req: Request, next: Next) -> Response {
+    let mut res = next.run(req).await;
+    let h = res.headers_mut();
+    h.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    h.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    h.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(
+            "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'",
+        ),
+    );
+    res
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+async fn auth(State(app): State<Shared>, headers: HeaderMap, req: Request, next: Next) -> Response {
+    let token = app
+        .config
+        .read()
+        .map(|c| c.server.token.clone())
+        .unwrap_or_default();
+    if token.is_empty() {
+        return next.run(req).await;
+    }
+    let given = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .unwrap_or("");
+    if constant_time_eq(given.as_bytes(), token.as_bytes()) {
+        next.run(req).await
+    } else {
+        ApiError(StatusCode::UNAUTHORIZED, "token required".into()).into_response()
+    }
+}
+
+async fn health(State(app): State<Shared>) -> Json<Value> {
+    let token = app
+        .config
+        .read()
+        .map(|c| !c.server.token.is_empty())
+        .unwrap_or(false);
+    Json(json!({
+        "status": "ok",
+        "version": env!("CARGO_PKG_VERSION"),
+        "uptime_s": app.started.elapsed().as_secs(),
+        "auth": token,
+    }))
+}
+
+async fn stats(State(app): State<Shared>) -> ApiResult {
+    let collector = app.collector_stats();
+    let discovery = app.discovery.status();
+    let store = app.store.stats();
+    let (listen, enabled) = app
+        .config
+        .read()
+        .map(|c| (c.netflow.listen.clone(), c.netflow.enabled))
+        .unwrap_or_default();
+    Ok(Json(json!({
+        "netflow": {
+            "enabled": enabled,
+            "listen": listen,
+            "running": collector.is_some(),
+            "error": app.collector_error,
+            "collector": collector.map(|c| json!({
+                "datagrams_received": c.datagrams_received,
+                "bytes_received": c.bytes_received,
+                "queue_drops": c.queue_drops,
+                "not_allowed": c.not_allowed,
+                "recv_errors": c.recv_errors,
+                "queue_depth": c.queue_depth,
+                "decoder": format!("{:?}", c.decoder),
+                "packets": c.decoder.packets,
+                "malformed": c.decoder.malformed,
+                "flows": c.decoder.flows,
+                "templates_cached": c.decoder.templates_cached,
+                "unknown_template_flowsets": c.decoder.unknown_template_flowsets,
+                "sequence_missing": c.decoder.sequence_missing,
+                "exporter_restarts": c.decoder.exporter_restarts,
+            })),
+        },
+        "discovery": discovery,
+        "storage": store,
+        "restart_pending": app.restart_pending.lock().map(|v| v.clone()).unwrap_or_default(),
+        "uptime_s": app.started.elapsed().as_secs(),
+        "version": env!("CARGO_PKG_VERSION"),
+    })))
+}
+
+async fn overview(State(app): State<Shared>) -> ApiResult {
+    let w = app.online_window_ms();
+    let v = blocking(&app, move |a| a.store.overview(w).map_err(s)).await?;
+    Ok(Json(json!(v)))
+}
+
+#[derive(Deserialize)]
+struct ListQ {
+    #[serde(default)]
+    q: String,
+    limit: Option<i64>,
+    offset: Option<i64>,
+}
+
+async fn devices(State(app): State<Shared>, Query(q): Query<ListQ>) -> ApiResult {
+    let w = app.online_window_ms();
+    let v = blocking(&app, move |a| {
+        a.store
+            .devices(&q.q, q.limit.unwrap_or(500), q.offset.unwrap_or(0), w)
+            .map_err(s)
+    })
+    .await?;
+    Ok(Json(json!(v)))
+}
+
+async fn device(State(app): State<Shared>, Path(id): Path<i64>) -> ApiResult {
+    let w = app.online_window_ms();
+    match blocking(&app, move |a| a.store.device(id, w).map_err(s)).await? {
+        Some(d) => Ok(Json(json!(d))),
+        None => Err(ApiError(StatusCode::NOT_FOUND, "no such device".into())),
+    }
+}
+
+#[derive(Deserialize)]
+struct DevicePatch {
+    label: Option<String>,
+    kind: Option<String>,
+    notes: Option<String>,
+}
+
+async fn patch_device(
+    State(app): State<Shared>,
+    Path(id): Path<i64>,
+    Json(p): Json<DevicePatch>,
+) -> ApiResult {
+    let ok = blocking(&app, move |a| {
+        a.store
+            .update_device(
+                id,
+                p.label.as_deref(),
+                p.kind.as_deref(),
+                p.notes.as_deref(),
+            )
+            .map_err(s)
+    })
+    .await
+    .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e.1))?;
+    if ok {
+        Ok(Json(json!({ "ok": true })))
+    } else {
+        Err(ApiError(StatusCode::NOT_FOUND, "no such device".into()))
+    }
+}
+
+async fn delete_device(State(app): State<Shared>, Path(id): Path<i64>) -> ApiResult {
+    let ok = blocking(&app, move |a| a.store.delete_device(id).map_err(s)).await?;
+    Ok(Json(json!({ "ok": ok })))
+}
+
+#[derive(Deserialize)]
+struct TopoQ {
+    minutes: Option<i64>,
+}
+
+async fn topology(State(app): State<Shared>, Query(q): Query<TopoQ>) -> ApiResult {
+    let w = app.online_window_ms();
+    let v = blocking(&app, move |a| {
+        a.store.topology(w, q.minutes.unwrap_or(5)).map_err(s)
+    })
+    .await?;
+    Ok(Json(json!(v)))
+}
+
+#[derive(Deserialize)]
+struct TopQ {
+    minutes: Option<i64>,
+    by: Option<String>,
+    limit: Option<i64>,
+}
+
+async fn top(State(app): State<Shared>, Query(q): Query<TopQ>) -> ApiResult {
+    let by = TopBy::parse(q.by.as_deref().unwrap_or("talkers")).ok_or_else(|| {
+        ApiError(
+            StatusCode::BAD_REQUEST,
+            "by must be talkers|conversations|ports|protocols|exporters".into(),
+        )
+    })?;
+    let v = blocking(&app, move |a| {
+        a.store
+            .top(by, q.minutes.unwrap_or(60), q.limit.unwrap_or(20))
+            .map_err(s)
+    })
+    .await?;
+    Ok(Json(json!(v)))
+}
+
+#[derive(Deserialize)]
+struct SeriesQ {
+    minutes: Option<i64>,
+    device: Option<i64>,
+}
+
+async fn series(State(app): State<Shared>, Query(q): Query<SeriesQ>) -> ApiResult {
+    let v = blocking(&app, move |a| {
+        a.store.series(q.minutes.unwrap_or(60), q.device).map_err(s)
+    })
+    .await?;
+    Ok(Json(json!(v)))
+}
+
+#[derive(Deserialize)]
+struct FlowsQ {
+    minutes: Option<i64>,
+    ip: Option<String>,
+    port: Option<u16>,
+    limit: Option<i64>,
+}
+
+async fn flows(State(app): State<Shared>, Query(q): Query<FlowsQ>) -> ApiResult {
+    let v = blocking(&app, move |a| {
+        let ip = q.ip.filter(|i| !i.is_empty());
+        a.store
+            .flows(
+                q.minutes.unwrap_or(5),
+                ip.as_deref(),
+                q.port,
+                q.limit.unwrap_or(200),
+            )
+            .map_err(s)
+    })
+    .await?;
+    Ok(Json(json!(v)))
+}
+
+async fn exporters(State(app): State<Shared>) -> ApiResult {
+    let v = blocking(&app, |a| a.store.exporters().map_err(s)).await?;
+    Ok(Json(json!(v)))
+}
+
+#[derive(Deserialize, Default)]
+struct RunBody {
+    networks: Option<Vec<String>>,
+}
+
+async fn discovery_run(
+    State(app): State<Shared>,
+    body: Option<Json<RunBody>>,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let networks = body.and_then(|b| b.0.networks).filter(|n| !n.is_empty());
+    if let Some(n) = &networks {
+        for t in n {
+            crate::net::parse_target(t).map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))?;
+        }
+    }
+    if app.discovery.status().running {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "discovery is already running".into(),
+        ));
+    }
+    if !app.discovery.run_now(networks) {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "a discovery pass is already queued".into(),
+        ));
+    }
+    Ok((StatusCode::ACCEPTED, Json(json!({ "queued": true }))))
+}
+
+async fn discovery_status(State(app): State<Shared>) -> ApiResult {
+    let status = app.discovery.status();
+    let runs = blocking(&app, |a| a.store.discovery_runs(20).map_err(s)).await?;
+    Ok(Json(json!({ "status": status, "runs": runs })))
+}
+
+async fn get_config(State(app): State<Shared>) -> ApiResult {
+    let c = app.config.read().map(|c| c.redacted()).unwrap_or_default();
+    Ok(Json(
+        json!({ "config": c, "path": app.config_path.display().to_string() }),
+    ))
+}
+
+async fn put_config(State(app): State<Shared>, Json(new): Json<Config>) -> ApiResult {
+    let current = app.config.read().map(|c| c.clone()).unwrap_or_default();
+    let new = new.merge_secrets(&current);
+    new.validate()
+        .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))?;
+    new.save(&app.config_path)
+        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    // Discovery and SNMP settings apply on the next pass; listeners and
+    // storage need a restart.
+    let mut restart = Vec::new();
+    if new.server != current.server {
+        restart.push("server".to_string());
+    }
+    if new.netflow != current.netflow {
+        restart.push("netflow".to_string());
+    }
+    if new.storage != current.storage {
+        restart.push("storage".to_string());
+    }
+    if let Ok(mut c) = app.config.write() {
+        *c = new;
+    }
+    if let Ok(mut r) = app.restart_pending.lock() {
+        for x in &restart {
+            if !r.contains(x) {
+                r.push(x.clone());
+            }
+        }
+    }
+    Ok(Json(json!({ "ok": true, "restart_required": restart })))
+}
+
+const INDEX: &str = include_str!("../ui/index.html");
+const APP_JS: &str = include_str!("../ui/app.js");
+const APP_CSS: &str = include_str!("../ui/app.css");
+
+async fn index() -> impl IntoResponse {
+    ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], INDEX)
+}
+
+async fn app_js() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+        APP_JS,
+    )
+}
+
+async fn app_css() -> impl IntoResponse {
+    ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], APP_CSS)
+}
