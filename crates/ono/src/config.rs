@@ -203,6 +203,8 @@ pub struct Discovery {
     pub arp: bool,
     /// Fingerprint hosts: MAC vendor, NetBIOS, mDNS, UPnP, SSH/HTTP banners.
     pub identify: bool,
+    /// Attach IPv6 addresses from the neighbor cache to devices (by MAC).
+    pub ipv6: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -280,6 +282,7 @@ impl Default for Discovery {
             reverse_dns: true,
             arp: true,
             identify: true,
+            ipv6: true,
         }
     }
 }
