@@ -89,6 +89,10 @@ pub fn router(app: Shared) -> Router {
         .route("/traffic/series", get(series))
         .route("/flows", get(flows))
         .route("/exporters", get(exporters))
+        .route("/devices/{id}/availability", get(availability))
+        .route("/events", get(events))
+        .route("/events/ack", post(ack_events))
+        .route("/alerts/test", post(test_alert))
         .route("/discovery/run", post(discovery_run))
         .route("/discovery/status", get(discovery_status))
         .route("/config", get(get_config).put(put_config))
@@ -206,8 +210,26 @@ async fn stats(State(app): State<Shared>) -> ApiResult {
 
 async fn overview(State(app): State<Shared>) -> ApiResult {
     let w = app.online_window_ms();
-    let v = blocking(&app, move |a| a.store.overview(w).map_err(s)).await?;
-    Ok(Json(json!(v)))
+    let (v, open, down) = blocking(&app, move |a| {
+        let down = a
+            .store
+            .monitor_targets()
+            .map_err(s)?
+            .into_iter()
+            .filter(|t| t.state == "down")
+            .map(|t| json!({ "id": t.device_id, "name": t.name, "ip": t.ip }))
+            .collect::<Vec<_>>();
+        Ok((
+            a.store.overview(w).map_err(s)?,
+            a.store.open_alerts().map_err(s)?,
+            down,
+        ))
+    })
+    .await?;
+    let mut v = json!(v);
+    v["open_alerts"] = json!(open);
+    v["down"] = json!(down);
+    Ok(Json(v))
 }
 
 #[derive(Deserialize)]
@@ -242,6 +264,8 @@ struct DevicePatch {
     label: Option<String>,
     kind: Option<String>,
     notes: Option<String>,
+    /// true, false, or "auto"
+    monitored: Option<Value>,
 }
 
 async fn patch_device(
@@ -249,7 +273,21 @@ async fn patch_device(
     Path(id): Path<i64>,
     Json(p): Json<DevicePatch>,
 ) -> ApiResult {
+    let monitored = match &p.monitored {
+        None => None,
+        Some(Value::Bool(b)) => Some(Some(*b)),
+        Some(Value::String(a)) if a == "auto" => Some(None),
+        Some(_) => {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "monitored must be true, false or \"auto\"".into(),
+            ));
+        }
+    };
     let ok = blocking(&app, move |a| {
+        if let Some(m) = monitored {
+            a.store.set_monitored(id, m).map_err(s)?;
+        }
         a.store
             .update_device(
                 id,
@@ -266,6 +304,103 @@ async fn patch_device(
     } else {
         Err(ApiError(StatusCode::NOT_FOUND, "no such device".into()))
     }
+}
+
+#[derive(Deserialize)]
+struct AvailQ {
+    days: Option<i64>,
+}
+
+async fn availability(
+    State(app): State<Shared>,
+    Path(id): Path<i64>,
+    Query(q): Query<AvailQ>,
+) -> ApiResult {
+    let v = blocking(&app, move |a| {
+        a.store.availability(id, q.days.unwrap_or(7)).map_err(s)
+    })
+    .await?;
+    Ok(Json(json!(v)))
+}
+
+#[derive(Deserialize)]
+struct EventsQ {
+    limit: Option<i64>,
+    since: Option<i64>,
+    kind: Option<String>,
+    device: Option<i64>,
+    open: Option<bool>,
+    min: Option<String>,
+}
+
+async fn events(State(app): State<Shared>, Query(q): Query<EventsQ>) -> ApiResult {
+    let query = ono_store::EventQuery {
+        since_ms: q.since,
+        device_id: q.device,
+        kind: q.kind.filter(|k| !k.is_empty()),
+        unacknowledged: q.open.unwrap_or(false),
+        min_severity: q.min.as_deref().and_then(ono_store::Severity::parse),
+        limit: q.limit.unwrap_or(200),
+    };
+    let (rows, open) = blocking(&app, move |a| {
+        Ok((
+            a.store.events(&query).map_err(s)?,
+            a.store.open_alerts().map_err(s)?,
+        ))
+    })
+    .await?;
+    Ok(Json(json!({ "events": rows, "open_alerts": open })))
+}
+
+#[derive(Deserialize, Default)]
+struct AckBody {
+    #[serde(default)]
+    ids: Vec<i64>,
+}
+
+async fn ack_events(State(app): State<Shared>, Json(b): Json<AckBody>) -> ApiResult {
+    let n = blocking(&app, move |a| a.store.ack_events(&b.ids).map_err(s)).await?;
+    Ok(Json(json!({ "acknowledged": n })))
+}
+
+/// Send a test message to every configured destination and report each result.
+async fn test_alert(State(app): State<Shared>) -> ApiResult {
+    let alerts = app
+        .config
+        .read()
+        .map(|c| c.alerts.clone())
+        .unwrap_or_default();
+    let results = blocking(&app, move |a| {
+        let e = ono_store::EventRow {
+            id: 0,
+            ts: ono_store::now_ms(),
+            kind: "test".into(),
+            severity: "warning".into(),
+            device_id: None,
+            subject: "Test notification".into(),
+            message: "Open Network Observatory can reach this destination.".into(),
+            acknowledged: false,
+        };
+        let mut out = Vec::new();
+        for (i, url) in alerts.webhooks.iter().enumerate() {
+            let r = crate::monitor::send_webhook(url, &e);
+            out.push(json!({ "destination": format!("webhook {}", i + 1), "ok": r.is_ok(), "error": r.err() }));
+        }
+        if !alerts.ntfy.is_empty() {
+            let r = crate::monitor::send_ntfy(&alerts.ntfy, &e);
+            out.push(json!({ "destination": "ntfy", "ok": r.is_ok(), "error": r.err() }));
+        }
+        a.store.add_event(
+            "test",
+            ono_store::Severity::Info,
+            None,
+            "Test notification sent",
+            &format!("{} destination(s) tried.", out.len()),
+        );
+        Ok(out)
+    })
+    .await?;
+    Ok(Json(json!({ "results": results })))
 }
 
 async fn delete_device(State(app): State<Shared>, Path(id): Path<i64>) -> ApiResult {

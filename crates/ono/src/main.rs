@@ -5,6 +5,7 @@ mod config;
 mod demo;
 mod discovery;
 mod log;
+mod monitor;
 mod net;
 #[cfg(windows)]
 mod service;
@@ -313,6 +314,7 @@ pub(crate) fn serve(
 
     let config = Arc::new(RwLock::new(cfg.clone()));
     let discovery = discovery::Engine::spawn(config.clone(), store.clone(), shutdown.clone());
+    monitor::spawn(config.clone(), store.clone(), shutdown.clone());
     if !cfg.discovery.enabled {
         log::info("scheduled discovery disabled; use Scan now in the dashboard");
     }

@@ -10,9 +10,11 @@
 //! [`StoreStats::counters_out_of_range`] rather than being wrapped.
 
 mod ingest;
+mod monitor;
 mod query;
 mod schema;
 
+pub use monitor::*;
 pub use query::*;
 
 use ono_core::{inventory::HostObservation, netflow::Packet};
@@ -80,6 +82,15 @@ pub(crate) enum Job {
     Rejected(SystemTime, std::net::SocketAddr),
     Discovery(Vec<HostObservation>, Option<DiscoveryRun>),
     Interfaces(i64, Vec<ono_core::inventory::InterfaceFacts>),
+    Checks(Vec<monitor::CheckResult>, u32),
+    ExporterSweep(i64),
+    Event {
+        kind: String,
+        severity: monitor::Severity,
+        device_id: Option<i64>,
+        subject: String,
+        message: String,
+    },
     Flush(mpsc::Sender<()>),
 }
 
@@ -197,6 +208,13 @@ impl Store {
     ) {
         if let Some(tx) = &self.tx {
             let _ = tx.send(Job::Interfaces(device_id, interfaces));
+        }
+    }
+
+    /// Blocking send for low-rate jobs that must not be dropped.
+    pub(crate) fn send(&self, job: Job) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(job);
         }
     }
 

@@ -56,6 +56,18 @@ max_repetitions = 20
 communities = ["public"]    # SNMP v1/v2c communities tried in order
 poll_minutes = 5            # interface counter polling of SNMP devices; 0 = off
 
+[monitor]
+enabled = true              # reachability checks of monitored devices
+interval_seconds = 60       # routers, firewalls, switches, APs and servers are
+fail_threshold = 3          #   monitored automatically; toggle per device in the UI
+timeout_ms = 1000
+
+[alerts]
+min_severity = "warning"    # info | warning | critical
+webhooks = []               # Slack / Teams / Discord / Mattermost incoming-webhook URLs
+ntfy = ""                   # phone push via ntfy, e.g. "https://ntfy.sh/my-network"
+exporter_silent_minutes = 15  # 0 = never report silent NetFlow exporters
+
 # SNMPv3 users (authPriv). Tried after communities.
 # [[snmp.v3]]
 # user = "ono"
@@ -65,5 +77,5 @@ poll_minutes = 5            # interface counter polling of SNMP devices; 0 = off
 # priv_password = "..."
 ```
 
-Secrets (`token`, communities, v3 passwords) are never returned by the API; the Settings page
+Secrets (`token`, communities, v3 passwords, webhook and ntfy URLs) are never returned by the API; the Settings page
 shows them as set/unset.
