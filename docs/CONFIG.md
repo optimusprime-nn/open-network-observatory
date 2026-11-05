@@ -22,6 +22,9 @@ there instead, or they will be overwritten.
 listen = "127.0.0.1:8787"   # dashboard + API. Use 0.0.0.0:8787 only with a token.
 token = ""                  # if set, API and UI require "Authorization: Bearer <token>"
                             # (the UI asks for it once and keeps it in the browser)
+tls = false                 # serve the dashboard over HTTPS
+cert = ""                   # PEM certificate chain; empty with tls = true generates a
+key = ""                    #   self-signed pair next to the config file
 
 [storage]
 path = ""                   # empty = platform default above

@@ -55,6 +55,7 @@
 [server]
 listen = {{ q(addr(s('general.listen_address', '127.0.0.1'), i('general.listen_port', '8787'))) }}
 token = {{ q(s('general.token')) }}
+tls = {{ b('general.tls', '1') }}
 
 [storage]
 path = "/var/db/ono/ono.db"
@@ -69,7 +70,7 @@ allow = {{ strs('netflow.allow') }}
 queue = {{ i('netflow.queue', '8192') }}
 
 [discovery]
-enabled = {{ b('discovery.enabled', '1') }}
+enabled = {{ b('discovery.enabled', '0') }}
 networks = {{ strs('discovery.networks') }}
 exclude = {{ strs('discovery.exclude') }}
 interval_minutes = {{ i('discovery.interval_minutes', '30') }}
