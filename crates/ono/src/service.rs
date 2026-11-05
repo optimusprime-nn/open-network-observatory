@@ -22,6 +22,34 @@ use windows_service::{
 };
 
 const NAME: &str = "ONO";
+
+/// Restrict a state directory to SYSTEM and Administrators (well-known SIDs,
+/// so this works on any Windows language). The config holds the API token,
+/// SNMP communities and alert secrets; the directory also holds the TLS key.
+pub fn harden_dir(dir: &Path) -> Result<(), String> {
+    let out = std::process::Command::new("icacls")
+        .arg(dir)
+        .args([
+            "/inheritance:r",
+            "/grant:r",
+            "*S-1-5-18:(OI)(CI)F",
+            "/grant:r",
+            "*S-1-5-32-544:(OI)(CI)F",
+            "/T",
+            "/Q",
+        ])
+        .output()
+        .map_err(|e| format!("icacls: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "icacls {}: {}",
+            dir.display(),
+            String::from_utf8_lossy(&out.stderr).trim()
+        ))
+    }
+}
 const DISPLAY: &str = "Open Network Observatory";
 
 fn manager(access: ServiceManagerAccess) -> Result<ServiceManager, String> {
@@ -39,6 +67,12 @@ pub fn manage(action: ServiceAction, config_path: &Path) -> Result<(), String> {
             if !config_path.exists() {
                 crate::config::Config::default().save(&config_path)?;
                 println!("wrote default config {}", config_path.display());
+            }
+            if let Some(dir) = config_path.parent() {
+                match harden_dir(dir) {
+                    Ok(()) => println!("restricted {} to SYSTEM and Administrators", dir.display()),
+                    Err(e) => println!("warning: could not restrict {}: {e}", dir.display()),
+                }
             }
             let info = ServiceInfo {
                 name: NAME.into(),
@@ -149,6 +183,9 @@ fn service_main(_args: Vec<OsString>) {
         .cloned()
         .unwrap_or_else(crate::config::default_path);
     if let Some(dir) = config.parent() {
+        if let Err(e) = harden_dir(dir) {
+            crate::log::warn(format!("state directory permissions: {e}"));
+        }
         crate::log::to_file(dir.join("ono.log"));
     }
     let shutdown = Arc::new(AtomicBool::new(false));

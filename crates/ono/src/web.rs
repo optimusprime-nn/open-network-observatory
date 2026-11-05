@@ -35,6 +35,8 @@ pub struct App {
     pub traps_received: Option<Arc<std::sync::atomic::AtomicU64>>,
     /// Lower-case host names accepted in Host/Origin headers.
     pub allowed_hosts: Vec<String>,
+    /// CSP frame-ancestors source list ("'none'" by default).
+    pub frame_ancestors: String,
 }
 
 /// Host names the server answers to: loopback, the listen address (or every
@@ -178,6 +180,7 @@ fn s<E: std::fmt::Display>(e: E) -> String {
 }
 
 pub fn router(app: Shared) -> Router {
+    let app_for_headers = app.clone();
     let api = Router::new()
         .route("/stats", get(stats))
         .route("/overview", get(overview))
@@ -217,10 +220,13 @@ pub fn router(app: Shared) -> Router {
         .fallback(get(index))
         .layer(middleware::from_fn_with_state(app.clone(), request_guard))
         .with_state(app)
-        .layer(middleware::from_fn(security_headers))
+        .layer(middleware::from_fn_with_state(
+            app_for_headers,
+            security_headers,
+        ))
 }
 
-async fn security_headers(req: Request, next: Next) -> Response {
+async fn security_headers(State(app): State<Shared>, req: Request, next: Next) -> Response {
     let mut res = next.run(req).await;
     let h = res.headers_mut();
     h.insert(
@@ -232,17 +238,32 @@ async fn security_headers(req: Request, next: Next) -> Response {
         header::REFERRER_POLICY,
         HeaderValue::from_static("no-referrer"),
     );
-    h.insert(
-        header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static(
-            "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'",
-        ),
+    // Framing is refused unless [server] frame_ancestors names who may embed
+    // the dashboard (the OPNsense plugin does, for its own GUI).
+    let ancestors = app.frame_ancestors.clone();
+    let csp = format!(
+        "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors {ancestors}"
     );
+    if let Ok(v) = HeaderValue::from_str(&csp) {
+        h.insert(header::CONTENT_SECURITY_POLICY, v);
+    }
+    if ancestors == "'none'" {
+        h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    }
     res
 }
 
+/// Compare in time independent of where the inputs differ and of the
+/// secret's length (both sides are folded over the longer length).
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+    let n = a.len().max(b.len());
+    let mut diff = (a.len() ^ b.len()) as u64;
+    for i in 0..n {
+        let x = a.get(i).copied().unwrap_or(0);
+        let y = b.get(i).copied().unwrap_or(0);
+        diff |= u64::from(x ^ y);
+    }
+    diff == 0
 }
 
 async fn auth(State(app): State<Shared>, headers: HeaderMap, req: Request, next: Next) -> Response {
@@ -284,11 +305,13 @@ async fn health(State(app): State<Shared>) -> Json<Value> {
         .read()
         .map(|c| !c.server.token.is_empty())
         .unwrap_or(false);
+    let tls = app.config.read().map(|c| c.server.tls).unwrap_or(false);
     Json(json!({
         "status": "ok",
         "version": env!("CARGO_PKG_VERSION"),
         "uptime_s": app.started.elapsed().as_secs(),
         "auth": token,
+        "tls": tls,
     }))
 }
 
@@ -617,7 +640,7 @@ async fn test_alert(State(app): State<Shared>) -> ApiResult {
         };
         let mut out = Vec::new();
         for (i, url) in alerts.webhooks.iter().enumerate() {
-            let r = crate::monitor::send_webhook(url, &e);
+            let r = crate::monitor::send_webhook_checked(url, &e, alerts.allow_local_destinations);
             out.push(json!({ "destination": format!("webhook {}", i + 1), "ok": r.is_ok(), "error": r.err() }));
         }
         if alerts.email.configured() {
@@ -625,7 +648,7 @@ async fn test_alert(State(app): State<Shared>) -> ApiResult {
             out.push(json!({ "destination": "email", "ok": r.is_ok(), "error": r.err() }));
         }
         if !alerts.ntfy.is_empty() {
-            let r = crate::monitor::send_ntfy(&alerts.ntfy, &e);
+            let r = crate::monitor::send_ntfy_checked(&alerts.ntfy, &e, alerts.allow_local_destinations);
             out.push(json!({ "destination": "ntfy", "ok": r.is_ok(), "error": r.err() }));
         }
         a.store.add_event(
@@ -863,4 +886,40 @@ async fn app_js() -> impl IntoResponse {
 
 async fn app_css() -> impl IntoResponse {
     ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], APP_CSS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn host_parsing() {
+        assert_eq!(host_only("127.0.0.1:8787"), "127.0.0.1");
+        assert_eq!(host_only("[::1]:8787"), "::1");
+        assert_eq!(host_only("Example.COM."), "example.com");
+        assert_eq!(
+            host_only("rebind.attacker.example:8787"),
+            "rebind.attacker.example"
+        );
+    }
+
+    #[test]
+    fn token_compare() {
+        assert!(constant_time_eq(b"secret-token", b"secret-token"));
+        assert!(!constant_time_eq(b"secret-token", b"secret-tokeN"));
+        assert!(!constant_time_eq(b"secret", b"secret-token"));
+        assert!(!constant_time_eq(b"", b"x"));
+        assert!(constant_time_eq(b"", b""));
+    }
+
+    #[test]
+    fn allowed_hosts_include_loopback_and_extras() {
+        let mut cfg = Config::default();
+        cfg.server.allowed_hosts = vec!["Ono.Example.".into()];
+        let h = allowed_hosts(&cfg);
+        for want in ["localhost", "127.0.0.1", "::1", "ono.example"] {
+            assert!(h.contains(&want.to_string()), "{want} in {h:?}");
+        }
+        assert!(!h.contains(&"attacker.example".to_string()));
+    }
 }

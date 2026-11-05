@@ -50,6 +50,9 @@ Name: "{group}\Uninstall ONO"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\ONO Dashboard"; Filename: "http://127.0.0.1:8787/"; Tasks: desktopicon
 
 [Run]
+; Only SYSTEM and Administrators may read the config (token, SNMP communities,
+; alert secrets), database, log and TLS key.
+Filename: "{sys}\icacls.exe"; Parameters: """{commonappdata}\ONO"" /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F /grant:r *S-1-5-32-544:(OI)(CI)F /T /Q"; Flags: runhidden waituntilterminated
 Filename: "{app}\ono.exe"; Parameters: "--config ""{commonappdata}\ONO\ono.toml"" service install"; StatusMsg: "Installing service..."; Flags: runhidden waituntilterminated; Tasks: service
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""ONO NetFlow (UDP 2055)"" dir=in action=allow protocol=UDP localport=2055 program=""{app}\ono.exe"""; Flags: runhidden waituntilterminated; Tasks: firewall
 Filename: "http://127.0.0.1:8787/"; Description: "Open the dashboard"; Flags: postinstall shellexec nowait skipifsilent; Tasks: service

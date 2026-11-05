@@ -137,6 +137,7 @@ def main():
     expected["server"]["tls"] = True
     expected["syslog"]["listen"] = "127.0.0.1:5514"
     expected["traps"]["listen"] = "127.0.0.1:10162"
+    expected["server"]["frame_ancestors"] = ["https:"]
     expected["storage"]["path"] = "/var/db/ono/ono.db"
     for section, table in doc.items():
         for key, value in table.items():
