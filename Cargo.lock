@@ -678,6 +678,14 @@ name = "ono-core"
 version = "0.1.0"
 
 [[package]]
+name = "ono-identify"
+version = "0.1.0"
+dependencies = [
+ "ono-core",
+ "socket2",
+]
+
+[[package]]
 name = "ono-snmp"
 version = "0.1.0"
 dependencies = [

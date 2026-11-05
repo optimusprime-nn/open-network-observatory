@@ -1,0 +1,13 @@
+[package]
+name = "ono-identify"
+description = "Per-host identification probes (OUI, NetBIOS, mDNS, SSDP/UPnP, HTTP, SSH) and device classification for Open Network Observatory"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ono-core = { path = "../ono-core" }
+# Only for IP_MULTICAST_IF / IP_MULTICAST_TTL on the multicast browse sockets:
+# std has no setter for the outgoing multicast interface. Already in the
+# workspace lock file (used by tokio).
+socket2 = "0.6"
