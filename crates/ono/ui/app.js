@@ -711,6 +711,9 @@ const FIELDS = {
     ['webhooks', 'secrets', 'Webhook URLs', 'Slack, Microsoft Teams, Discord, Mattermost or any JSON endpoint; separate several with spaces'],
     ['ntfy', 'secret', 'ntfy topic URL', 'Phone push notifications, e.g. https://ntfy.sh/your-private-topic'],
     ['exporter_silent_minutes', 'num', 'Report silent exporters after (minutes)', '0 = off']],
+  'alerts.email': [['smtp_host', 'text', 'SMTP server', 'Leave empty to turn email alerts off'], ['smtp_port', 'num', 'Port', '587 for STARTTLS, 465 for TLS'],
+    ['security', 'select:starttls,tls,none', 'Security', '"none" only for a relay on your own network'], ['username', 'text', 'Username'], ['password', 'secret', 'Password'],
+    ['from', 'text', 'From address', 'e.g. ONO <ono@example.com>'], ['to', 'list', 'Recipients', 'separate several with spaces']],
   syslog: [['enabled', 'bool', 'Syslog receiver', 'Point routers, switches, firewalls and servers at this machine to collect their logs'],
     ['listen', 'text', 'Listen address', 'UDP address:port; 514 needs privileges on Linux/FreeBSD (use e.g. 0.0.0.0:5514); restart required'],
     ['allow', 'list', 'Allowed senders', 'blank = accept any'],
@@ -733,8 +736,8 @@ async function settings() {
       h('label', { class: 'pill' }, 'Theme ', h('select', { onchange: (e) => { store.set('ono.theme', e.target.value); applyTheme(); } },
         ['auto', 'light', 'dark'].map((t) => h('option', { value: t, selected: (store.get('ono.theme') || 'auto') === t }, t)))))));
   function render() {
-    tabBar.replaceChildren(...Object.keys(FIELDS).map((t) => h('button', { class: t === tab ? 'on' : '', onclick: () => { tab = t; render(); } }, t === 'snmp' ? 'SNMP' : t === 'netflow' ? 'NetFlow' : t[0].toUpperCase() + t.slice(1))));
-    if (tab === 'alerts') {
+    tabBar.replaceChildren(...Object.keys(FIELDS).map((t) => h('button', { class: t === tab ? 'on' : '', onclick: () => { tab = t; render(); } }, ({ snmp: 'SNMP', netflow: 'NetFlow', 'alerts.email': 'Email' })[t] || t[0].toUpperCase() + t.slice(1))));
+    if (tab === 'alerts' || tab === 'alerts.email') {
       const out = h('div', { class: 'help', style: { gridColumn: '1 / -1' } });
       queueMicrotask(() => form.append(h('div', { style: { gridColumn: '1 / -1' }, class: 'row' },
         h('button', { onclick: async () => {
@@ -746,7 +749,7 @@ async function settings() {
         } }, 'Send test notification'), out)));
     }
     form.replaceChildren(...FIELDS[tab].flatMap(([key, type, label, help]) => {
-      const sec = config[tab]; const v = sec[key];
+      const sec = tab.split('.').reduce((o, k) => o[k], config); const v = sec[key];
       let input;
       if (type.startsWith('select:')) input = h('select', { onchange: (e) => (sec[key] = typeof v === 'number' ? Number(e.target.value) : e.target.value) }, type.slice(7).split(',').map((o) => h('option', { value: o, selected: o === String(v) }, o)));
       else if (type === 'bool') input = h('input', { type: 'checkbox', checked: v, onchange: (e) => (sec[key] = e.target.checked) });
