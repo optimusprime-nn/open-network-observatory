@@ -31,6 +31,8 @@ pub struct App {
     pub restart_pending: Mutex<Vec<String>>,
     /// Datagrams received by the syslog listener, when it is running.
     pub syslog_received: Option<Arc<std::sync::atomic::AtomicU64>>,
+    /// Traps received, when the trap listener is running.
+    pub traps_received: Option<Arc<std::sync::atomic::AtomicU64>>,
 }
 
 impl App {
@@ -208,6 +210,10 @@ async fn stats(State(app): State<Shared>) -> ApiResult {
         "syslog": {
             "running": app.syslog_received.is_some(),
             "received": app.syslog_received.as_ref().map(|c| c.load(std::sync::atomic::Ordering::Relaxed)),
+        },
+        "traps": {
+            "running": app.traps_received.is_some(),
+            "received": app.traps_received.as_ref().map(|c| c.load(std::sync::atomic::Ordering::Relaxed)),
         },
         "restart_pending": app.restart_pending.lock().map(|v| v.clone()).unwrap_or_default(),
         "uptime_s": app.started.elapsed().as_secs(),
@@ -571,6 +577,9 @@ async fn put_config(State(app): State<Shared>, Json(new): Json<Config>) -> ApiRe
     let mut restart = Vec::new();
     if new.server != current.server {
         restart.push("server".to_string());
+    }
+    if new.traps != current.traps {
+        restart.push("traps".to_string());
     }
     if new.syslog != current.syslog {
         restart.push("syslog".to_string());

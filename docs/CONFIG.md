@@ -78,6 +78,11 @@ allow = []                  # sender IPs; empty = any
 event_severity = 3          # messages at error (3) or worse also become events
 event_cooldown_minutes = 10 # at most one syslog event per sender per window
 
+[traps]
+enabled = true              # SNMPv2c traps/informs -> events and log lines
+listen = "0.0.0.0:162"      # privileged on Linux/FreeBSD; Windows' SNMP Trap service may hold it
+communities = []            # accepted communities; empty = any
+
 # SNMPv3 users (authPriv). Tried after communities.
 # [[snmp.v3]]
 # user = "ono"

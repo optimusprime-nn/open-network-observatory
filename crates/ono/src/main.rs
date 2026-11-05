@@ -12,6 +12,7 @@ mod service;
 mod snmp;
 mod syslog;
 mod tls;
+mod traps;
 mod web;
 
 use clap::{Parser, Subcommand};
@@ -219,6 +220,7 @@ fn run_demo(listen: SocketAddr, open: bool) -> Result<(), String> {
     cfg.snmp.enabled = false;
     cfg.monitor.enabled = false;
     cfg.syslog.listen = "127.0.0.1:0".into();
+    cfg.traps.listen = "127.0.0.1:0".into();
     cfg.alerts.exporter_silent_minutes = 0;
     let config_path = dir.join("ono.toml");
     cfg.save(&config_path)?;
@@ -321,6 +323,20 @@ pub(crate) fn serve(
     let config = Arc::new(RwLock::new(cfg.clone()));
     let discovery = discovery::Engine::spawn(config.clone(), store.clone(), shutdown.clone());
     monitor::spawn(config.clone(), store.clone(), shutdown.clone());
+    let traps_rx = if cfg.traps.enabled {
+        match traps::spawn(&cfg.traps, store.clone(), shutdown.clone()) {
+            Ok(r) => Some(r),
+            Err(e) => {
+                log::warn(format!(
+                    "SNMP traps udp/{}: {e} (another trap service may hold the port, or it needs privileges; e.g. use 0.0.0.0:10162)",
+                    cfg.traps.listen
+                ));
+                None
+            }
+        }
+    } else {
+        None
+    };
     let syslog_rx = if cfg.syslog.enabled {
         match syslog::spawn(&cfg.syslog, store.clone(), shutdown.clone()) {
             Ok(r) => Some(r.received),
@@ -348,6 +364,7 @@ pub(crate) fn serve(
         started: Instant::now(),
         restart_pending: Mutex::new(Vec::new()),
         syslog_received: syslog_rx,
+        traps_received: traps_rx,
     });
 
     let listen: SocketAddr = cfg

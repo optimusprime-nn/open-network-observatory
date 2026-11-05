@@ -79,6 +79,15 @@ tcp_ports = {{ ints('discovery.tcp_ports', '22,23,53,80,135,139,161,443,445,3389
 reverse_dns = {{ b('discovery.reverse_dns', '1') }}
 arp = {{ b('discovery.arp', '1') }}
 
+# The daemon runs unprivileged and syslog-ng already uses 514, so syslog
+# and traps listen on high ports on loopback. Point OPNsense's own remote
+# logging (System > Settings > Logging > Remote) at 127.0.0.1:5514.
+[syslog]
+listen = "127.0.0.1:5514"
+
+[traps]
+listen = "127.0.0.1:10162"
+
 [snmp]
 enabled = {{ b('snmp.enabled', '1') }}
 timeout_ms = {{ i('snmp.timeout_ms', '1500') }}
