@@ -14,6 +14,7 @@ mod service;
 mod snmp;
 mod syslog;
 mod tls;
+mod tools;
 mod traps;
 mod web;
 

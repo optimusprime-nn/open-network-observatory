@@ -94,6 +94,10 @@ pub fn router(app: Shared) -> Router {
         .route("/flows", get(flows))
         .route("/exporters", get(exporters))
         .route("/devices/{id}/availability", get(availability))
+        .route("/devices/{id}/wake", post(wake))
+        .route("/devices/{id}/scan", post(scan_device))
+        .route("/tools/ping", post(tool_ping))
+        .route("/tools/traceroute", post(tool_traceroute))
         .route("/events", get(events))
         .route("/logs", get(logs))
         .route("/events/ack", post(ack_events))
@@ -333,6 +337,87 @@ async fn patch_device(
     } else {
         Err(ApiError(StatusCode::NOT_FOUND, "no such device".into()))
     }
+}
+
+#[derive(Deserialize)]
+struct TargetBody {
+    ip: String,
+    count: Option<u32>,
+}
+
+fn parse_ip(s: &str) -> Result<std::net::IpAddr, ApiError> {
+    s.trim()
+        .parse()
+        .map_err(|_| ApiError(StatusCode::BAD_REQUEST, format!("not an IP address: {s}")))
+}
+
+async fn tool_ping(State(app): State<Shared>, Json(b): Json<TargetBody>) -> ApiResult {
+    let ip = parse_ip(&b.ip)?;
+    let r = blocking(&app, move |_| {
+        Ok(crate::tools::ping(ip, b.count.unwrap_or(4), &[]))
+    })
+    .await?;
+    Ok(Json(json!(r)))
+}
+
+async fn tool_traceroute(State(app): State<Shared>, Json(b): Json<TargetBody>) -> ApiResult {
+    let ip = parse_ip(&b.ip)?;
+    let hops = blocking(&app, move |_| crate::tools::traceroute(ip)).await?;
+    Ok(Json(json!({ "hops": hops })))
+}
+
+async fn wake(State(app): State<Shared>, Path(id): Path<i64>) -> ApiResult {
+    let sent = blocking(&app, move |a| {
+        let d = a.store.device(id, 1).map_err(s)?.ok_or("no such device")?;
+        let mac: ono_core::inventory::Mac = d
+            .summary
+            .mac
+            .as_deref()
+            .ok_or("this device has no known MAC address")?
+            .parse()
+            .map_err(|e: &str| e.to_string())?;
+        crate::tools::wake(mac)
+    })
+    .await
+    .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e.1))?;
+    Ok(Json(json!({ "sent": sent })))
+}
+
+#[derive(Deserialize, Default)]
+struct ScanBody {
+    range: Option<String>,
+}
+
+async fn scan_device(
+    State(app): State<Shared>,
+    Path(id): Path<i64>,
+    body: Option<Json<ScanBody>>,
+) -> ApiResult {
+    let range = body.and_then(|b| b.0.range).unwrap_or_else(|| "top".into());
+    let open = blocking(&app, move |a| {
+        let d = a.store.device(id, 1).map_err(s)?.ok_or("no such device")?;
+        let ip: std::net::IpAddr = d
+            .summary
+            .ip
+            .as_deref()
+            .ok_or("this device has no address")?
+            .parse()
+            .map_err(s)?;
+        let open = crate::tools::deep_scan(ip, &range)?;
+        let mut o = ono_core::inventory::HostObservation::new(
+            ip,
+            ono_core::inventory::ObservationSource::Probe,
+            ono_store::now_ms() as u64,
+        );
+        o.open_tcp_ports = open.clone();
+        if !open.is_empty() {
+            a.store.record_discovery(vec![o], None);
+        }
+        Ok(open)
+    })
+    .await
+    .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e.1))?;
+    Ok(Json(json!({ "open_tcp_ports": open })))
 }
 
 #[derive(Deserialize)]

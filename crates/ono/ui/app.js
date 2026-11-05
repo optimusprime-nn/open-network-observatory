@@ -86,7 +86,7 @@ function askToken() {
 let timers = [];
 let cleanup = [];
 function every(ms, fn) { fn(); timers.push(setInterval(fn, ms)); }
-const pages = { overview, map, devices, device: deviceDetail, traffic, events, logs, exporters, discovery, settings };
+const pages = { overview, map, devices, device: deviceDetail, traffic, events, logs, tools, exporters, discovery, settings };
 function route() {
   timers.forEach(clearInterval); timers = [];
   cleanup.forEach((f) => f()); cleanup = [];
@@ -97,7 +97,7 @@ function route() {
   view.className = page === 'map' ? 'full' : '';
   view.replaceChildren();
   $('#title').textContent = { overview: 'Overview', map: 'Network map', devices: 'Devices', device: 'Device', traffic: 'Traffic',
-    events: 'Events and alerts', logs: 'Syslog', exporters: 'NetFlow exporters', discovery: 'Discovery', settings: 'Settings' }[page] || 'Overview';
+    events: 'Events and alerts', logs: 'Syslog', tools: 'Tools', exporters: 'NetFlow exporters', discovery: 'Discovery', settings: 'Settings' }[page] || 'Overview';
   fn(arg).catch((e) => view.replaceChildren(empty('Could not load this page', e.message)));
 }
 window.addEventListener('hashchange', route);
@@ -527,6 +527,7 @@ function deviceBody(d, { full = false } = {}) {
         h('td', { class: 'num' }, rate(i.in_bps)), h('td', { class: 'num' }, rate(i.out_bps))))))],
     h('h3', {}, 'Monitoring'), monitorBox(d),
     h('h3', {}, 'Recent logs'), deviceLogs(d),
+    h('h3', {}, 'Tools'), deviceTools(d),
     h('h3', {}, 'Edit'),
     h('div', { class: 'grid', style: { gap: '8px' } }, label, kindSel, notes,
       h('div', { class: 'row' }, h('button', { class: 'primary', onclick: save }, 'Save'), h('span', { class: 'muted' }, 'Setting the type stops automatic reclassification.'),
@@ -862,6 +863,51 @@ async function logs() {
   [q, ip].forEach((i) => i.addEventListener('input', () => { clearTimeout(t); t = setTimeout(load, 300); }));
   sev.addEventListener('change', load);
   every(5000, () => live.checked ? load() : null);
+}
+
+// ---------- tools ----------
+function pingView(r) {
+  const ok = r.replies.filter((x) => x != null);
+  return h('div', {}, h('div', { class: 'row' }, r.replies.map((x) => h('span', { class: 'pill' }, h('span', { class: 'dot ' + (x == null ? 'down' : 'up') }), x == null ? 'timeout' : x.toFixed(1) + ' ms'))),
+    h('div', { class: 'muted' }, `${ok.length}/${r.replies.length} answered via ${r.method.toUpperCase()}` + (ok.length ? `, avg ${(ok.reduce((a, b) => a + b, 0) / ok.length).toFixed(1)} ms` : '')));
+}
+function traceView(r) {
+  return r.hops.length ? h('table', {}, h('tbody', {}, r.hops.map((x) => h('tr', {}, h('td', { class: 'num' }, x.ttl),
+    h('td', { class: 'mono' }, x.address || '*'), h('td', { class: 'num muted' }, x.rtt_ms != null ? x.rtt_ms.toFixed(1) + ' ms' : ''))))) : h('div', { class: 'muted' }, 'No hops answered.');
+}
+async function runTool(out, fn) {
+  out.replaceChildren(h('span', { class: 'muted' }, 'Running…'));
+  try { out.replaceChildren(await fn()); } catch (e) { out.replaceChildren(h('span', { style: { color: 'var(--bad)' } }, e.message)); }
+}
+function deviceTools(d) {
+  const out = h('div', { style: { marginTop: '8px' } });
+  const post = (path, body) => api(path, { method: 'POST', body: JSON.stringify(body || {}) });
+  return h('div', {}, h('div', { class: 'row' },
+    d.ip && h('button', { onclick: () => runTool(out, async () => pingView(await post('/tools/ping', { ip: d.ip, count: 4 }))) }, 'Ping'),
+    d.ip && h('button', { onclick: () => runTool(out, async () => traceView(await post('/tools/traceroute', { ip: d.ip }))) }, 'Traceroute'),
+    d.ip && h('button', { onclick: () => runTool(out, async () => {
+      const r = await post(`/devices/${d.id}/scan`, { range: 'top' });
+      return h('div', {}, r.open_tcp_ports.length ? `Open: ${r.open_tcp_ports.map((p) => portName(p)).join(', ')}` : 'No open ports among the common ports.');
+    }) }, 'Scan common ports'),
+    d.ip && h('button', { onclick: () => runTool(out, async () => {
+      const r = await post(`/devices/${d.id}/scan`, { range: '1-1024' });
+      return h('div', {}, r.open_tcp_ports.length ? `Open: ${r.open_tcp_ports.map((p) => portName(p)).join(', ')}` : 'No open ports 1–1024.');
+    }) }, 'Scan 1–1024'),
+    d.mac && h('button', { onclick: () => runTool(out, async () => { const r = await post(`/devices/${d.id}/wake`); return h('div', {}, `Magic packet sent on ${r.sent} broadcast address(es).`); }) }, 'Wake (WoL)')), out);
+}
+async function tools() {
+  const ip = h('input', { type: 'text', placeholder: 'IP address', style: { width: '220px' } });
+  const out = h('div', { style: { marginTop: '12px' } });
+  const post = (path, body) => api(path, { method: 'POST', body: JSON.stringify(body) });
+  view.append(h('div', { class: 'card' }, h('h2', {}, 'Network diagnostics from this server'),
+    h('div', { class: 'row' }, ip,
+      h('button', { class: 'primary', onclick: () => runTool(out, async () => pingView(await post('/tools/ping', { ip: ip.value, count: 4 }))) }, 'Ping'),
+      h('button', { onclick: () => runTool(out, async () => traceView(await post('/tools/traceroute', { ip: ip.value }))) }, 'Traceroute')),
+    h('p', { class: 'muted' }, 'Ping uses ICMP where available, otherwise TCP. Port scans and Wake-on-LAN are in each device\'s panel.'), out),
+    h('div', { style: { height: '16px' } }),
+    h('div', { class: 'card' }, h('h2', {}, 'Integrations'),
+      h('p', {}, 'Prometheus: scrape ', h('span', { class: 'mono' }, location.origin + '/metrics'), ' (send the API token as a bearer token if one is set).'),
+      h('p', {}, 'REST API: ', h('span', { class: 'mono' }, location.origin + '/api/v1/…'), ' — see docs/API.md.')));
 }
 
 // ---------- prefs ----------
