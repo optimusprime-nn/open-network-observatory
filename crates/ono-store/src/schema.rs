@@ -4,9 +4,10 @@
 
 use rusqlite::{Connection, OptionalExtension, params};
 
-pub(crate) const MIGRATIONS: &[(i64, &str)] = &[(
-    1,
-    r#"
+pub(crate) const MIGRATIONS: &[(i64, &str)] = &[
+    (
+        1,
+        r#"
 CREATE TABLE exporters(
     id INTEGER PRIMARY KEY,
     ip TEXT NOT NULL,
@@ -153,7 +154,42 @@ CREATE TABLE discovery_runs(
     error TEXT
 );
 "#,
-)];
+    ),
+    (
+        2,
+        r#"
+CREATE TABLE events(
+    id INTEGER PRIMARY KEY,
+    ts INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    severity TEXT NOT NULL,
+    device_id INTEGER REFERENCES devices(id) ON DELETE SET NULL,
+    subject TEXT NOT NULL,
+    message TEXT NOT NULL,
+    acknowledged INTEGER NOT NULL DEFAULT 0,
+    notified INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX events_ts ON events(ts);
+CREATE INDEX events_pending ON events(notified, ts);
+-- NULL = automatic (infrastructure kinds are monitored), 0/1 = user choice.
+ALTER TABLE devices ADD COLUMN monitored INTEGER;
+ALTER TABLE devices ADD COLUMN state TEXT NOT NULL DEFAULT 'unknown';
+ALTER TABLE devices ADD COLUMN state_since INTEGER;
+ALTER TABLE devices ADD COLUMN fail_count INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE devices ADD COLUMN last_rtt_ms INTEGER;
+ALTER TABLE devices ADD COLUMN last_check_ms INTEGER;
+ALTER TABLE exporters ADD COLUMN silent INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE availability(
+    device_id INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+    bucket_ms INTEGER NOT NULL,
+    checks INTEGER NOT NULL,
+    ok INTEGER NOT NULL,
+    rtt_sum INTEGER NOT NULL,
+    PRIMARY KEY(device_id, bucket_ms)
+) WITHOUT ROWID;
+"#,
+    ),
+];
 
 /// FNV-1a: stable across Rust versions, enough to detect edits.
 pub(crate) fn checksum(sql: &str) -> String {

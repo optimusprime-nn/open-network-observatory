@@ -14,6 +14,55 @@ pub struct Config {
     pub netflow: Netflow,
     pub discovery: Discovery,
     pub snmp: Snmp,
+    pub monitor: Monitor,
+    pub alerts: Alerts,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Monitor {
+    /// Check monitored devices (infrastructure by default) for reachability.
+    pub enabled: bool,
+    pub interval_seconds: u64,
+    /// Consecutive failed checks before a device is reported down.
+    pub fail_threshold: u32,
+    pub timeout_ms: u64,
+}
+
+impl Default for Monitor {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            interval_seconds: 60,
+            fail_threshold: 3,
+            timeout_ms: 1000,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Alerts {
+    /// Lowest severity that is sent: info | warning | critical.
+    pub min_severity: String,
+    /// Incoming-webhook URLs (Slack, Microsoft Teams, Discord, Mattermost,
+    /// Rocket.Chat or any endpoint accepting JSON).
+    pub webhooks: Vec<String>,
+    /// ntfy topic URL for phone push, e.g. https://ntfy.sh/my-network.
+    pub ntfy: String,
+    /// Report a NetFlow exporter that sends nothing for this long; 0 = off.
+    pub exporter_silent_minutes: u64,
+}
+
+impl Default for Alerts {
+    fn default() -> Self {
+        Self {
+            min_severity: "warning".into(),
+            webhooks: Vec::new(),
+            ntfy: String::new(),
+            exporter_silent_minutes: 15,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -215,6 +264,25 @@ impl Config {
         if self.discovery.workers == 0 || self.discovery.workers > 1024 {
             errors.push("discovery.workers: must be 1..=1024".into());
         }
+        if ono_store::Severity::parse(&self.alerts.min_severity).is_none() {
+            errors.push(format!(
+                "alerts.min_severity: {} (info, warning or critical)",
+                self.alerts.min_severity
+            ));
+        }
+        for u in self
+            .alerts
+            .webhooks
+            .iter()
+            .chain(std::iter::once(&self.alerts.ntfy).filter(|u| !u.is_empty()))
+        {
+            if !(u.starts_with("https://") || u.starts_with("http://")) {
+                errors.push(format!("alerts: not an http(s) URL: {u}"));
+            }
+        }
+        if self.monitor.interval_seconds < 10 {
+            errors.push("monitor.interval_seconds: must be at least 10".into());
+        }
         if self.netflow.queue == 0 {
             errors.push("netflow.queue: must be at least 1".into());
         }
@@ -245,6 +313,8 @@ impl Config {
             }
         };
         hide(&mut c.server.token);
+        c.alerts.webhooks.iter_mut().for_each(hide);
+        hide(&mut c.alerts.ntfy);
         c.snmp.communities.iter_mut().for_each(hide);
         for u in &mut c.snmp.v3 {
             hide(&mut u.auth_password);
@@ -261,6 +331,12 @@ impl Config {
             }
         };
         keep(&mut self.server.token, &current.server.token);
+        keep(&mut self.alerts.ntfy, &current.alerts.ntfy);
+        for (i, w) in self.alerts.webhooks.iter_mut().enumerate() {
+            if let Some(old) = current.alerts.webhooks.get(i) {
+                keep(w, old);
+            }
+        }
         for (i, c) in self.snmp.communities.iter_mut().enumerate() {
             if let Some(old) = current.snmp.communities.get(i) {
                 keep(c, old);
