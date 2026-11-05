@@ -17,8 +17,8 @@ fn main() {
         loop {
             let (n, exporter) = socket.recv_from(&mut buf).expect("UDP receive failed");
             match decoder.decode(exporter, &buf[..n]) {
-                Ok(flows) => {
-                    for f in flows {
+                Ok(packet) => {
+                    for f in packet.flows {
                         println!("{f:?}");
                     }
                 }
