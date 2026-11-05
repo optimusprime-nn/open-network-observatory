@@ -648,8 +648,8 @@ async function exporters() {
       h('p', { class: 'muted' }, 'Windows: allow inbound UDP 2055 in Windows Defender Firewall for remote exporters. Test locally with: ono generate 127.0.0.1:2055')));
   every(10000, async () => {
     const [rows, s] = await Promise.all([api('/exporters'), api('/stats')]);
-    box.replaceChildren(rows.length ? h('table', {}, h('thead', {}, h('tr', {}, ['Exporter', 'Source ID', 'Last packet', 'Packets', 'Flows', 'Missing', 'Restarts', 'Rejected', 'No template', 'Sampling'].map((t, i) => h('th', { class: i > 2 ? 'num' : '' }, t)))),
-      h('tbody', {}, rows.map((e) => h('tr', {}, h('td', {}, endpoint(e.ip, e.label)), h('td', {}, e.source_id), h('td', {}, ago(e.last_seen)),
+    box.replaceChildren(rows.length ? h('table', {}, h('thead', {}, h('tr', {}, ['Exporter', 'Protocol', 'Source ID', 'Last packet', 'Packets', 'Flows', 'Missing', 'Restarts', 'Rejected', 'No template', 'Sampling'].map((t, i) => h('th', { class: i > 3 ? 'num' : '' }, t)))),
+      h('tbody', {}, rows.map((e) => h('tr', {}, h('td', {}, endpoint(e.ip, e.label)), h('td', {}, e.protocol || '–'), h('td', {}, e.source_id), h('td', {}, ago(e.last_seen)),
         h('td', { class: 'num' }, num(e.packets)), h('td', { class: 'num' }, num(e.flows)),
         h('td', { class: 'num', title: 'export packets missing from sequence numbers (upper bound)' }, num(e.seq_missing)),
         h('td', { class: 'num' }, num(e.restarts)), h('td', { class: 'num' }, num(e.rejected)),

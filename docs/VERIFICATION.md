@@ -54,3 +54,22 @@ Windows 11 x86_64 MSVC, Rust/Cargo 1.99.1, branch `phase1-collector-hardening`
 | FreeBSD 14.3 (CI VM) | Workspace build and tests passed; `ono-0.1.0.pkg` built and installed; `service ono start` ran the daemon as user `ono`; `/api/v1/health` returned `"status":"ok"`; `service ono stop` stopped it. `os-ono-0.1.pkg` plugin package built from the upstream plugins tree |
 | OPNsense plugin lint | `php -l`, `xmllint`, `shellcheck` and the template render check passed in CI |
 | Not tested | Real NetFlow exporters, real SNMP devices, Linux runtime outside unit tests, OPNsense appliance, Windows installer on a clean machine, load/capacity, long-running soak |
+
+## Monitoring and protocols round (November 5, 2026)
+
+Windows 11 x86_64 MSVC, Rust 1.99.1, branch `monitoring-alerts`
+([PR #2](https://github.com/Optimusprimeums/open-network-observatory/pull/2)).
+
+| Check | Result |
+| --- | --- |
+| fmt, strict Clippy, `cargo test --workspace` | Passed; 231 tests |
+| Flow protocols, loopback | One collector on three ports; `ono generate` sent 50 datagrams each of NetFlow v5, v9, IPFIX and sFlow: 4,000 flows stored, 0 malformed, 0 queue drops; protocol recorded per exporter |
+| Monitoring | Store tests: threshold state machine, availability buckets, opt-out; Windows refused-connection timing handled |
+| Events | Device down/up, new device (single summary on first inventory), interface down/up, exporter silent/resumed |
+| Alert delivery | Webhook POST to a loopback HTTP server; ntfy not tested against the real service |
+| Syslog | Loopback: RFC 5424, RFC 3164, OPNsense filterlog and Cisco formats parsed; error-level message raised one rate-limited event |
+| SNMP traps | Loopback: v2c trap and inform; inform acknowledged; trap logged and raised |
+| HTTPS | Generated certificate; `/api/v1/health` and UI over HTTPS; plain HTTP refused |
+| Fingerprinting | Crate tests against loopback fake responders (NetBIOS, mDNS, SSDP, HTTP, SSH); built-in OUI table unverified, IEEE CSV recommended |
+| UI | `ono demo`: overview down card, events, device monitoring panel, alert settings checked in a browser |
+| Not tested | Real exporters of any protocol, real webhooks/ntfy, real syslog/trap senders, fingerprinting on a real LAN (multicast), OPNsense appliance |

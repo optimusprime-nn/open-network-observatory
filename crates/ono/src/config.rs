@@ -146,6 +146,9 @@ pub struct Netflow {
     pub listen: String,
     pub allow: Vec<String>,
     pub queue: usize,
+    /// Additional UDP ports on the same address. Any port accepts NetFlow
+    /// v5/v9, IPFIX and sFlow; these are the protocols' customary ports.
+    pub extra_ports: Vec<u16>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -219,6 +222,7 @@ impl Default for Netflow {
             listen: "0.0.0.0:2055".into(),
             allow: Vec::new(),
             queue: 8192,
+            extra_ports: vec![4739, 6343],
         }
     }
 }

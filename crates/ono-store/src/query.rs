@@ -165,6 +165,7 @@ pub struct ExporterRow {
     pub restarts: i64,
     pub unknown_template_flowsets: i64,
     pub sampling_interval: Option<i64>,
+    pub protocol: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -652,7 +653,7 @@ impl Store {
             c.prepare_cached(
                 "SELECT e.id, e.ip, e.source_id, COALESCE(d.label, d.sys_name, d.hostname), e.first_seen, e.last_seen,
                     e.packets, e.flows, e.rejected, e.seq_gaps, e.seq_missing, e.restarts,
-                    e.unknown_template_flowsets, e.sampling_interval
+                    e.unknown_template_flowsets, e.sampling_interval, e.protocol
                  FROM exporters e LEFT JOIN addresses a ON a.ip = e.ip LEFT JOIN devices d ON d.id = a.device_id
                  ORDER BY e.last_seen DESC",
             )?
@@ -672,6 +673,7 @@ impl Store {
                     restarts: r.get(11)?,
                     unknown_template_flowsets: r.get(12)?,
                     sampling_interval: r.get(13)?,
+                    protocol: r.get(14)?,
                 })
             })?
             .collect()

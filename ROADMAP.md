@@ -12,7 +12,7 @@ All dates are intentionally unset. Capacity figures are targets until supported 
 | 3. Inventory and correlation | Implemented: MAC/name/address identity, address history, LLDP/CDP/FDB/ARP links, SNMP polling |
 | 4. API and dashboard | Implemented: REST API with optional token, embedded dashboard and network map; TLS and user accounts open |
 | 5. FreeBSD and OPNsense | rc.d, pkg and OPNsense plugin written and built in CI; appliance testing open |
-| 6. Scale and more protocols | IPFIX, sFlow v5 and NetFlow v5 in progress; benchmarks open |
+| 6. Scale and more protocols | NetFlow v5, IPFIX and sFlow v5 implemented (see docs/PROTOCOLS.md); benchmarks open |
 | 7. Monitoring, alerts, logs | Implemented: availability checks, events, webhook/ntfy delivery, syslog and SNMPv2c traps, device fingerprinting, dashboard HTTPS |
 
 Next candidates: IPv6 neighbor discovery, email (SMTP) alerts, SNMPv1/v3 traps, config backup
