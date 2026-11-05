@@ -960,6 +960,7 @@ dependencies = [
  "dns-lookup",
  "if-addrs",
  "ono-core",
+ "ono-identify",
  "ono-snmp",
  "ono-store",
  "rcgen",

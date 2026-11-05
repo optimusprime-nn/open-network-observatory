@@ -465,3 +465,19 @@ fn exporter_silence_and_resume() {
         .collect();
     assert_eq!(kinds, vec!["exporter_resumed", "exporter_silent"]);
 }
+
+#[test]
+fn fingerprint_hint_sets_kind_os_and_model() {
+    let (_d, s) = open();
+    let mut o = obs("10.0.0.60", Some("00:11:22:33:44:60"));
+    o.kind_hint = Some(DeviceKind::Printer);
+    o.os = Some("embedded".into());
+    o.model = Some("HP LaserJet M404".into());
+    s.record_discovery(vec![o], None);
+    s.flush();
+    let id = s.devices("", 10, 0, 3_600_000).unwrap()[0].id;
+    let d = s.device(id, 3_600_000).unwrap().unwrap();
+    assert_eq!(d.summary.kind, "printer");
+    assert_eq!(d.model.as_deref(), Some("HP LaserJet M404"));
+    assert_eq!(d.os.as_deref(), Some("embedded"));
+}

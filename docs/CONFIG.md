@@ -50,6 +50,8 @@ timeout_ms = 400
 workers = 128
 reverse_dns = true
 arp = true                  # read the local ARP/neighbor table
+identify = true             # fingerprint hosts: MAC vendor (IEEE oui.csv in the state dir if present),
+                            #   NetBIOS, mDNS, UPnP/SSDP, SSH and HTTP banners
 
 [snmp]
 enabled = true

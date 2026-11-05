@@ -71,6 +71,8 @@ pub struct DeviceDetail {
     pub uptime_s: Option<i64>,
     pub notes: Option<String>,
     pub kind_locked: bool,
+    pub os: Option<String>,
+    pub model: Option<String>,
     pub addresses: Vec<AddressRow>,
     pub macs: Vec<String>,
     pub interfaces: Vec<InterfaceRow>,
@@ -349,6 +351,8 @@ impl Store {
             return Ok(None);
         };
         self.read(|c| {
+            let (os, model): (Option<String>, Option<String>) =
+                c.query_row("SELECT os, model FROM devices WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))?;
             let addresses = c
                 .prepare_cached(
                     "SELECT ip, mac, hostname, source, first_seen, last_seen FROM addresses
@@ -460,6 +464,8 @@ impl Store {
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             Ok(Some(DeviceDetail {
+                os,
+                model,
                 summary,
                 sys_descr,
                 sys_object_id,

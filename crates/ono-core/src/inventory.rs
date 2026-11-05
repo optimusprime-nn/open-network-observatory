@@ -218,6 +218,11 @@ pub struct HostObservation {
     pub rtt_ms: Option<u32>,
     pub open_tcp_ports: Vec<u16>,
     pub snmp: Option<SnmpFacts>,
+    /// Device type suggested by service fingerprints (NetBIOS, mDNS, UPnP,
+    /// SSH/HTTP banners); weaker than SNMP.
+    pub kind_hint: Option<DeviceKind>,
+    pub os: Option<String>,
+    pub model: Option<String>,
 }
 
 impl HostObservation {
@@ -232,15 +237,22 @@ impl HostObservation {
             rtt_ms: None,
             open_tcp_ports: Vec::new(),
             snmp: None,
+            kind_hint: None,
+            os: None,
+            model: None,
         }
     }
 
     /// Best kind evidence in this observation.
     pub fn kind(&self) -> DeviceKind {
         let from_ports = DeviceKind::from_ports(&self.open_tcp_ports);
-        match &self.snmp {
-            Some(s) if s.kind.rank() >= from_ports.rank() => s.kind,
+        let evidence = match self.kind_hint {
+            Some(k) if k != DeviceKind::Unknown => k,
             _ => from_ports,
+        };
+        match &self.snmp {
+            Some(s) if s.kind != DeviceKind::Unknown => s.kind,
+            _ => evidence,
         }
     }
 }

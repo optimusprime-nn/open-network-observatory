@@ -17,6 +17,7 @@ clap = { version = "4.6.7", features = ["derive", "env"] }
 dns-lookup = "4.0.2"
 if-addrs = "0.15.0"
 ono-core = { path = "../ono-core" }
+ono-identify = { version = "0.1.0", path = "../ono-identify" }
 ono-snmp = { version = "0.1.0", path = "../ono-snmp" }
 ono-store = { path = "../ono-store" }
 rcgen = { version = "0.14.10", default-features = false, features = ["ring", "pem"] }
