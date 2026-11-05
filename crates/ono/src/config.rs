@@ -104,6 +104,41 @@ pub struct Alerts {
     pub ntfy: String,
     /// Report a NetFlow exporter that sends nothing for this long; 0 = off.
     pub exporter_silent_minutes: u64,
+    pub email: Email,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Email {
+    /// SMTP server; empty = email off.
+    pub smtp_host: String,
+    pub smtp_port: u16,
+    /// starttls (port 587), tls (implicit, port 465) or none (local relays only).
+    pub security: String,
+    pub username: String,
+    pub password: String,
+    pub from: String,
+    pub to: Vec<String>,
+}
+
+impl Default for Email {
+    fn default() -> Self {
+        Self {
+            smtp_host: String::new(),
+            smtp_port: 587,
+            security: "starttls".into(),
+            username: String::new(),
+            password: String::new(),
+            from: String::new(),
+            to: Vec::new(),
+        }
+    }
+}
+
+impl Email {
+    pub fn configured(&self) -> bool {
+        !self.smtp_host.is_empty() && !self.to.is_empty()
+    }
 }
 
 impl Default for Alerts {
@@ -113,6 +148,7 @@ impl Default for Alerts {
             webhooks: Vec::new(),
             ntfy: String::new(),
             exporter_silent_minutes: 15,
+            email: Email::default(),
         }
     }
 }
@@ -368,6 +404,20 @@ impl Config {
                 errors.push(format!("syslog.allow: not an IP address: {a}"));
             }
         }
+        let e = &self.alerts.email;
+        if !["starttls", "tls", "none"].contains(&e.security.as_str()) {
+            errors.push(format!(
+                "alerts.email.security: {} (starttls, tls or none)",
+                e.security
+            ));
+        }
+        if e.configured() {
+            for a in e.to.iter().chain(std::iter::once(&e.from)) {
+                if a.parse::<lettre::message::Mailbox>().is_err() {
+                    errors.push(format!("alerts.email: not an email address: {a}"));
+                }
+            }
+        }
         if self.monitor.interval_seconds < 10 {
             errors.push("monitor.interval_seconds: must be at least 10".into());
         }
@@ -403,6 +453,7 @@ impl Config {
         hide(&mut c.server.token);
         c.alerts.webhooks.iter_mut().for_each(hide);
         hide(&mut c.alerts.ntfy);
+        hide(&mut c.alerts.email.password);
         c.snmp.communities.iter_mut().for_each(hide);
         c.traps.communities.iter_mut().for_each(hide);
         for u in &mut c.snmp.v3 {
@@ -421,6 +472,10 @@ impl Config {
         };
         keep(&mut self.server.token, &current.server.token);
         keep(&mut self.alerts.ntfy, &current.alerts.ntfy);
+        keep(
+            &mut self.alerts.email.password,
+            &current.alerts.email.password,
+        );
         for (i, c) in self.traps.communities.iter_mut().enumerate() {
             if let Some(old) = current.traps.communities.get(i) {
                 keep(c, old);

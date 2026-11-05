@@ -126,7 +126,9 @@ pub fn deliver_pending(store: &Store, cfg: &crate::config::Alerts) {
     if pending.is_empty() {
         return;
     }
-    let destinations = cfg.webhooks.len() + usize::from(!cfg.ntfy.is_empty());
+    let destinations = cfg.webhooks.len()
+        + usize::from(!cfg.ntfy.is_empty())
+        + usize::from(cfg.email.configured());
     let mut done = Vec::new();
     for e in &pending {
         if destinations == 0 {
@@ -144,6 +146,12 @@ pub fn deliver_pending(store: &Store, cfg: &crate::config::Alerts) {
             match send_ntfy(&cfg.ntfy, e) {
                 Ok(()) => delivered += 1,
                 Err(err) => log::warn(format!("ntfy delivery failed: {err}")),
+            }
+        }
+        if cfg.email.configured() {
+            match send_email(&cfg.email, e) {
+                Ok(()) => delivered += 1,
+                Err(err) => log::warn(format!("email delivery failed: {err}")),
             }
         }
         // Give up on an event after an hour of failed retries.
@@ -220,6 +228,63 @@ pub fn send_ntfy(url: &str, e: &EventRow) -> Result<(), String> {
         .send(e.message.as_bytes())
         .map(|_| ())
         .map_err(|err| format!("{}: {err}", redact(url)))
+}
+
+/// Send one event by SMTP.
+pub fn send_email(cfg: &crate::config::Email, e: &EventRow) -> Result<(), String> {
+    use lettre::{
+        Message, SmtpTransport, Transport,
+        message::{Mailbox, header::ContentType},
+        transport::smtp::authentication::Credentials,
+    };
+    let from: Mailbox = if cfg.from.is_empty() {
+        format!("ONO <ono@{}>", cfg.smtp_host)
+    } else {
+        cfg.from.clone()
+    }
+    .parse()
+    .map_err(|err| format!("from address: {err}"))?;
+    let mut msg = Message::builder()
+        .from(from)
+        .subject(ascii(&format!("[ONO {}] {}", e.severity, e.subject)));
+    for to in &cfg.to {
+        msg = msg.to(to
+            .parse()
+            .map_err(|err| format!("to address {to}: {err}"))?);
+    }
+    let body = format!(
+        "{}
+
+{}
+
+Severity: {}
+Event: {}
+Time: {} (Unix ms)
+
+-- Open Network Observatory",
+        e.subject, e.message, e.severity, e.kind, e.ts
+    );
+    let msg = msg
+        .header(ContentType::TEXT_PLAIN)
+        .body(body)
+        .map_err(|err| err.to_string())?;
+    let builder = match cfg.security.as_str() {
+        "tls" => SmtpTransport::relay(&cfg.smtp_host),
+        "none" => Ok(SmtpTransport::builder_dangerous(&cfg.smtp_host)),
+        _ => SmtpTransport::starttls_relay(&cfg.smtp_host),
+    }
+    .map_err(|err| format!("smtp {}: {err}", cfg.smtp_host))?;
+    let mut builder = builder
+        .port(cfg.smtp_port)
+        .timeout(Some(Duration::from_secs(15)));
+    if !cfg.username.is_empty() {
+        builder = builder.credentials(Credentials::new(cfg.username.clone(), cfg.password.clone()));
+    }
+    builder
+        .build()
+        .send(&msg)
+        .map(|_| ())
+        .map_err(|err| format!("smtp {}: {err}", cfg.smtp_host))
 }
 
 /// Header values must be visible ASCII.
@@ -307,5 +372,75 @@ mod tests {
         assert!(req.contains("core-sw is down"));
         assert!(!redact(&url).contains("secret-token"));
         assert!(send_webhook("http://127.0.0.1:1/x", &e).is_err());
+    }
+
+    #[test]
+    fn email_to_loopback_smtp() {
+        use std::io::{BufRead, BufReader};
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let server = thread::spawn(move || {
+            let (s, _) = l.accept().unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut w = s.try_clone().unwrap();
+            let mut r = BufReader::new(s);
+            let mut data = String::new();
+            w.write_all(b"220 fake ESMTP\r\n").unwrap();
+            let mut in_data = false;
+            loop {
+                let mut line = String::new();
+                if r.read_line(&mut line).unwrap_or(0) == 0 {
+                    break;
+                }
+                if in_data {
+                    if line == ".\r\n" {
+                        in_data = false;
+                        w.write_all(b"250 queued\r\n").unwrap();
+                    } else {
+                        data.push_str(&line);
+                    }
+                    continue;
+                }
+                let cmd = line.to_ascii_uppercase();
+                let reply: &[u8] = if cmd.starts_with("EHLO") {
+                    b"250-fake\r\n250 8BITMIME\r\n"
+                } else if cmd.starts_with("DATA") {
+                    in_data = true;
+                    b"354 go\r\n"
+                } else if cmd.starts_with("QUIT") {
+                    w.write_all(b"221 bye\r\n").unwrap();
+                    break;
+                } else {
+                    b"250 ok\r\n"
+                };
+                w.write_all(reply).unwrap();
+            }
+            data
+        });
+        let cfg = crate::config::Email {
+            smtp_host: "127.0.0.1".into(),
+            smtp_port: port,
+            security: "none".into(),
+            from: "ono@example.net".into(),
+            to: vec!["admin@example.net".into()],
+            ..Default::default()
+        };
+        let e = EventRow {
+            id: 1,
+            ts: 1,
+            kind: "device_down".into(),
+            severity: "critical".into(),
+            device_id: None,
+            subject: "core-sw is down".into(),
+            message: "no answer".into(),
+            acknowledged: false,
+        };
+        send_email(&cfg, &e).unwrap();
+        let data = server.join().unwrap();
+        assert!(
+            data.contains("Subject: [ONO critical] core-sw is down"),
+            "{data}"
+        );
+        assert!(data.contains("no answer"));
     }
 }
