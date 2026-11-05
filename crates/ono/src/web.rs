@@ -420,6 +420,10 @@ async fn test_alert(State(app): State<Shared>) -> ApiResult {
             let r = crate::monitor::send_webhook(url, &e);
             out.push(json!({ "destination": format!("webhook {}", i + 1), "ok": r.is_ok(), "error": r.err() }));
         }
+        if alerts.email.configured() {
+            let r = crate::monitor::send_email(&alerts.email, &e);
+            out.push(json!({ "destination": "email", "ok": r.is_ok(), "error": r.err() }));
+        }
         if !alerts.ntfy.is_empty() {
             let r = crate::monitor::send_ntfy(&alerts.ntfy, &e);
             out.push(json!({ "destination": "ntfy", "ok": r.is_ok(), "error": r.err() }));
