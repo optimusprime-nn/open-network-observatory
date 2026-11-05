@@ -29,6 +29,8 @@ pub struct App {
     pub started: Instant,
     /// Set when saved settings need a restart to take effect.
     pub restart_pending: Mutex<Vec<String>>,
+    /// Datagrams received by the syslog listener, when it is running.
+    pub syslog_received: Option<Arc<std::sync::atomic::AtomicU64>>,
 }
 
 impl App {
@@ -91,6 +93,7 @@ pub fn router(app: Shared) -> Router {
         .route("/exporters", get(exporters))
         .route("/devices/{id}/availability", get(availability))
         .route("/events", get(events))
+        .route("/logs", get(logs))
         .route("/events/ack", post(ack_events))
         .route("/alerts/test", post(test_alert))
         .route("/discovery/run", post(discovery_run))
@@ -202,6 +205,10 @@ async fn stats(State(app): State<Shared>) -> ApiResult {
         },
         "discovery": discovery,
         "storage": store,
+        "syslog": {
+            "running": app.syslog_received.is_some(),
+            "received": app.syslog_received.as_ref().map(|c| c.load(std::sync::atomic::Ordering::Relaxed)),
+        },
         "restart_pending": app.restart_pending.lock().map(|v| v.clone()).unwrap_or_default(),
         "uptime_s": app.started.elapsed().as_secs(),
         "version": env!("CARGO_PKG_VERSION"),
@@ -350,6 +357,27 @@ async fn events(State(app): State<Shared>, Query(q): Query<EventsQ>) -> ApiResul
     })
     .await?;
     Ok(Json(json!({ "events": rows, "open_alerts": open })))
+}
+
+#[derive(Deserialize)]
+struct LogsQ {
+    device: Option<i64>,
+    ip: Option<String>,
+    max_severity: Option<u8>,
+    q: Option<String>,
+    limit: Option<i64>,
+}
+
+async fn logs(State(app): State<Shared>, Query(q): Query<LogsQ>) -> ApiResult {
+    let query = ono_store::LogQuery {
+        device_id: q.device,
+        source_ip: q.ip.filter(|i| !i.is_empty()),
+        max_severity: q.max_severity,
+        text: q.q,
+        limit: q.limit.unwrap_or(300),
+    };
+    let rows = blocking(&app, move |a| a.store.logs(&query).map_err(s)).await?;
+    Ok(Json(json!(rows)))
 }
 
 #[derive(Deserialize, Default)]
@@ -543,6 +571,9 @@ async fn put_config(State(app): State<Shared>, Json(new): Json<Config>) -> ApiRe
     let mut restart = Vec::new();
     if new.server != current.server {
         restart.push("server".to_string());
+    }
+    if new.syslog != current.syslog {
+        restart.push("syslog".to_string());
     }
     if new.netflow != current.netflow {
         restart.push("netflow".to_string());

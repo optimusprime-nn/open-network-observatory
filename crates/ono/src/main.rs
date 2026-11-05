@@ -10,6 +10,7 @@ mod net;
 #[cfg(windows)]
 mod service;
 mod snmp;
+mod syslog;
 mod web;
 
 use clap::{Parser, Subcommand};
@@ -216,6 +217,7 @@ fn run_demo(listen: SocketAddr, open: bool) -> Result<(), String> {
     cfg.discovery.interval_minutes = 0;
     cfg.snmp.enabled = false;
     cfg.monitor.enabled = false;
+    cfg.syslog.listen = "127.0.0.1:0".into();
     cfg.alerts.exporter_silent_minutes = 0;
     let config_path = dir.join("ono.toml");
     cfg.save(&config_path)?;
@@ -318,6 +320,20 @@ pub(crate) fn serve(
     let config = Arc::new(RwLock::new(cfg.clone()));
     let discovery = discovery::Engine::spawn(config.clone(), store.clone(), shutdown.clone());
     monitor::spawn(config.clone(), store.clone(), shutdown.clone());
+    let syslog_rx = if cfg.syslog.enabled {
+        match syslog::spawn(&cfg.syslog, store.clone(), shutdown.clone()) {
+            Ok(r) => Some(r.received),
+            Err(e) => {
+                log::warn(format!(
+                    "syslog udp/{}: {e} (on Linux/FreeBSD use a port above 1024, e.g. 0.0.0.0:5514)",
+                    cfg.syslog.listen
+                ));
+                None
+            }
+        }
+    } else {
+        None
+    };
     if !cfg.discovery.enabled {
         log::info("scheduled discovery disabled; use Scan now in the dashboard");
     }
@@ -330,6 +346,7 @@ pub(crate) fn serve(
         collector_error,
         started: Instant::now(),
         restart_pending: Mutex::new(Vec::new()),
+        syslog_received: syslog_rx,
     });
 
     let listen: SocketAddr = cfg

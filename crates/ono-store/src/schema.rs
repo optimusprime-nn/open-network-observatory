@@ -179,6 +179,19 @@ ALTER TABLE devices ADD COLUMN fail_count INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE devices ADD COLUMN last_rtt_ms INTEGER;
 ALTER TABLE devices ADD COLUMN last_check_ms INTEGER;
 ALTER TABLE exporters ADD COLUMN silent INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE syslog(
+    id INTEGER PRIMARY KEY,
+    ts INTEGER NOT NULL,
+    source_ip TEXT NOT NULL,
+    device_id INTEGER REFERENCES devices(id) ON DELETE SET NULL,
+    facility INTEGER,
+    severity INTEGER,
+    host TEXT,
+    app TEXT,
+    message TEXT NOT NULL
+);
+CREATE INDEX syslog_ts ON syslog(ts);
+CREATE INDEX syslog_device ON syslog(device_id, ts);
 CREATE TABLE availability(
     device_id INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
     bucket_ms INTEGER NOT NULL,

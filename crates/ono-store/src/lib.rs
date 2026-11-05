@@ -10,10 +10,12 @@
 //! [`StoreStats::counters_out_of_range`] rather than being wrapped.
 
 mod ingest;
+mod logs;
 mod monitor;
 mod query;
 mod schema;
 
+pub use logs::*;
 pub use monitor::*;
 pub use query::*;
 
@@ -83,6 +85,7 @@ pub(crate) enum Job {
     Discovery(Vec<HostObservation>, Option<DiscoveryRun>),
     Interfaces(i64, Vec<ono_core::inventory::InterfaceFacts>),
     Checks(Vec<monitor::CheckResult>, u32),
+    Syslog(Vec<logs::SyslogMessage>),
     ExporterSweep(i64),
     Event {
         kind: String,
@@ -181,7 +184,7 @@ impl Store {
         self.try_job(Job::Rejected(received, exporter))
     }
 
-    fn try_job(&self, job: Job) -> bool {
+    pub(crate) fn try_job(&self, job: Job) -> bool {
         let Some(tx) = &self.tx else { return false };
         match tx.try_send(job) {
             Ok(()) => true,

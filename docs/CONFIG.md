@@ -68,6 +68,13 @@ webhooks = []               # Slack / Teams / Discord / Mattermost incoming-webh
 ntfy = ""                   # phone push via ntfy, e.g. "https://ntfy.sh/my-network"
 exporter_silent_minutes = 15  # 0 = never report silent NetFlow exporters
 
+[syslog]
+enabled = true
+listen = "0.0.0.0:514"      # needs privileges on Linux/FreeBSD; use e.g. 0.0.0.0:5514 there
+allow = []                  # sender IPs; empty = any
+event_severity = 3          # messages at error (3) or worse also become events
+event_cooldown_minutes = 10 # at most one syslog event per sender per window
+
 # SNMPv3 users (authPriv). Tried after communities.
 # [[snmp.v3]]
 # user = "ono"
