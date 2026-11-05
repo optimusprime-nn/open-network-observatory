@@ -148,6 +148,10 @@ fi
 # ono and mode 0640 from the directory.
 install -d -o ono -g ono -m 0750 "${R}/var/db/ono"
 install -d -o root -g ono -m 0750 "${R}${PKG_PREFIX:-/usr/local}/etc/ono"
+conf="${R}${PKG_PREFIX:-/usr/local}/etc/ono/ono.toml"
+if [ ! -e "${conf}" ]; then
+	cp -p "${conf}.sample" "${conf}"
+fi
 for f in ono.toml ono.toml.sample; do
 	p="${R}${PKG_PREFIX:-/usr/local}/etc/ono/${f}"
 	if [ -f "${p}" ]; then
@@ -175,6 +179,11 @@ if [ -z "${PKG_ROOTDIR:-}" ] || [ "${PKG_ROOTDIR}" = "/" ]; then
 	if [ -x "${rc}" ] && "${rc}" onestatus >/dev/null 2>&1; then
 		"${rc}" onestop || true
 	fi
+fi
+# Remove ono.toml only if it is still the unmodified sample.
+conf="${PKG_ROOTDIR:-}${PKG_PREFIX:-/usr/local}/etc/ono/ono.toml"
+if [ -f "${conf}" ] && cmp -s "${conf}" "${conf}.sample"; then
+	rm -f "${conf}"
 fi
 exit 0
 EOF

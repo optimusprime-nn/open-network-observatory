@@ -10,7 +10,7 @@ OPNsense appliance.
 | File | Purpose |
 | --- | --- |
 | `ono` | rc.d script, installed as `/usr/local/etc/rc.d/ono` |
-| `ono.toml.sample` | default config, installed as `/usr/local/etc/ono/ono.toml.sample` (`@sample`: copied to `ono.toml` if absent) |
+| `ono.toml.sample` | default config, installed as `/usr/local/etc/ono/ono.toml.sample`; copied to `ono.toml` at install if absent, removed at deinstall only if unmodified |
 | `pkg-plist` | package file list (relative to `/usr/local`) |
 | `build-pkg.sh` | stages the files above plus a release binary and runs `pkg create` |
 
