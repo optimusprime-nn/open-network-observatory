@@ -1,0 +1,44 @@
+# Security
+
+## Model
+
+ONO runs with enough privilege to probe the network (LocalSystem as a Windows service, an
+unprivileged `ono` user on FreeBSD/OPNsense). It holds secrets (API token, SNMP communities and
+v3 passwords, webhook/ntfy URLs, SMTP password, TLS key) and receives untrusted UDP (flows,
+syslog, traps) and responses from untrusted hosts (SNMP, mDNS, SSDP/UPnP, HTTP/SSH banners).
+
+What protects what:
+
+| Boundary | Protection |
+| --- | --- |
+| Browser → API | `Host` must be a known name (loopback, listen/local addresses, machine name, `[server] allowed_hosts`) — blocks DNS rebinding. State-changing requests with a foreign `Origin`, `Origin: null` or `Sec-Fetch-Site: cross-site` are refused — blocks CSRF. Optional bearer token, required for non-loopback listeners; compared in constant time. CSP without inline script, `frame-ancestors 'none'` + `X-Frame-Options: DENY` unless `[server] frame_ancestors` allows a parent. |
+| API → filesystem | `storage.path`, `server.cert`, `server.key` are not editable over the API; UNC/network paths are refused. |
+| API → network | On-demand discovery is limited to the configured (or attached) networks, so SNMP credentials go only where the administrator scoped them. Alert webhooks/ntfy may not resolve to loopback, link-local (incl. cloud metadata) or multicast addresses unless `[alerts] allow_local_destinations`. UPnP descriptions are fetched only from the IP that answered SSDP. |
+| Untrusted input | Parsers use checked offsets and bounded caches; every decoder is mutation-fuzzed in the unit tests; syslog/trap receivers survive a parser panic. |
+| Local users | Windows: `%ProgramData%\ONO` is restricted to SYSTEM and Administrators at install and at each service start. Unix: config and TLS key are written mode 0600; FreeBSD package uses root:ono 0640/0750. |
+| Storage | All SQL values are bound parameters; formatted SQL fragments are compile-time constants. Tables are bounded by retention and size limits. |
+
+Not provided: user accounts/roles (one shared token), HTTPS by default (enable `[server] tls`;
+the UI warns on plain HTTP from another machine), SNMPv3 USM receive-side time-window checks
+(ONO is only an SNMP client), authenticated syslog/traps (use `allow` lists).
+
+## Audit, November 5, 2026
+
+An independent review of `main` at 938f3ee (code reading, live PoCs on loopback, ~300k-iteration
+mutation fuzzing of every parser, `cargo audit`). Findings and status:
+
+| ID | Severity | Finding | Status |
+| --- | --- | --- | --- |
+| ONO-1 | Critical | No Host/Origin checks: DNS rebinding and CSRF could drive the open loopback API from any website | Fixed: Host allow-list, Origin/Sec-Fetch-Site checks; PoCs now get 421/403 |
+| ONO-2 | High | `PUT /config` could point the database/cert/key at arbitrary or UNC paths (LocalSystem SMB auth, file overwrite) | Fixed: paths not API-editable; UNC refused; numeric limits capped |
+| ONO-3 | High | On-demand discovery to any address sent SNMP communities to an attacker host | Fixed: targets must lie inside the discovery networks |
+| ONO-4 | High | RFC 3164 parser sliced a `str` at a non-character boundary: one datagram stopped syslog | Fixed + regression test; receivers catch parser panics |
+| ONO-5 | High | `%ProgramData%\ONO` (config secrets, TLS key) readable by all local users | Fixed: icacls at install and service start (SYSTEM + Administrators) |
+| ONO-6 | Medium | Alert destinations could target local/metadata services (SSRF) | Fixed: loopback/link-local/multicast refused unless allowed |
+| ONO-7 | Medium | Dashboard could be framed (clickjacking) | Fixed: `frame-ancestors`/`X-Frame-Options` |
+| ONO-8 | Low | SNMP salt/request-id seed from clock and a stack address | Fixed: seeded from the OS random source |
+| ONO-9 | Low | Token length timing leak; token over plain HTTP | Fixed compare; UI warns on plain HTTP; HTTPS optional |
+| — | Info | `cargo audit`: 0 advisories; no SQL injection; no DOM XSS (text nodes only); SSDP fetch guard sound; ICMP `unsafe` sound | — |
+| — | Info | HTML title/element extraction can take ~1 s on a crafted 64 KiB description | Open (bounded by size caps) |
+
+Report suspected vulnerabilities privately to the repository owner rather than in a public issue.

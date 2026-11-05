@@ -105,6 +105,10 @@ pub struct Alerts {
     /// Report a NetFlow exporter that sends nothing for this long; 0 = off.
     pub exporter_silent_minutes: u64,
     pub email: Email,
+    /// Allow webhook/ntfy destinations on loopback or link-local addresses
+    /// (refused by default so an edited config cannot reach local services
+    /// or cloud metadata endpoints).
+    pub allow_local_destinations: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -149,6 +153,7 @@ impl Default for Alerts {
             ntfy: String::new(),
             exporter_silent_minutes: 15,
             email: Email::default(),
+            allow_local_destinations: false,
         }
     }
 }
@@ -169,6 +174,9 @@ pub struct Server {
     /// rebinding. Loopback, the listen address, local addresses (when
     /// listening on all interfaces) and the machine name are always allowed.
     pub allowed_hosts: Vec<String>,
+    /// Who may embed the dashboard in a frame (CSP frame-ancestors sources,
+    /// e.g. "https://firewall.example"); empty = nobody.
+    pub frame_ancestors: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -244,6 +252,7 @@ impl Default for Server {
             cert: String::new(),
             key: String::new(),
             allowed_hosts: Vec::new(),
+            frame_ancestors: Vec::new(),
         }
     }
 }
@@ -331,9 +340,9 @@ impl Config {
             let _ = std::fs::create_dir_all(dir);
         }
         let tmp = path.with_extension("toml.tmp");
-        std::fs::write(
+        write_private(
             &tmp,
-            format!("# Written by ono. See docs/CONFIG.md.\n{text}"),
+            format!("# Written by ono. See docs/CONFIG.md.\n{text}").as_bytes(),
         )
         .and_then(|()| std::fs::rename(&tmp, path))
         .map_err(|e| format!("{}: {e}", path.display()))
@@ -429,6 +438,16 @@ impl Config {
         }
         if self.monitor.interval_seconds < 10 {
             errors.push("monitor.interval_seconds: must be at least 10".into());
+        }
+        for src in &self.server.frame_ancestors {
+            let ok = src == "'self'"
+                || src == "https:"
+                || src == "http:"
+                || ((src.starts_with("https://") || src.starts_with("http://"))
+                    && !src.contains(|c: char| c.is_whitespace() || c == ';' || c == ','));
+            if !ok {
+                errors.push(format!("server.frame_ancestors: not a CSP source: {src}"));
+            }
         }
         for (key, path) in [
             ("storage.path", &self.storage.path),
@@ -540,6 +559,27 @@ impl Config {
     }
 }
 
+/// Write a file readable by its owner only on Unix (the config holds the API
+/// token and SNMP/alert secrets). On Windows the state directory ACL applies.
+fn write_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)?;
+        f.write_all(data)
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::write(path, data)
+    }
+}
+
 /// Platform default config location (see docs/CONFIG.md).
 pub fn default_path() -> PathBuf {
     if let Ok(p) = std::env::var("ONO_CONFIG") {
@@ -598,6 +638,19 @@ mod tests {
         assert!(Config::parse("[server]\nlisten = '0.0.0.0:8787'\ntoken = 'x'").is_ok());
         assert!(Config::parse("[discovery]\nnetworks = ['10.0.0.0/33']").is_err());
         assert!(Config::parse("[netflow]\nbogus = 1").is_err());
+    }
+
+    #[test]
+    fn rejects_network_paths_and_huge_limits() {
+        // TOML literal string '\\attacker\share\ono.db' is a UNC path.
+        assert!(Config::parse("[storage]\npath = '\\\\attacker\\share\\ono.db'").is_err());
+        assert!(Config::parse("[server]\ncert = '//attacker/share/c.pem'").is_err());
+        assert!(Config::parse("[storage]\nmax_db_mb = 99999999").is_err());
+        assert!(Config::parse("[discovery]\nmax_hosts = 4000000000").is_err());
+        assert!(
+            Config::parse("[server]\nframe_ancestors = ['https://fw.example', \"'self'\"]").is_ok()
+        );
+        assert!(Config::parse("[server]\nframe_ancestors = ['* ; script-src *']").is_err());
     }
 
     #[test]

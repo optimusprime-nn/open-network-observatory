@@ -125,7 +125,9 @@ async function footer() {
       h('div', {}, 'v' + s.version),
       h('div', {}, nf.running ? `NetFlow ${nf.listen}` : nf.enabled ? 'NetFlow: not listening' : 'NetFlow off'),
       h('div', {}, s.discovery.running ? `Scanning ${s.discovery.probed}/${s.discovery.total}` : 'Discovery idle'),
-      pend && h('div', { style: { color: 'var(--warn)' } }, pend));
+      pend && h('div', { style: { color: 'var(--warn)' } }, pend),
+      location.protocol === 'http:' && !['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname) &&
+        h('div', { style: { color: 'var(--warn)' } }, 'Plain HTTP: the token and data are visible on the network. Enable HTTPS in Settings → Server.'));
     $('#scan-now').disabled = s.discovery.running;
     const ev = await api('/events?limit=1&open=true');
     const badge = $('#alert-badge');

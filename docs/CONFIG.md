@@ -25,6 +25,10 @@ token = ""                  # if set, API and UI require "Authorization: Bearer 
 tls = false                 # serve the dashboard over HTTPS
 cert = ""                   # PEM certificate chain; empty with tls = true generates a
 key = ""                    #   self-signed pair next to the config file
+allowed_hosts = []          # extra names the dashboard is reached by (DNS names); other Host
+                            #   headers are refused (DNS-rebinding protection). Loopback, the
+                            #   listen/local addresses and the machine name are always allowed
+frame_ancestors = []        # CSP frame-ancestors sources allowed to embed the UI; empty = none
 
 [storage]
 path = ""                   # empty = platform default above
@@ -75,6 +79,16 @@ min_severity = "warning"    # info | warning | critical
 webhooks = []               # Slack / Teams / Discord / Mattermost incoming-webhook URLs
 ntfy = ""                   # phone push via ntfy, e.g. "https://ntfy.sh/my-network"
 exporter_silent_minutes = 15  # 0 = never report silent NetFlow exporters
+allow_local_destinations = false  # permit loopback/link-local webhook or ntfy targets
+
+[alerts.email]
+smtp_host = ""              # empty = no email
+smtp_port = 587
+security = "starttls"       # starttls | tls (implicit, 465) | none (local relay only)
+username = ""
+password = ""
+from = ""                   # e.g. "ONO <ono@example.com>"
+to = []
 
 [syslog]
 enabled = true
@@ -97,5 +111,9 @@ communities = []            # accepted communities; empty = any
 # priv_password = "..."
 ```
 
-Secrets (`token`, communities, v3 passwords, webhook and ntfy URLs) are never returned by the API; the Settings page
+Over the API, `storage.path`, `server.cert` and `server.key` cannot be changed (edit the file);
+UNC/network paths are refused. On Windows the service restricts `%ProgramData%\ONO` to SYSTEM and
+Administrators; on Unix the config is written mode 0600.
+
+Secrets (`token`, communities, v3 passwords, webhook and ntfy URLs, SMTP password) are never returned by the API; the Settings page
 shows them as set/unset.

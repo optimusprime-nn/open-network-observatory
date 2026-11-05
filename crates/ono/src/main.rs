@@ -392,6 +392,11 @@ pub(crate) fn serve(
         syslog_received: syslog_rx,
         traps_received: traps_rx,
         allowed_hosts: web::allowed_hosts(&cfg),
+        frame_ancestors: if cfg.server.frame_ancestors.is_empty() {
+            "'none'".to_string()
+        } else {
+            cfg.server.frame_ancestors.join(" ")
+        },
     });
 
     let listen: SocketAddr = cfg

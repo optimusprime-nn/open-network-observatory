@@ -137,13 +137,13 @@ pub fn deliver_pending(store: &Store, cfg: &crate::config::Alerts) {
         }
         let mut delivered = 0;
         for url in &cfg.webhooks {
-            match send_webhook(url, e) {
+            match send_webhook_checked(url, e, cfg.allow_local_destinations) {
                 Ok(()) => delivered += 1,
                 Err(err) => log::warn(format!("webhook delivery failed: {err}")),
             }
         }
         if !cfg.ntfy.is_empty() {
-            match send_ntfy(&cfg.ntfy, e) {
+            match send_ntfy_checked(&cfg.ntfy, e, cfg.allow_local_destinations) {
                 Ok(()) => delivered += 1,
                 Err(err) => log::warn(format!("ntfy delivery failed: {err}")),
             }
@@ -198,7 +198,70 @@ fn agent() -> ureq::Agent {
         .into()
 }
 
-pub fn send_webhook(url: &str, e: &EventRow) -> Result<(), String> {
+/// Refuse destinations that resolve to loopback, link-local (including the
+/// 169.254.169.254 cloud metadata service), unspecified or multicast
+/// addresses unless `allow_local` is set.
+pub fn check_destination(url: &str, allow_local: bool) -> Result<(), String> {
+    use std::net::ToSocketAddrs;
+    let rest = url
+        .strip_prefix("https://")
+        .map(|r| (r, 443))
+        .or_else(|| url.strip_prefix("http://").map(|r| (r, 80)));
+    let Some((rest, default_port)) = rest else {
+        return Err("only http(s) URLs are allowed".into());
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let authority = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    let (host, port) = if let Some(v6) = authority.strip_prefix('[') {
+        let (h, tail) = v6.split_once(']').ok_or("bad IPv6 host")?;
+        (
+            h.to_string(),
+            tail.strip_prefix(':')
+                .and_then(|p| p.parse().ok())
+                .unwrap_or(default_port),
+        )
+    } else {
+        match authority.rsplit_once(':') {
+            Some((h, p)) if p.chars().all(|c| c.is_ascii_digit()) && !p.is_empty() => {
+                (h.to_string(), p.parse().map_err(|_| "bad port")?)
+            }
+            _ => (authority.to_string(), default_port),
+        }
+    };
+    if allow_local {
+        return Ok(());
+    }
+    let addrs: Vec<std::net::SocketAddr> = (host.as_str(), port)
+        .to_socket_addrs()
+        .map_err(|err| format!("{host}: {err}"))?
+        .collect();
+    let local = |ip: IpAddr| match ip {
+        IpAddr::V4(v) => {
+            v.is_loopback()
+                || v.is_link_local()
+                || v.is_unspecified()
+                || v.is_multicast()
+                || v.is_broadcast()
+        }
+        IpAddr::V6(v) => {
+            v.is_loopback()
+                || v.is_unspecified()
+                || v.is_multicast()
+                || (v.segments()[0] & 0xffc0) == 0xfe80
+                || v.to_ipv4_mapped()
+                    .is_some_and(|m| m.is_loopback() || m.is_link_local())
+        }
+    };
+    if addrs.iter().any(|a| local(a.ip())) {
+        return Err(format!(
+            "{host} resolves to a loopback or link-local address; set [alerts] allow_local_destinations = true if intended"
+        ));
+    }
+    Ok(())
+}
+
+pub fn send_webhook_checked(url: &str, e: &EventRow, allow_local: bool) -> Result<(), String> {
+    check_destination(url, allow_local).map_err(|err| format!("{}: {err}", redact(url)))?;
     agent()
         .post(url)
         .header("Content-Type", "application/json")
@@ -207,7 +270,8 @@ pub fn send_webhook(url: &str, e: &EventRow) -> Result<(), String> {
         .map_err(|err| format!("{}: {err}", redact(url)))
 }
 
-pub fn send_ntfy(url: &str, e: &EventRow) -> Result<(), String> {
+pub fn send_ntfy_checked(url: &str, e: &EventRow, allow_local: bool) -> Result<(), String> {
+    check_destination(url, allow_local).map_err(|err| format!("{}: {err}", redact(url)))?;
     let priority = match e.severity.as_str() {
         "critical" => "urgent",
         "warning" => "high",
@@ -366,12 +430,23 @@ mod tests {
             message: "no answer".into(),
             acknowledged: false,
         };
-        send_webhook(&url, &e).unwrap();
+        // Loopback destinations are refused unless explicitly allowed (ONO-6).
+        assert!(
+            send_webhook_checked(&url, &e, false)
+                .unwrap_err()
+                .contains("loopback")
+        );
+        send_webhook_checked(&url, &e, true).unwrap();
         let req = server.join().unwrap();
         assert!(req.starts_with("POST /hooks/secret-token"));
         assert!(req.contains("core-sw is down"));
         assert!(!redact(&url).contains("secret-token"));
-        assert!(send_webhook("http://127.0.0.1:1/x", &e).is_err());
+        assert!(send_webhook_checked("http://127.0.0.1:1/x", &e, true).is_err());
+        assert!(check_destination("http://169.254.169.254/latest/meta-data", false).is_err());
+        assert!(check_destination("http://[::1]:8080/", false).is_err());
+        assert!(check_destination("http://user:pw@127.0.0.1/", false).is_err());
+        assert!(check_destination("ftp://example.com/", true).is_err());
+        assert!(check_destination("https://192.0.2.10/hook", false).is_ok());
     }
 
     #[test]

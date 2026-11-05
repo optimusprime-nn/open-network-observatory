@@ -56,6 +56,11 @@
 listen = {{ q(addr(s('general.listen_address', '127.0.0.1'), i('general.listen_port', '8787'))) }}
 token = {{ q(s('general.token')) }}
 tls = {{ b('general.tls', '1') }}
+{% set fw_host = helpers.getNodeByTag('system.hostname') | default('', true) %}
+{% set fw_domain = helpers.getNodeByTag('system.domain') | default('', true) %}
+# The firewall's own names may reach the UI; the OPNsense GUI (HTTPS) may embed it.
+allowed_hosts = [{% if fw_host %}{{ q(fw_host) }}{% if fw_domain %}, {{ q(fw_host ~ '.' ~ fw_domain) }}{% endif %}{% endif %}]
+frame_ancestors = ["https:"]
 
 [storage]
 path = "/var/db/ono/ono.db"
