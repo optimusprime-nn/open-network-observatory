@@ -1,6 +1,165 @@
-# OPNsense and FreeBSD integration plan
+# OPNsense and FreeBSD integration
 
-Status: design only. No FreeBSD build, service script, package, OPNsense plugin or appliance compatibility has been verified.
+Status: a FreeBSD package (`ono`), an rc.d service script and an OPNsense plugin
+(`os-ono`) exist in this repository and are built in CI on a FreeBSD VM. **None
+of it has been installed or run on an OPNsense appliance.** See
+[Tested / Not tested](#tested--not-tested) before relying on any of it.
+
+| Piece | Location |
+| --- | --- |
+| rc.d script, sample config, package builder | `packaging/freebsd/` (see its README) |
+| OPNsense plugin (official plugins-tree layout) | `opnsense/net-mgmt/ono/` |
+| CI: FreeBSD build/test/package + plugin lint | `.github/workflows/freebsd.yml` |
+
+## What gets installed
+
+Two packages, installed in this order:
+
+1. **`ono`** (from `packaging/freebsd/build-pkg.sh`): `/usr/local/sbin/ono`,
+   `/usr/local/etc/rc.d/ono`, `/usr/local/etc/ono/ono.toml.sample`, docs. Its
+   install scripts create the `ono` user/group (`nologin`, no fixed UID),
+   `/var/db/ono` (ono:ono 0750) and `/usr/local/etc/ono` (root:ono 0750).
+2. **`os-ono`** (the plugin): settings model, API, pages, configd actions and the
+   templates that write `/usr/local/etc/ono/ono.toml` and `/etc/rc.conf.d/ono`.
+   `PLUGIN_DEPENDS` is empty because the binary is not in an OPNsense package
+   repository; the plugin warns after install if the `ono` package is missing.
+
+The daemon runs as `ono` under `daemon(8)` (`-u ono -P /var/run/ono.pid -R 5`,
+stderr to syslog tag `ono`). UDP 2055 and TCP 8787 are above 1024, so it needs no
+root privilege. Consequence: ICMP echo probes (raw socket) are not permitted and
+discovery falls back to TCP probes, as `docs/CONFIG.md` describes.
+
+## Installing
+
+### Plain FreeBSD
+
+```sh
+pkg add ./ono-<version>.pkg
+sysrc ono_enable=YES
+service ono configtest
+service ono start
+```
+
+### OPNsense, from CI artifacts (manual `pkg add`)
+
+The `freebsd-packages` artifact of the FreeBSD workflow contains
+`ono-<version>.pkg` (once the daemon crate exists), `os-ono-<version>.pkg` and
+`os-ono-src.tar.gz`. Both packages are built on FreeBSD 14.3 amd64; check that
+`opnsense-version` on your appliance is based on a matching FreeBSD major
+release and architecture before installing.
+
+```sh
+# on the firewall, as root (console or SSH)
+pkg add ./ono-<version>.pkg
+pkg add ./os-ono-<version>.pkg
+```
+
+Packages added this way are not from a configured repository: OPNsense firmware
+updates will not update them, and `pkg add` does not verify a signature. Remove
+with `pkg delete os-ono ono` (the database in `/var/db/ono` and the `ono`
+account are kept on purpose).
+
+### OPNsense, building the plugin from the plugins tree
+
+On an OPNsense (or matching FreeBSD) build host with the official plugins tree:
+
+```sh
+git clone https://github.com/opnsense/plugins.git
+cp -R open-network-observatory/opnsense/net-mgmt/ono plugins/net-mgmt/ono
+rm -rf plugins/net-mgmt/ono/test          # local test harness, not plugin content
+cd plugins/net-mgmt/ono
+make package                              # -> work/pkg/os-ono-<version>.pkg
+```
+
+On the appliance itself `make upgrade` installs the result directly. The `ono`
+package still has to be installed separately.
+
+### Configuring on OPNsense
+
+1. **Services > Network Observatory > Settings**: tabs General, NetFlow,
+   Discovery, SNMP, Storage map one-to-one onto `ono.toml` (see `docs/CONFIG.md`).
+   Apply regenerates `/usr/local/etc/ono/ono.toml` from `/conf/config.xml` and
+   restarts the service; the rc script refuses to start if `ono check-config`
+   rejects the file. Do not edit `ono.toml` by hand on OPNsense.
+2. Defaults match `docs/CONFIG.md` except two listen addresses: the dashboard
+   listens on `127.0.0.1:8787` and the NetFlow collector on `127.0.0.1:2055`, so
+   nothing is exposed until you change it. The service itself starts disabled.
+3. **Discovery** is enabled by default (as in `docs/CONFIG.md`) with *Networks*
+   empty, which means "auto-detect attached IPv4 subnets". On a firewall that
+   includes the WAN subnet. Enter your internal networks explicitly before
+   enabling the service.
+4. **Local NetFlow export**: OPNsense's NetFlow exporter (Reporting > NetFlow;
+   System > Reporting > NetFlow on older releases) is based on `ng_netflow`. Add
+   `127.0.0.1:2055` as a destination and choose version 9 if your release offers
+   a version selector. ONO decodes NetFlow v9 only: verify the version your
+   appliance actually exports (e.g. with `tcpdump -i lo0 -c 5 -vv udp port 2055`)
+   instead of assuming it. Do not reuse a port another local collector already
+   listens on.
+5. **Dashboard page** (Services > Network Observatory > Dashboard) shows the
+   service status (`configctl ono status`), the daemon's `/api/v1/health` and
+   `/api/v1/stats` (fetched by the firewall from the configured listen address,
+   with the token added server-side), and a "Check configuration" button
+   (`configctl ono check`, i.e. `ono check-config`).
+
+### The ONO web UI and the token
+
+The plugin does not reverse-proxy the ONO UI. The Dashboard page links to (and,
+when possible, frames) `http://<firewall>:<port>/` directly:
+
+- With the default `127.0.0.1` listen address no browser can reach it except
+  through an SSH tunnel: `ssh -L 8787:127.0.0.1:8787 root@<firewall>`, then
+  `http://127.0.0.1:8787/`.
+- To reach it from the LAN, set the listen address to the firewall's LAN address
+  (or `0.0.0.0`) **and a token**; the plugin refuses a non-loopback address
+  without one. The default LAN rule usually allows LAN clients to reach the
+  firewall; WAN access would need an explicit rule and is not recommended.
+- The ONO UI asks for the token once and stores it in the browser for the ONO
+  origin. It is sent over **plain HTTP** on every request, so anyone able to
+  capture LAN traffic can read it. Treat it as a shared secret for a trusted
+  network only.
+- The OPNsense GUI is normally served over HTTPS; browsers block an `http://`
+  iframe inside an `https://` page (mixed content), so the page then offers a
+  link that opens in a new tab instead. Whether the ONO daemon or the OPNsense
+  GUI's security headers permit framing at all has not been checked.
+
+### Logs
+
+The daemon logs to syslog with program name `ono`. The plugin installs a local
+syslog-ng filter, so OPNsense should list it under **Services > Network
+Observatory > Log File**; on plain FreeBSD it lands in `/var/log/messages`.
+
+## Tested / Not tested
+
+Only what is listed under *Tested* has actually been run. Everything else is
+unverified.
+
+### Tested
+
+- Locally on Windows (no PHP, no FreeBSD): all plugin XML files parse; the
+  `ono.toml` Jinja template was rendered with a stand-in for OPNsense's configd
+  template engine (`opnsense/net-mgmt/ono/test/render_ono_toml.py`) and the
+  output parsed with Python's `tomllib`: model defaults reproduce the
+  `docs/CONFIG.md` defaults (except the two documented listen addresses), quotes,
+  backslashes, control characters and IPv6 addresses round-trip, and every
+  rendered key exists in the `docs/CONFIG.md` contract.
+- CI results are recorded below once a run has completed.
+
+### Not tested
+
+- Anything on an OPNsense appliance: plugin installation, the Settings and
+  Dashboard pages, model validation messages, configd actions, template
+  generation by the real configd engine, file permissions produced by it,
+  service widgets, the log view, HA sync, upgrade and uninstall.
+- Whether OPNsense's NetFlow exporter emits v9 to `127.0.0.1:2055` and whether
+  ONO decodes it.
+- Real `ono` daemon behaviour under the rc script (startup, SIGTERM shutdown,
+  restart, resource use) until the daemon crate exists.
+- Mixed-content / framing behaviour of the Dashboard page.
+
+## Original integration plan
+
+The plan below predates the packaging work and still defines the acceptance
+criteria.
 
 ## Phase 1: external collector
 

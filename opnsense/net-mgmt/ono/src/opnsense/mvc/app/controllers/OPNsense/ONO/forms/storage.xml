@@ -1,0 +1,20 @@
+<form>
+    <field>
+        <id>ono.storage.raw_retention_hours</id>
+        <label>Raw flow retention (hours)</label>
+        <type>text</type>
+        <help>How long individual flow records are kept (default 48).</help>
+    </field>
+    <field>
+        <id>ono.storage.aggregate_retention_days</id>
+        <label>Rollup retention (days)</label>
+        <type>text</type>
+        <help>How long per-minute traffic rollups are kept (default 30).</help>
+    </field>
+    <field>
+        <id>ono.storage.max_db_mb</id>
+        <label>Database size limit (MB)</label>
+        <type>text</type>
+        <help>The oldest raw flows are pruned first when the database exceeds this size (default 2048). The database lives in /var/db/ono on the firewall's own disk: size this for the free space and write endurance of your appliance's storage.</help>
+    </field>
+</form>

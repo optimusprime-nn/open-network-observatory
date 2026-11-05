@@ -1,0 +1,10 @@
+# Files in the "ono" FreeBSD package, relative to the /usr/local prefix.
+# build-pkg.sh refuses to build if this list and the staged files differ.
+# /var/db/ono and /usr/local/etc/ono get their ownership in +POST_INSTALL and
+# are not removed on deinstall.
+sbin/ono
+etc/rc.d/ono
+@sample etc/ono/ono.toml.sample
+share/doc/ono/LICENSE
+share/doc/ono/NOTICE
+share/doc/ono/README.FreeBSD.md

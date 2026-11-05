@@ -1,0 +1,54 @@
+<form>
+    <field>
+        <id>ono.snmp.enabled</id>
+        <label>Enable SNMP</label>
+        <type>checkbox</type>
+        <help>Query discovered devices over SNMP for names, interfaces and neighbors.</help>
+    </field>
+    <field>
+        <id>ono.snmp.communities</id>
+        <label>Communities</label>
+        <type>select_multiple</type>
+        <style>tokenize</style>
+        <allownew>true</allownew>
+        <help>SNMP v1/v2c communities tried in order. They travel in clear text on the network and are stored in /conf/config.xml.</help>
+    </field>
+    <field>
+        <id>ono.snmp.timeout_ms</id>
+        <label>Timeout (ms)</label>
+        <type>text</type>
+        <help>Per-request timeout in milliseconds (default 1500).</help>
+    </field>
+    <field>
+        <type>header</type>
+        <label>SNMPv3 user (optional)</label>
+    </field>
+    <field>
+        <id>ono.snmp.v3_user</id>
+        <label>User name</label>
+        <type>text</type>
+        <help>Leave empty to use communities only. When set, ONO tries this authPriv user after the communities.</help>
+    </field>
+    <field>
+        <id>ono.snmp.v3_auth_protocol</id>
+        <label>Authentication protocol</label>
+        <type>dropdown</type>
+    </field>
+    <field>
+        <id>ono.snmp.v3_auth_password</id>
+        <label>Authentication password</label>
+        <type>password</type>
+        <help>8 to 128 printable ASCII characters.</help>
+    </field>
+    <field>
+        <id>ono.snmp.v3_priv_protocol</id>
+        <label>Privacy protocol</label>
+        <type>dropdown</type>
+    </field>
+    <field>
+        <id>ono.snmp.v3_priv_password</id>
+        <label>Privacy password</label>
+        <type>password</type>
+        <help>8 to 128 printable ASCII characters.</help>
+    </field>
+</form>

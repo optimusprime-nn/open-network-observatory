@@ -1,0 +1,35 @@
+<form>
+    <field>
+        <id>ono.netflow.enabled</id>
+        <label>Enable NetFlow collector</label>
+        <type>checkbox</type>
+        <help>Receive NetFlow v9 datagrams over UDP.</help>
+    </field>
+    <field>
+        <id>ono.netflow.listen_address</id>
+        <label>Listen address</label>
+        <type>text</type>
+        <help>The default 127.0.0.1 accepts flows exported by this firewall itself: under Reporting &gt; NetFlow, add 127.0.0.1:2055 as a destination and select version 9 (check which versions your OPNsense release offers; ONO decodes NetFlow v9 only). Use a LAN address or 0.0.0.0 to receive from other exporters, together with an allow list and a firewall rule for UDP to this port.</help>
+    </field>
+    <field>
+        <id>ono.netflow.listen_port</id>
+        <label>Listen port</label>
+        <type>text</type>
+        <help>UDP port (default 2055). Pick a port no other local collector uses.</help>
+    </field>
+    <field>
+        <id>ono.netflow.allow</id>
+        <label>Allowed exporters</label>
+        <type>select_multiple</type>
+        <style>tokenize</style>
+        <allownew>true</allownew>
+        <help>Exporter IP addresses accepted by the collector. Empty accepts any sender that can reach the listen address.</help>
+    </field>
+    <field>
+        <id>ono.netflow.queue</id>
+        <label>Receive queue</label>
+        <type>text</type>
+        <advanced>true</advanced>
+        <help>Datagrams buffered between the UDP receiver and the decoder (default 8192).</help>
+    </field>
+</form>
