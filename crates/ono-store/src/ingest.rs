@@ -469,7 +469,22 @@ fn discovery(
              WHERE id = ?1",
             params![device, now, o.hostname, o.vendor, o.ip.to_string()],
         )?;
-        set_kind(tx, device, DeviceKind::from_ports(&o.open_tcp_ports), false)?;
+        set_kind(
+            tx,
+            device,
+            if o.snmp.is_some() {
+                DeviceKind::from_ports(&o.open_tcp_ports)
+            } else {
+                o.kind()
+            },
+            false,
+        )?;
+        if o.os.is_some() || o.model.is_some() {
+            tx.execute(
+                "UPDATE devices SET os = COALESCE(?2, os), model = COALESCE(?3, model) WHERE id = ?1",
+                params![device, o.os, o.model],
+            )?;
+        }
         for &port in &o.open_tcp_ports {
             tx.execute(
                 "INSERT INTO services(device_id, transport, port, first_seen, last_seen) VALUES (?1, 'tcp', ?2, ?3, ?3)

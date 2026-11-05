@@ -162,6 +162,8 @@ pub struct Discovery {
     pub workers: usize,
     pub reverse_dns: bool,
     pub arp: bool,
+    /// Fingerprint hosts: MAC vendor, NetBIOS, mDNS, UPnP, SSH/HTTP banners.
+    pub identify: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -237,6 +239,7 @@ impl Default for Discovery {
             workers: 128,
             reverse_dns: true,
             arp: true,
+            identify: true,
         }
     }
 }

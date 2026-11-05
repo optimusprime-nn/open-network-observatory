@@ -262,7 +262,46 @@ pub fn run_pass(
         }
     }
 
-    // Names and SNMP, in parallel over what was found.
+    // Multicast fingerprinting (mDNS, SSDP) also reveals hosts that ignore
+    // ICMP and TCP probes; add in-scope responders.
+    let (oui, mc) = if d.identify {
+        set(status, |s| s.phase = "fingerprint".into());
+        let dir = store
+            .path()
+            .parent()
+            .map(std::path::Path::to_path_buf)
+            .unwrap_or_default();
+        let oui = crate::identify::load_oui(&dir);
+        let mc = crate::identify::multicast_sweep(Duration::from_millis(1500));
+        let ranges: Vec<(u32, u32)> = networks
+            .iter()
+            .filter_map(|n| net::parse_target(n).ok())
+            .collect();
+        let known: std::collections::HashSet<IpAddr> = found.iter().map(|o| o.ip).collect();
+        let mut extra: Vec<IpAddr> = mc.mdns.keys().chain(mc.ssdp.keys()).copied().collect();
+        extra.sort();
+        extra.dedup();
+        for ip in extra {
+            let in_scope = match ip {
+                IpAddr::V4(v4) => ranges
+                    .iter()
+                    .any(|&(a, b)| (a..=b).contains(&u32::from(v4))),
+                IpAddr::V6(_) => false,
+            };
+            if in_scope && !known.contains(&ip) {
+                found.push(HostObservation::new(
+                    ip,
+                    ObservationSource::Probe,
+                    now_ms() as u64,
+                ));
+            }
+        }
+        (Some(oui), mc)
+    } else {
+        (None, crate::identify::Multicast::default())
+    };
+
+    // Names, fingerprints and SNMP, in parallel over what was found.
     set(status, |s| {
         s.phase = if cfg.snmp.enabled { "snmp" } else { "names" }.into();
         s.found = found.len();
@@ -278,6 +317,9 @@ pub fn run_pass(
                     let Ok(mut o) = cell.lock() else { continue };
                     if d.reverse_dns {
                         o.hostname = net::reverse_dns(o.ip);
+                    }
+                    if let Some(oui) = &oui {
+                        crate::identify::enrich(&mut o, oui, &mc, Duration::from_millis(400));
                     }
                     if cfg.snmp.enabled
                         && !local.contains(&o.ip)

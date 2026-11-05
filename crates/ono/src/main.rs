@@ -4,6 +4,7 @@
 mod config;
 mod demo;
 mod discovery;
+mod identify;
 mod log;
 mod monitor;
 mod net;
