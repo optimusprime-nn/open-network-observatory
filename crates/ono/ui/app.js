@@ -86,7 +86,7 @@ function askToken() {
 let timers = [];
 let cleanup = [];
 function every(ms, fn) { fn(); timers.push(setInterval(fn, ms)); }
-const pages = { overview, map, devices, device: deviceDetail, traffic, exporters, discovery, settings };
+const pages = { overview, map, devices, device: deviceDetail, traffic, events, exporters, discovery, settings };
 function route() {
   timers.forEach(clearInterval); timers = [];
   cleanup.forEach((f) => f()); cleanup = [];
@@ -97,7 +97,7 @@ function route() {
   view.className = page === 'map' ? 'full' : '';
   view.replaceChildren();
   $('#title').textContent = { overview: 'Overview', map: 'Network map', devices: 'Devices', device: 'Device', traffic: 'Traffic',
-    exporters: 'NetFlow exporters', discovery: 'Discovery', settings: 'Settings' }[page] || 'Overview';
+    events: 'Events and alerts', exporters: 'NetFlow exporters', discovery: 'Discovery', settings: 'Settings' }[page] || 'Overview';
   fn(arg).catch((e) => view.replaceChildren(empty('Could not load this page', e.message)));
 }
 window.addEventListener('hashchange', route);
@@ -127,6 +127,9 @@ async function footer() {
       h('div', {}, s.discovery.running ? `Scanning ${s.discovery.probed}/${s.discovery.total}` : 'Discovery idle'),
       pend && h('div', { style: { color: 'var(--warn)' } }, pend));
     $('#scan-now').disabled = s.discovery.running;
+    const ev = await api('/events?limit=1&open=true');
+    const badge = $('#alert-badge');
+    badge.textContent = ev.open_alerts > 99 ? '99+' : ev.open_alerts; badge.hidden = !ev.open_alerts;
     $('#scan-now').textContent = s.discovery.running ? `Scanning… ${s.discovery.probed}/${s.discovery.total}` : 'Scan now';
   } catch (_) { /* shown by pages */ }
 }
@@ -146,7 +149,10 @@ function fillMinutes(points, minutes) {
   }
   return out;
 }
-function areaChart(canvas, points, { label = (v) => bytes(v), field = 'bytes', color = css('accent'), minutes } = {}) {
+function areaChart(canvas, points, opts = {}) {
+  // Not laid out yet (just inserted): draw on the next frame instead.
+  if (!canvas.clientWidth) { const tries = (opts.tries || 0) + 1; if (tries < 60) requestAnimationFrame(() => areaChart(canvas, points, { ...opts, tries })); return; }
+  const { label = (v) => bytes(v), field = 'bytes', color = css('accent'), minutes } = opts;
   if (minutes) points = points.length ? fillMinutes(points, minutes) : [];
   const dpr = window.devicePixelRatio || 1;
   const w = canvas.clientWidth, hgt = canvas.clientHeight;
@@ -207,7 +213,11 @@ async function overview() {
     const stat = (v, l, sub) => h('div', { class: 'card stat' }, h('div', { class: 'v' }, v), h('div', { class: 'l' }, l), sub && h('div', { class: 's' }, sub));
     const nf = s.netflow.collector;
     cards.replaceChildren(
-      stat(num(o.devices), 'Devices', `${num(o.devices_up)} seen recently`),
+      h('a', { href: '#/events', class: 'card stat', style: { color: 'inherit', borderColor: o.down.length ? 'var(--bad)' : '' } },
+        h('div', { class: 'v', style: { color: o.down.length ? 'var(--bad)' : o.open_alerts ? 'var(--warn)' : '' } }, o.down.length ? `${o.down.length} down` : num(o.open_alerts)),
+        h('div', { class: 'l' }, o.down.length ? 'Monitored devices down' : 'Open alerts'),
+        o.down.length ? h('div', { class: 's down-list' }, o.down.slice(0, 4).map((d) => h('span', { class: 'pill' }, h('span', { class: 'dot down' }), d.name))) : h('div', { class: 's' }, o.open_alerts ? 'Unacknowledged warnings' : 'All quiet')),
+      stat(num(o.devices), 'Devices', `${num(o.devices_up)} up`),
       stat(num(o.snmp_devices), 'Managed (SNMP)', `${num(o.links)} links mapped`),
       stat(bytes(o.bytes_last_hour), 'Traffic, last hour', `${num(o.flows_last_hour)} flows`),
       stat(num(o.exporters), 'Flow exporters', nf ? `${num(nf.datagrams_received)} datagrams · ${num(nf.queue_drops)} dropped` : (s.netflow.error || 'collector off')),
@@ -243,7 +253,10 @@ async function map() {
       h('label', { class: 'pill' }, showArp, 'Inferred links'),
       h('label', { class: 'pill' }, animate, 'Animate traffic'),
       h('button', { onclick: () => { layout.reset(); } }, 'Re-layout'),
-      h('button', { onclick: () => { userCam = false; fit(); } }, 'Fit')),
+      h('button', { onclick: () => { userCam = false; fit(); } }, 'Fit'),
+      h('button', { title: 'Download the current view as PNG', onclick: () => {
+        const a = h('a', { href: canvas.toDataURL('image/png'), download: `ono-map-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-')}.png` }); a.click();
+      } }, 'Export PNG')),
     legend);
   view.append(wrap);
 
@@ -510,6 +523,7 @@ function deviceBody(d, { full = false } = {}) {
       h('tbody', {}, ifaces.slice(0, full ? 1000 : 40).map((i) => h('tr', {}, h('td', {}, i.name || i.descr, i.alias ? h('div', { class: 'muted' }, i.alias) : ''),
         h('td', {}, i.oper_up == null ? '' : statusDot(i.oper_up ? 'up' : 'down')), h('td', { class: 'num' }, i.speed_bps ? rate(i.speed_bps) : '–'),
         h('td', { class: 'num' }, rate(i.in_bps)), h('td', { class: 'num' }, rate(i.out_bps))))))],
+    h('h3', {}, 'Monitoring'), monitorBox(d),
     h('h3', {}, 'Edit'),
     h('div', { class: 'grid', style: { gap: '8px' } }, label, kindSel, notes,
       h('div', { class: 'row' }, h('button', { class: 'primary', onclick: save }, 'Save'), h('span', { class: 'muted' }, 'Setting the type stops automatic reclassification.'),
@@ -685,6 +699,12 @@ const FIELDS = {
   netflow: [['enabled', 'bool', 'NetFlow collector'], ['listen', 'text', 'Listen address', 'UDP address:port; restart required'], ['allow', 'list', 'Allowed exporters', 'blank = accept any'], ['queue', 'num', 'Receive queue']],
   storage: [['path', 'text', 'Database file', 'blank = next to the config file; restart required'], ['raw_retention_hours', 'num', 'Keep flow records (hours)'],
     ['aggregate_retention_days', 'num', 'Keep traffic history (days)'], ['max_db_mb', 'num', 'Database size limit (MB)']],
+  monitor: [['enabled', 'bool', 'Availability monitoring', 'Routers, firewalls, switches, access points and servers are checked automatically; change it per device'],
+    ['interval_seconds', 'num', 'Check every (seconds)'], ['fail_threshold', 'num', 'Failed checks before "down"'], ['timeout_ms', 'num', 'Check timeout (ms)']],
+  alerts: [['min_severity', 'select:info,warning,critical', 'Send alerts at or above'],
+    ['webhooks', 'secrets', 'Webhook URLs', 'Slack, Microsoft Teams, Discord, Mattermost or any JSON endpoint; separate several with spaces'],
+    ['ntfy', 'secret', 'ntfy topic URL', 'Phone push notifications, e.g. https://ntfy.sh/your-private-topic'],
+    ['exporter_silent_minutes', 'num', 'Report silent exporters after (minutes)', '0 = off']],
   server: [['listen', 'text', 'Dashboard address', 'Use 0.0.0.0:8787 to allow other machines (a token is then required); restart required'], ['token', 'secret', 'Access token']],
 };
 async function settings() {
@@ -699,10 +719,22 @@ async function settings() {
         ['auto', 'light', 'dark'].map((t) => h('option', { value: t, selected: (store.get('ono.theme') || 'auto') === t }, t)))))));
   function render() {
     tabBar.replaceChildren(...Object.keys(FIELDS).map((t) => h('button', { class: t === tab ? 'on' : '', onclick: () => { tab = t; render(); } }, t === 'snmp' ? 'SNMP' : t === 'netflow' ? 'NetFlow' : t[0].toUpperCase() + t.slice(1))));
+    if (tab === 'alerts') {
+      const out = h('div', { class: 'help', style: { gridColumn: '1 / -1' } });
+      queueMicrotask(() => form.append(h('div', { style: { gridColumn: '1 / -1' }, class: 'row' },
+        h('button', { onclick: async () => {
+          out.textContent = 'Sending… (save settings first so new URLs are used)';
+          try {
+            const r = await api('/alerts/test', { method: 'POST', body: '{}' });
+            out.replaceChildren(...(r.results.length ? r.results.map((x) => h('div', { style: { color: x.ok ? 'var(--accent-2)' : 'var(--bad)' } }, `${x.destination}: ${x.ok ? 'delivered' : x.error}`)) : ['No destinations configured.']));
+          } catch (e) { out.textContent = e.message; }
+        } }, 'Send test notification'), out)));
+    }
     form.replaceChildren(...FIELDS[tab].flatMap(([key, type, label, help]) => {
       const sec = config[tab]; const v = sec[key];
       let input;
-      if (type === 'bool') input = h('input', { type: 'checkbox', checked: v, onchange: (e) => (sec[key] = e.target.checked) });
+      if (type.startsWith('select:')) input = h('select', { onchange: (e) => (sec[key] = e.target.value) }, type.slice(7).split(',').map((o) => h('option', { value: o, selected: o === v }, o)));
+      else if (type === 'bool') input = h('input', { type: 'checkbox', checked: v, onchange: (e) => (sec[key] = e.target.checked) });
       else if (type === 'num') input = h('input', { type: 'number', value: v, min: 0, oninput: (e) => (sec[key] = Number(e.target.value)) });
       else if (type === 'list' || type === 'nums' || type === 'secrets') input = h('input', { type: 'text', value: (v || []).join(', '), oninput: (e) => {
         const parts = e.target.value.split(/[\s,]+/).filter(Boolean); sec[key] = type === 'nums' ? parts.map(Number).filter((n) => n > 0 && n < 65536) : parts; } });
@@ -718,6 +750,64 @@ async function settings() {
     } catch (e) { toast('Not saved: ' + e.message); }
   }
   render();
+}
+
+// ---------- monitoring ----------
+function monitorBox(d) {
+  const box = h('div', {}, h('span', { class: 'muted' }, 'Loading…'));
+  (async () => {
+    const a = await api(`/devices/${d.id}/availability?days=7`);
+    const sel = h('select', { onchange: async (e) => {
+      const v = e.target.value; await api('/devices/' + d.id, { method: 'PATCH', body: JSON.stringify({ monitored: v === 'auto' ? 'auto' : v === 'on' }) });
+      toast(v === 'off' ? 'Monitoring off for this device' : 'Monitoring updated');
+    } }, [['auto', `Automatic (${a.monitored_auto && a.monitored ? 'on' : 'off'} for this type)`], ['on', 'Always monitor'], ['off', 'Never monitor']]
+      .map(([v, t]) => h('option', { value: v, selected: v === (a.monitored_auto ? 'auto' : a.monitored ? 'on' : 'off') }, t)));
+    const now = Date.now(), hour = 3600000, start = Math.floor(now / hour) * hour - 23 * hour;
+    const at = new Map(a.points.map((p) => [p.t, p]));
+    const cells = [];
+    for (let t = start; t <= now; t += hour) {
+      const p = at.get(t);
+      const cls = !p ? '' : p.ok === p.checks ? 'ok' : p.ok === 0 ? 'bad' : 'part';
+      cells.push(h('span', { class: cls, title: `${new Date(t).toLocaleString([], { hour: '2-digit', minute: '2-digit', day: 'numeric', month: 'short' })}: ${p ? `${p.ok}/${p.checks} ok${p.avg_rtt_ms != null ? `, ${p.avg_rtt_ms.toFixed(1)} ms` : ''}` : 'no checks'}` }));
+    }
+    const pct = (v) => v == null ? '–' : v.toFixed(v === 100 ? 0 : 2) + '%';
+    box.replaceChildren(
+      h('div', { class: 'row' }, a.state !== 'unknown' ? h('span', { class: 'pill' }, statusDot(a.state), a.state === 'up' ? 'Up' : 'Down', a.state_since ? ' since ' + ago(a.state_since).replace(' ago', '') : '') : h('span', { class: 'muted' }, 'Not checked yet'),
+        a.state === 'up' && a.last_rtt_ms != null && h('span', { class: 'muted' }, `${a.last_rtt_ms} ms`), h('span', { class: 'spacer' }), sel),
+      h('div', { class: 'avail', title: 'Last 24 hours' }, cells),
+      h('div', { class: 'muted' }, `Availability: ${pct(a.uptime_24h)} last 24 h · ${pct(a.uptime_7d)} last 7 days`));
+  })().catch((e) => box.replaceChildren(h('span', { class: 'muted' }, e.message)));
+  return box;
+}
+
+const EVENT_LABEL = { device_down: 'Device down', device_up: 'Device up', new_device: 'New device', interface_down: 'Interface down',
+  interface_up: 'Interface up', exporter_silent: 'Exporter silent', exporter_resumed: 'Exporter resumed', inventory: 'Inventory', test: 'Test' };
+async function events() {
+  const kind = h('select', {}, h('option', { value: '' }, 'All events'), Object.entries(EVENT_LABEL).map(([k, v]) => h('option', { value: k }, v)));
+  const sev = h('select', {}, [['', 'Any severity'], ['warning', 'Warning and above'], ['critical', 'Critical only']].map(([v, t]) => h('option', { value: v }, t)));
+  const openOnly = h('input', { type: 'checkbox' });
+  const body = h('div');
+  view.append(h('div', { class: 'card' }, h('div', { class: 'row', style: { marginBottom: '12px' } }, kind, sev, h('label', { class: 'pill' }, openOnly, 'Unacknowledged only'),
+    h('span', { class: 'spacer' }), h('a', { href: '#/settings' }, 'Notification settings →'),
+    h('button', { onclick: async () => { await api('/events/ack', { method: 'POST', body: '{"ids":[]}' }); load(); footer(); } }, 'Acknowledge all')), body));
+  async function load() {
+    const p = new URLSearchParams({ limit: 500 });
+    if (kind.value) p.set('kind', kind.value);
+    if (sev.value) p.set('min', sev.value);
+    if (openOnly.checked) p.set('open', 'true');
+    const r = await api('/events?' + p);
+    body.replaceChildren(r.events.length ? h('table', {}, h('thead', {}, h('tr', {}, ['', 'When', 'Event', 'Details', ''].map((t) => h('th', {}, t)))),
+      h('tbody', {}, r.events.map((e) => h('tr', { class: e.acknowledged ? 'acked' : '' },
+        h('td', {}, h('span', { class: 'sev ' + e.severity, title: e.severity })),
+        h('td', { class: 'muted', title: when(e.ts), style: { whiteSpace: 'nowrap' } }, ago(e.ts)),
+        h('td', {}, h('div', {}, e.device_id ? h('a', { href: '#', onclick: (ev) => { ev.preventDefault(); showDevice(e.device_id); } }, e.subject) : e.subject),
+          h('div', { class: 'muted' }, EVENT_LABEL[e.kind] || e.kind)),
+        h('td', {}, e.message),
+        h('td', {}, !e.acknowledged && h('button', { onclick: async () => { await api('/events/ack', { method: 'POST', body: JSON.stringify({ ids: [e.id] }) }); load(); footer(); } }, 'Ack'))))))
+      : empty('No events', 'Down devices, new devices, interface changes and silent exporters appear here.'));
+  }
+  [kind, sev, openOnly].forEach((c) => c.addEventListener('change', load));
+  every(15000, load);
 }
 
 // ---------- prefs ----------

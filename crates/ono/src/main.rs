@@ -215,11 +215,14 @@ fn run_demo(listen: SocketAddr, open: bool) -> Result<(), String> {
     cfg.discovery.enabled = false;
     cfg.discovery.interval_minutes = 0;
     cfg.snmp.enabled = false;
+    cfg.monitor.enabled = false;
+    cfg.alerts.exporter_silent_minutes = 0;
     let config_path = dir.join("ono.toml");
     cfg.save(&config_path)?;
     let store =
         Store::open(cfg.db_path(&config_path), store_config(&cfg)).map_err(|e| e.to_string())?;
     demo::seed(&store);
+    demo::seed_monitoring(&store);
     store.close();
     eprintln!(
         "demo: invented network in {} (deleted on exit)",
