@@ -1,0 +1,676 @@
+//! `ono`: one binary for discovery, NetFlow collection, storage and the
+//! dashboard. Run it with no arguments to start everything and open the UI.
+
+mod config;
+mod demo;
+mod discovery;
+mod log;
+mod net;
+#[cfg(windows)]
+mod service;
+mod snmp;
+mod web;
+
+use clap::{Parser, Subcommand};
+use config::Config;
+use ono_core::{
+    collector::{Collector, CollectorConfig, Event},
+    netflow::{
+        Decoder, DecoderConfig,
+        builder::{PacketBuilder, STANDARD_V4_TEMPLATE, V4Record},
+    },
+};
+use ono_store::{Store, StoreConfig};
+use std::{
+    net::{IpAddr, SocketAddr, UdpSocket},
+    path::PathBuf,
+    process::ExitCode,
+    sync::{
+        Arc, Mutex, RwLock,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+#[derive(Parser)]
+#[command(
+    name = "ono",
+    version,
+    about = "Open Network Observatory: map your network and see the traffic on it.",
+    long_about = "Open Network Observatory discovers routers, switches, servers and hosts (ICMP, TCP, ARP, \
+    SNMP with LLDP/CDP and bridge tables), collects NetFlow v9, and shows a live network map and traffic \
+    dashboard in your browser.\n\nRun `ono` with no arguments to start everything with sensible defaults."
+)]
+struct Cli {
+    /// Config file (default: platform location, see docs/CONFIG.md)
+    #[arg(long, short, global = true, env = "ONO_CONFIG")]
+    config: Option<PathBuf>,
+    #[command(subcommand)]
+    command: Option<Cmd>,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Run collector, discovery and dashboard (the default)
+    Serve {
+        /// Open the dashboard in a browser once started
+        #[arg(long)]
+        open: bool,
+    },
+    /// Run one discovery pass and print what was found
+    Discover {
+        /// Networks to sweep (CIDR or address); default: config or attached subnets
+        networks: Vec<String>,
+        /// Print JSON instead of a table
+        #[arg(long)]
+        json: bool,
+        /// Also save results into the database
+        #[arg(long)]
+        save: bool,
+    },
+    /// TCP-connect scan of a network, printing hosts with open ports
+    Scan {
+        network: String,
+        /// Comma-separated ports
+        #[arg(long, short, value_delimiter = ',')]
+        ports: Option<Vec<u16>>,
+        #[arg(long, default_value_t = 300)]
+        timeout_ms: u64,
+        #[arg(long, default_value_t = 128)]
+        workers: usize,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Collect NetFlow v9 and print decoded flows (no storage)
+    Collect {
+        #[arg(default_value = "127.0.0.1:2055")]
+        bind: SocketAddr,
+        /// Only accept these exporters
+        #[arg(long, value_delimiter = ',')]
+        allow: Vec<IpAddr>,
+        #[arg(long)]
+        json: bool,
+        /// Stop after this many seconds
+        #[arg(long)]
+        duration: Option<u64>,
+    },
+    /// Send synthetic NetFlow v9 traffic (for testing a collector)
+    Generate {
+        #[arg(default_value = "127.0.0.1:2055")]
+        target: SocketAddr,
+        #[arg(long, default_value_t = 100)]
+        packets: u32,
+        #[arg(long, default_value_t = 20)]
+        records: u32,
+        /// Packets per second (0 = as fast as possible)
+        #[arg(long, default_value_t = 50)]
+        pps: u32,
+        #[arg(long, default_value_t = 1)]
+        source_id: u32,
+        /// Resend the template every N packets
+        #[arg(long, default_value_t = 20)]
+        template_every: u32,
+    },
+    /// Explore the dashboard with an invented network (nothing is scanned)
+    Demo {
+        /// Dashboard address
+        #[arg(long, default_value = "127.0.0.1:8787")]
+        listen: SocketAddr,
+        #[arg(long)]
+        no_open: bool,
+    },
+    /// Validate the config file and print the effective settings
+    CheckConfig,
+    /// Write a config file with all defaults (does not overwrite)
+    InitConfig,
+    /// Manage the Windows service
+    #[cfg(windows)]
+    Service {
+        #[command(subcommand)]
+        action: ServiceAction,
+    },
+    /// Windows service entry point (used by the Service Control Manager)
+    #[cfg(windows)]
+    #[command(hide = true)]
+    ServiceRun,
+}
+
+#[cfg(windows)]
+#[derive(Subcommand)]
+enum ServiceAction {
+    /// Install and start ONO as an automatic-start Windows service
+    Install,
+    /// Stop and remove the service
+    Uninstall,
+    Start,
+    Stop,
+    Status,
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    let config_path = cli.config.clone().unwrap_or_else(config::default_path);
+    let result = match cli.command {
+        None => serve(&config_path, true, Arc::new(AtomicBool::new(false))),
+        Some(Cmd::Serve { open }) => serve(&config_path, open, Arc::new(AtomicBool::new(false))),
+        Some(Cmd::Discover {
+            networks,
+            json,
+            save,
+        }) => discover(&config_path, networks, json, save),
+        Some(Cmd::Scan {
+            network,
+            ports,
+            timeout_ms,
+            workers,
+            json,
+        }) => scan(&network, ports, timeout_ms, workers, json),
+        Some(Cmd::Collect {
+            bind,
+            allow,
+            json,
+            duration,
+        }) => collect(bind, allow, json, duration),
+        Some(Cmd::Generate {
+            target,
+            packets,
+            records,
+            pps,
+            source_id,
+            template_every,
+        }) => generate(target, packets, records, pps, source_id, template_every),
+        Some(Cmd::Demo { listen, no_open }) => run_demo(listen, !no_open),
+        Some(Cmd::CheckConfig) => Config::load(&config_path).map(|c| {
+            println!("# {} is valid", config_path.display());
+            println!(
+                "{}",
+                toml::to_string_pretty(&c.redacted()).unwrap_or_default()
+            );
+        }),
+        Some(Cmd::InitConfig) => init_config(&config_path),
+        #[cfg(windows)]
+        Some(Cmd::Service { action }) => service::manage(action, &config_path),
+        #[cfg(windows)]
+        Some(Cmd::ServiceRun) => service::run(config_path),
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run_demo(listen: SocketAddr, open: bool) -> Result<(), String> {
+    let dir = std::env::temp_dir().join(format!("ono-demo-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let flow_port = UdpSocket::bind("127.0.0.1:0")
+        .and_then(|s| s.local_addr())
+        .map_err(|e| e.to_string())?;
+    let mut cfg = Config::default();
+    cfg.server.listen = listen.to_string();
+    cfg.netflow.listen = flow_port.to_string();
+    cfg.discovery.enabled = false;
+    cfg.discovery.interval_minutes = 0;
+    cfg.snmp.enabled = false;
+    let config_path = dir.join("ono.toml");
+    cfg.save(&config_path)?;
+    let store =
+        Store::open(cfg.db_path(&config_path), store_config(&cfg)).map_err(|e| e.to_string())?;
+    demo::seed(&store);
+    store.close();
+    eprintln!(
+        "demo: invented network in {} (deleted on exit)",
+        dir.display()
+    );
+    let stop = Arc::new(AtomicBool::new(false));
+    demo::traffic(flow_port, stop.clone());
+    let result = serve(&config_path, open, Arc::new(AtomicBool::new(false)));
+    stop.store(true, Ordering::Relaxed);
+    let _ = std::fs::remove_dir_all(&dir);
+    result
+}
+
+fn init_config(path: &std::path::Path) -> Result<(), String> {
+    if path.exists() {
+        return Err(format!("{} already exists", path.display()));
+    }
+    Config::default().save(path)?;
+    println!("wrote {}", path.display());
+    Ok(())
+}
+
+fn store_config(c: &Config) -> StoreConfig {
+    StoreConfig {
+        raw_retention: Duration::from_secs(c.storage.raw_retention_hours.max(1) * 3600),
+        aggregate_retention: Duration::from_secs(c.storage.aggregate_retention_days.max(1) * 86400),
+        max_db_bytes: c.storage.max_db_mb.max(16) * 1024 * 1024,
+        ..StoreConfig::default()
+    }
+}
+
+/// Start everything and block until `shutdown` is set or Ctrl+C.
+pub(crate) fn serve(
+    config_path: &std::path::Path,
+    open: bool,
+    shutdown: Arc<AtomicBool>,
+) -> Result<(), String> {
+    let cfg = Config::load(config_path)?;
+    let db = cfg.db_path(config_path);
+    log::info(format!(
+        "config {} (exists: {})",
+        config_path.display(),
+        config_path.exists()
+    ));
+    log::info(format!("database {}", db.display()));
+    let store = Arc::new(
+        Store::open(&db, store_config(&cfg))
+            .map_err(|e| format!("database {}: {e}", db.display()))?,
+    );
+
+    let collector = Arc::new(Mutex::new(None));
+    let mut collector_error = None;
+    if cfg.netflow.enabled {
+        let bind: SocketAddr = cfg
+            .netflow
+            .listen
+            .parse()
+            .map_err(|e| format!("netflow.listen: {e}"))?;
+        let sink_store = store.clone();
+        let c = CollectorConfig {
+            bind,
+            queue_capacity: cfg.netflow.queue,
+            allow: cfg
+                .netflow
+                .allow
+                .iter()
+                .filter_map(|a| a.parse().ok())
+                .collect(),
+            decoder: DecoderConfig::default(),
+        };
+        match Collector::start(c, move |event| match event {
+            Event::Packet { received, packet } => {
+                sink_store.submit_packet(received, packet);
+            }
+            Event::Rejected {
+                received, exporter, ..
+            } => {
+                sink_store.submit_rejected(received, exporter);
+            }
+        }) {
+            Ok(c) => {
+                log::info(format!("NetFlow v9 collector on udp/{}", c.local_addr()));
+                *collector.lock().map_err(|e| e.to_string())? = Some(c);
+            }
+            Err(e) => {
+                let msg = format!("NetFlow listener udp/{bind}: {e}");
+                log::warn(&msg);
+                collector_error = Some(msg);
+            }
+        }
+    }
+
+    let config = Arc::new(RwLock::new(cfg.clone()));
+    let discovery = discovery::Engine::spawn(config.clone(), store.clone(), shutdown.clone());
+    if !cfg.discovery.enabled {
+        log::info("scheduled discovery disabled; use Scan now in the dashboard");
+    }
+    let app = Arc::new(web::App {
+        config,
+        config_path: config_path.to_path_buf(),
+        store: store.clone(),
+        discovery,
+        collector: collector.clone(),
+        collector_error,
+        started: Instant::now(),
+        restart_pending: Mutex::new(Vec::new()),
+    });
+
+    let listen: SocketAddr = cfg
+        .server
+        .listen
+        .parse()
+        .map_err(|e| format!("server.listen: {e}"))?;
+    let rt = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
+    let result = rt.block_on(async {
+        let listener = tokio::net::TcpListener::bind(listen)
+            .await
+            .map_err(|e| format!("dashboard tcp/{listen}: {e}"))?;
+        let url = format!("http://{}", browser_addr(listen));
+        log::info(format!("dashboard {url}"));
+        if open {
+            open_browser(&url);
+        }
+        let stop = shutdown.clone();
+        axum::serve(listener, web::router(app))
+            .with_graceful_shutdown(async move {
+                let flag = async {
+                    while !stop.load(Ordering::Relaxed) {
+                        tokio::time::sleep(Duration::from_millis(250)).await;
+                    }
+                };
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => {}
+                    _ = flag => {}
+                }
+                log::info("shutting down");
+            })
+            .await
+            .map_err(|e| e.to_string())
+    });
+    shutdown.store(true, Ordering::Relaxed);
+    if let Some(c) = collector.lock().ok().and_then(|mut c| c.take()) {
+        let stats = c.stop();
+        log::info(format!(
+            "collector stopped: {} datagrams, {} flows, {} queue drops",
+            stats.datagrams_received, stats.decoder.flows, stats.queue_drops
+        ));
+    }
+    store.flush();
+    result
+}
+
+fn browser_addr(listen: SocketAddr) -> SocketAddr {
+    if listen.ip().is_unspecified() {
+        SocketAddr::from(([127, 0, 0, 1], listen.port()))
+    } else {
+        listen
+    }
+}
+
+fn open_browser(url: &str) {
+    let r = if cfg!(windows) {
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", url])
+            .spawn()
+    } else if cfg!(target_os = "macos") {
+        std::process::Command::new("open").arg(url).spawn()
+    } else {
+        std::process::Command::new("xdg-open").arg(url).spawn()
+    };
+    if r.is_err() {
+        log::info(format!("open {url} in your browser"));
+    }
+}
+
+fn discover(
+    config_path: &std::path::Path,
+    networks: Vec<String>,
+    json: bool,
+    save: bool,
+) -> Result<(), String> {
+    let cfg = Config::load(config_path)?;
+    let dir = tempfile_dir();
+    let db = if save {
+        cfg.db_path(config_path)
+    } else {
+        dir.join("discover.db")
+    };
+    let store = Store::open(&db, store_config(&cfg)).map_err(|e| e.to_string())?;
+    let status = Mutex::new(discovery::Status::default());
+    let cancel = AtomicBool::new(false);
+    eprintln!("discovering (only scan networks you administer)...");
+    let found = discovery::run_pass(&cfg, &store, &status, &cancel, networks);
+    store.flush();
+    let devices = store
+        .devices("", 100_000, 0, i64::MAX / 4)
+        .map_err(|e| e.to_string())?;
+    store.close();
+    if !save {
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&devices).map_err(|e| e.to_string())?
+        );
+    } else {
+        println!(
+            "{:<16} {:<18} {:<13} {:<28} PORTS",
+            "ADDRESS", "MAC", "KIND", "NAME"
+        );
+        for d in &devices {
+            println!(
+                "{:<16} {:<18} {:<13} {:<28} {}",
+                d.ip.as_deref().unwrap_or("-"),
+                d.mac.as_deref().unwrap_or("-"),
+                d.kind,
+                truncate(&d.name, 28),
+                d.open_ports
+                    .iter()
+                    .map(u16::to_string)
+                    .collect::<Vec<_>>()
+                    .join(",")
+            );
+        }
+        let st = status.lock().map(|s| s.clone()).unwrap_or_default();
+        eprintln!(
+            "{} probed, {} responding, {} devices (ICMP {})",
+            st.probed,
+            found.len(),
+            devices.len(),
+            if st.icmp { "on" } else { "unavailable" }
+        );
+    }
+    Ok(())
+}
+
+fn tempfile_dir() -> PathBuf {
+    let d = std::env::temp_dir().join(format!("ono-discover-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&d);
+    d
+}
+
+fn truncate(s: &str, n: usize) -> String {
+    if s.chars().count() <= n {
+        s.to_string()
+    } else {
+        s.chars().take(n - 1).collect::<String>() + "…"
+    }
+}
+
+fn scan(
+    network: &str,
+    ports: Option<Vec<u16>>,
+    timeout_ms: u64,
+    workers: usize,
+    json: bool,
+) -> Result<(), String> {
+    let hosts = net::expand(&[network.to_string()], &[], 65_536)?;
+    let cfg = ono_core::scan::ScanConfig {
+        ports: ports.unwrap_or_else(|| config::Discovery::default().tcp_ports),
+        timeout: Duration::from_millis(timeout_ms),
+        workers,
+    };
+    eprintln!(
+        "scanning {} addresses on {} TCP ports (only scan networks you administer)",
+        hosts.len(),
+        cfg.ports.len()
+    );
+    let found = ono_core::scan::tcp_scan(&hosts, &cfg, &AtomicBool::new(false), |d| {
+        if !json {
+            println!("{}: {:?}", d.address, d.open_tcp_ports);
+        }
+    });
+    if json {
+        let v: Vec<_> = found
+            .iter()
+            .map(
+                |d| serde_json::json!({ "address": d.address, "open_tcp_ports": d.open_tcp_ports }),
+            )
+            .collect();
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?
+        );
+    }
+    eprintln!("{} hosts with open ports", found.len());
+    Ok(())
+}
+
+fn collect(
+    bind: SocketAddr,
+    allow: Vec<IpAddr>,
+    json: bool,
+    duration: Option<u64>,
+) -> Result<(), String> {
+    let collector = Collector::start(
+        CollectorConfig {
+            bind,
+            allow,
+            ..CollectorConfig::default()
+        },
+        move |event| match event {
+            Event::Packet { packet, .. } => {
+                for f in packet.flows {
+                    if json {
+                        println!("{}", flow_json(&f));
+                    } else {
+                        println!(
+                            "{} {}:{} -> {}:{} proto={} bytes={} packets={}",
+                            f.exporter.ip(),
+                            opt(f.src),
+                            opt(f.src_port),
+                            opt(f.dst),
+                            opt(f.dst_port),
+                            opt(f.protocol),
+                            opt(f.bytes),
+                            opt(f.packets)
+                        );
+                    }
+                }
+            }
+            Event::Rejected {
+                exporter, error, ..
+            } => eprintln!("rejected packet from {exporter}: {error}"),
+        },
+    )
+    .map_err(|e| format!("bind udp/{bind}: {e}"))?;
+    eprintln!(
+        "NetFlow v9 collector on udp/{}; Ctrl+C to stop",
+        collector.local_addr()
+    );
+    let stop = Arc::new(AtomicBool::new(false));
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| e.to_string())?;
+    rt.block_on(async {
+        let timer = async {
+            match duration {
+                Some(s) => tokio::time::sleep(Duration::from_secs(s)).await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = timer => {}
+        }
+    });
+    stop.store(true, Ordering::Relaxed);
+    let s = collector.stop();
+    eprintln!(
+        "{} datagrams, {} flows, {} malformed, {} queue drops, {} unknown-template FlowSets, {} sequence gaps",
+        s.datagrams_received,
+        s.decoder.flows,
+        s.decoder.malformed,
+        s.queue_drops,
+        s.decoder.unknown_template_flowsets,
+        s.decoder.sequence_gaps
+    );
+    Ok(())
+}
+
+fn opt<T: std::fmt::Display>(v: Option<T>) -> String {
+    v.map_or_else(|| "-".into(), |v| v.to_string())
+}
+
+fn flow_json(f: &ono_core::netflow::Flow) -> String {
+    serde_json::json!({
+        "exporter": f.exporter.to_string(),
+        "source_id": f.source_id,
+        "src": f.src, "dst": f.dst,
+        "src_port": f.src_port, "dst_port": f.dst_port,
+        "protocol": f.protocol, "tcp_flags": f.tcp_flags,
+        "bytes": f.bytes, "packets": f.packets,
+        "input_if": f.input_if, "output_if": f.output_if,
+        "first_switched_ms": f.first_switched_ms, "last_switched_ms": f.last_switched_ms,
+        "sampling_interval": f.sampling_interval,
+    })
+    .to_string()
+}
+
+fn generate(
+    target: SocketAddr,
+    packets: u32,
+    records: u32,
+    pps: u32,
+    source_id: u32,
+    every: u32,
+) -> Result<(), String> {
+    let socket = UdpSocket::bind(if target.is_ipv4() {
+        "0.0.0.0:0"
+    } else {
+        "[::]:0"
+    })
+    .map_err(|e| e.to_string())?;
+    let records = records.clamp(1, 30);
+    let start = Instant::now();
+    let mut x: u32 = 0x1234_5678;
+    let mut rnd = move || {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        x
+    };
+    for seq in 1..=packets {
+        let mut b = PacketBuilder::new(seq, source_id)
+            .uptime(start.elapsed().as_millis() as u32 + 600_000)
+            .unix_secs(ono_store::now_ms() as u32 / 1000);
+        if every == 0 || seq == 1 || seq % every == 1 {
+            b = b.template(256, STANDARD_V4_TEMPLATE);
+        }
+        let recs: Vec<Vec<u8>> = (0..records)
+            .map(|_| {
+                let r = rnd();
+                V4Record {
+                    src: std::net::Ipv4Addr::new(10, 0, (r % 4) as u8, (r >> 8) as u8 % 50 + 1),
+                    dst: std::net::Ipv4Addr::new(10, 0, 9, (r >> 16) as u8 % 20 + 1),
+                    src_port: 1024 + (r % 60000) as u16,
+                    dst_port: [443, 80, 53, 22, 445, 3389][(r >> 4) as usize % 6],
+                    protocol: if r % 7 == 0 { 17 } else { 6 },
+                    tcp_flags: 0x18,
+                    input_if: 1,
+                    output_if: 2,
+                    bytes: u64::from(r % 150_000 + 64),
+                    packets: u64::from(r % 100 + 1),
+                    first_ms: 590_000,
+                    last_ms: 600_000,
+                }
+                .encode()
+            })
+            .collect();
+        let p = b.data(256, &recs).build();
+        socket.send_to(&p, target).map_err(|e| e.to_string())?;
+        if pps > 0 {
+            let due = start + Duration::from_secs_f64(f64::from(seq) / f64::from(pps));
+            if let Some(wait) = due.checked_duration_since(Instant::now()) {
+                std::thread::sleep(wait);
+            }
+        }
+    }
+    // Self-check: the packets we send must decode.
+    let probe = PacketBuilder::new(1, 0)
+        .template(256, STANDARD_V4_TEMPLATE)
+        .build();
+    Decoder::default()
+        .decode(target, &probe)
+        .map_err(|e| format!("internal: generated packet does not decode: {e}"))?;
+    eprintln!(
+        "sent {packets} packets ({} flows) to udp/{target} in {:.1}s",
+        u64::from(packets) * u64::from(records),
+        start.elapsed().as_secs_f64()
+    );
+    Ok(())
+}

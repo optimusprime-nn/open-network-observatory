@@ -409,6 +409,12 @@ impl Store {
                     })
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
+            // Both ends report the same physical link; keep one row per neighbor/port.
+            let mut seen = HashSet::new();
+            let neighbors: Vec<NeighborRow> = neighbors
+                .into_iter()
+                .filter(|n| seen.insert((n.device_id, n.link.clone(), n.local_port.clone())))
+                .collect();
             let traffic_last_hour = c.query_row(
                 "SELECT COALESCE(SUM(bytes),0), COALESCE(SUM(packets),0), COALESCE(SUM(flows),0)
                  FROM traffic_minutes t WHERE t.bucket_ms >= ?2 AND (
@@ -479,9 +485,7 @@ impl Store {
         if let Some(k) = kind
             && DeviceKind::parse(k).is_none()
         {
-            return Err(crate::err(format!(
-                "unknown device kind {k}"
-            )));
+            return Err(crate::err(format!("unknown device kind {k}")));
         }
         self.write_now(|c| {
             let n = c.execute(
