@@ -166,6 +166,12 @@ pub fn ping(ip: IpAddr, timeout: Duration) -> Option<Duration> {
     imp::ping(ip, timeout)
 }
 
+/// One traceroute hop: who answered an echo sent with `ttl`, and whether it
+/// was the destination. `None` = no answer (or ICMP unavailable).
+pub fn icmp_hop(ip: IpAddr, ttl: u8, timeout: Duration) -> Option<(IpAddr, Duration, bool)> {
+    imp::hop(ip, ttl, timeout)
+}
+
 /// Whether ICMP probing works without extra privileges on this host.
 pub fn icmp_available() -> bool {
     imp::available()
@@ -175,8 +181,51 @@ pub fn icmp_available() -> bool {
 mod imp {
     use std::{net::IpAddr, time::Duration};
     use windows_sys::Win32::NetworkManagement::IpHelper::{
-        ICMP_ECHO_REPLY, IcmpCloseHandle, IcmpCreateFile, IcmpSendEcho,
+        ICMP_ECHO_REPLY, IP_OPTION_INFORMATION, IP_TTL_EXPIRED_TRANSIT, IcmpCloseHandle,
+        IcmpCreateFile, IcmpSendEcho,
     };
+
+    pub fn hop(ip: IpAddr, ttl: u8, timeout: Duration) -> Option<(IpAddr, Duration, bool)> {
+        let IpAddr::V4(v4) = ip else { return None };
+        // SAFETY: as in `ping`; the options struct outlives the call.
+        unsafe {
+            let handle = IcmpCreateFile();
+            if handle.is_null() || handle as isize == -1 {
+                return None;
+            }
+            let payload = *b"ono-traceroute-1";
+            let options = IP_OPTION_INFORMATION {
+                Ttl: ttl.max(1),
+                Tos: 0,
+                Flags: 0,
+                OptionsSize: 0,
+                OptionsData: std::ptr::null_mut(),
+            };
+            let mut reply = vec![0u8; std::mem::size_of::<ICMP_ECHO_REPLY>() + payload.len() + 64];
+            let n = IcmpSendEcho(
+                handle,
+                u32::from_ne_bytes(v4.octets()),
+                payload.as_ptr().cast(),
+                payload.len() as u16,
+                &options,
+                reply.as_mut_ptr().cast(),
+                reply.len() as u32,
+                timeout.as_millis().clamp(1, u32::MAX as u128) as u32,
+            );
+            IcmpCloseHandle(handle);
+            if n == 0 {
+                return None;
+            }
+            let r = &*(reply.as_ptr() as *const ICMP_ECHO_REPLY);
+            let from = IpAddr::V4(std::net::Ipv4Addr::from(r.Address.to_ne_bytes()));
+            let rtt = Duration::from_millis(u64::from(r.RoundTripTime));
+            match r.Status {
+                0 => Some((from, rtt, true)),
+                IP_TTL_EXPIRED_TRANSIT => Some((from, rtt, false)),
+                _ => None,
+            }
+        }
+    }
 
     pub fn available() -> bool {
         true
@@ -227,6 +276,12 @@ mod imp {
 
     pub fn available() -> bool {
         socket().is_some()
+    }
+
+    /// TTL-limited probes need raw sockets here; tools fall back to the
+    /// system traceroute instead.
+    pub fn hop(_ip: IpAddr, _ttl: u8, _timeout: Duration) -> Option<(IpAddr, Duration, bool)> {
+        None
     }
 
     fn checksum(b: &[u8]) -> u16 {
