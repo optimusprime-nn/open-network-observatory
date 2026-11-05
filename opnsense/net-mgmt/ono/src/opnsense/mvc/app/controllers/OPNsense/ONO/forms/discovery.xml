@@ -1,0 +1,56 @@
+<form>
+    <field>
+        <id>ono.discovery.enabled</id>
+        <label>Enable discovery</label>
+        <type>checkbox</type>
+        <help>Actively probe hosts on the networks below. Probing is visible traffic; only scan networks you are responsible for.</help>
+    </field>
+    <field>
+        <id>ono.discovery.networks</id>
+        <label>Networks</label>
+        <type>select_multiple</type>
+        <style>tokenize</style>
+        <allownew>true</allownew>
+        <help>Networks to sweep in CIDR notation. Empty means ONO auto-detects every directly attached IPv4 subnet, which on a firewall includes the WAN subnet of your provider. On OPNsense, list your internal networks explicitly.</help>
+    </field>
+    <field>
+        <id>ono.discovery.exclude</id>
+        <label>Exclude</label>
+        <type>select_multiple</type>
+        <style>tokenize</style>
+        <allownew>true</allownew>
+        <help>Addresses or CIDR networks that are never probed.</help>
+    </field>
+    <field>
+        <id>ono.discovery.interval_minutes</id>
+        <label>Interval (minutes)</label>
+        <type>text</type>
+        <help>Minutes between discovery passes (default 30). 0 runs discovery only on demand ("Scan now" in the ONO UI).</help>
+    </field>
+    <field>
+        <id>ono.discovery.icmp</id>
+        <label>ICMP echo</label>
+        <type>checkbox</type>
+        <help>Send ICMP echo probes. The daemon runs as the unprivileged user "ono"; FreeBSD only allows raw ICMP sockets for root, so expect ONO to fall back to TCP probes.</help>
+    </field>
+    <field>
+        <id>ono.discovery.tcp_ports</id>
+        <label>TCP ports</label>
+        <type>select_multiple</type>
+        <style>tokenize</style>
+        <allownew>true</allownew>
+        <help>TCP ports probed on each address.</help>
+    </field>
+    <field>
+        <id>ono.discovery.reverse_dns</id>
+        <label>Reverse DNS</label>
+        <type>checkbox</type>
+        <help>Look up PTR names for discovered addresses.</help>
+    </field>
+    <field>
+        <id>ono.discovery.arp</id>
+        <label>ARP table</label>
+        <type>checkbox</type>
+        <help>Read the local ARP/neighbor table for MAC addresses.</help>
+    </field>
+</form>

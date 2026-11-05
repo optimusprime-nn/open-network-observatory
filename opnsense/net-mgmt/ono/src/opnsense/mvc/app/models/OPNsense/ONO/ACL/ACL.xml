@@ -1,0 +1,9 @@
+<acl>
+    <page-services-ono>
+        <name>Services: Network Observatory</name>
+        <patterns>
+            <pattern>ui/ono/*</pattern>
+            <pattern>api/ono/*</pattern>
+        </patterns>
+    </page-services-ono>
+</acl>
