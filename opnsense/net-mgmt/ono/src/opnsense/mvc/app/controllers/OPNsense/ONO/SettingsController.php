@@ -22,5 +22,6 @@ class SettingsController extends IndexController
         $this->view->discoveryForm = $this->getForm('discovery');
         $this->view->snmpForm = $this->getForm('snmp');
         $this->view->storageForm = $this->getForm('storage');
+        $this->view->alertsForm = $this->getForm('alerts');
     }
 }

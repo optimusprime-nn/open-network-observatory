@@ -71,6 +71,8 @@ pub struct DeviceDetail {
     pub uptime_s: Option<i64>,
     pub notes: Option<String>,
     pub kind_locked: bool,
+    pub os: Option<String>,
+    pub model: Option<String>,
     pub addresses: Vec<AddressRow>,
     pub macs: Vec<String>,
     pub interfaces: Vec<InterfaceRow>,
@@ -163,6 +165,7 @@ pub struct ExporterRow {
     pub restarts: i64,
     pub unknown_template_flowsets: i64,
     pub sampling_interval: Option<i64>,
+    pub protocol: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -223,7 +226,7 @@ pub const EXTERNAL_NODE: i64 = -1;
 const DEVICE_COLUMNS: &str =
     "d.id, d.label, d.kind, d.vendor, d.primary_ip, d.primary_mac, d.hostname,
     d.sys_name, d.snmp, d.first_seen, d.last_seen,
-    (SELECT group_concat(port) FROM services s WHERE s.device_id = d.id)";
+    (SELECT group_concat(port) FROM services s WHERE s.device_id = d.id), d.state";
 
 fn display_name(
     label: &Option<String>,
@@ -239,6 +242,16 @@ fn display_name(
         .find(|s| !s.is_empty())
         .cloned()
         .unwrap_or_else(|| format!("device {id}"))
+}
+
+/// Monitored devices report their checked state; others are "up" when
+/// seen within the online window.
+fn status(state: &str, last_seen: i64, online_after: i64) -> String {
+    match state {
+        "up" | "down" => state.to_string(),
+        _ if last_seen >= online_after => "up".into(),
+        _ => "down".into(),
+    }
 }
 
 fn summary(r: &Row, online_after: i64) -> rusqlite::Result<DeviceSummary> {
@@ -269,12 +282,7 @@ fn summary(r: &Row, online_after: i64) -> rusqlite::Result<DeviceSummary> {
         snmp: r.get(8)?,
         first_seen: r.get(9)?,
         last_seen,
-        status: if last_seen >= online_after {
-            "up"
-        } else {
-            "down"
-        }
-        .into(),
+        status: status(&r.get::<_, String>(12)?, last_seen, online_after),
         open_ports,
     })
 }
@@ -318,13 +326,13 @@ impl Store {
                 |r| {
                     Ok((
                         summary(r, online_after)?,
-                        r.get::<_, Option<String>>(12)?,
                         r.get::<_, Option<String>>(13)?,
                         r.get::<_, Option<String>>(14)?,
                         r.get::<_, Option<String>>(15)?,
-                        r.get::<_, Option<i64>>(16)?,
-                        r.get::<_, Option<String>>(17)?,
-                        r.get::<_, bool>(18)?,
+                        r.get::<_, Option<String>>(16)?,
+                        r.get::<_, Option<i64>>(17)?,
+                        r.get::<_, Option<String>>(18)?,
+                        r.get::<_, bool>(19)?,
                     ))
                 },
             )
@@ -344,6 +352,8 @@ impl Store {
             return Ok(None);
         };
         self.read(|c| {
+            let (os, model): (Option<String>, Option<String>) =
+                c.query_row("SELECT os, model FROM devices WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))?;
             let addresses = c
                 .prepare_cached(
                     "SELECT ip, mac, hostname, source, first_seen, last_seen FROM addresses
@@ -455,6 +465,8 @@ impl Store {
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             Ok(Some(DeviceDetail {
+                os,
+                model,
                 summary,
                 sys_descr,
                 sys_object_id,
@@ -641,7 +653,7 @@ impl Store {
             c.prepare_cached(
                 "SELECT e.id, e.ip, e.source_id, COALESCE(d.label, d.sys_name, d.hostname), e.first_seen, e.last_seen,
                     e.packets, e.flows, e.rejected, e.seq_gaps, e.seq_missing, e.restarts,
-                    e.unknown_template_flowsets, e.sampling_interval
+                    e.unknown_template_flowsets, e.sampling_interval, e.protocol
                  FROM exporters e LEFT JOIN addresses a ON a.ip = e.ip LEFT JOIN devices d ON d.id = a.device_id
                  ORDER BY e.last_seen DESC",
             )?
@@ -661,6 +673,7 @@ impl Store {
                     restarts: r.get(11)?,
                     unknown_template_flowsets: r.get(12)?,
                     sampling_interval: r.get(13)?,
+                    protocol: r.get(14)?,
                 })
             })?
             .collect()
@@ -746,7 +759,7 @@ impl Store {
             let mut nodes: Vec<TopoNode> = c
                 .prepare_cached(
                     "SELECT id, COALESCE(label, sys_name, hostname, primary_ip, primary_mac, 'device ' || id),
-                        kind, primary_ip, vendor, last_seen FROM devices",
+                        kind, primary_ip, vendor, last_seen, state FROM devices",
                 )?
                 .query_map([], |r| {
                     let last_seen: i64 = r.get(5)?;
@@ -756,7 +769,7 @@ impl Store {
                         kind: r.get(2)?,
                         ip: r.get(3)?,
                         vendor: r.get(4)?,
-                        status: if last_seen >= online_after { "up" } else { "down" }.into(),
+                        status: status(&r.get::<_, String>(6)?, last_seen, online_after),
                         last_seen,
                         bytes_per_s: 0,
                     })

@@ -324,3 +324,160 @@ fn migration_checksum_mismatch_is_refused() {
     drop(c);
     assert!(Store::open(&path, StoreConfig::default()).is_err());
 }
+
+fn switch_obs(addr: &str, name: &str, up: bool) -> HostObservation {
+    let mut o = HostObservation::new(ip(addr), ObservationSource::Snmp, now_ms() as u64);
+    o.snmp = Some(SnmpFacts {
+        sys_name: Some(name.into()),
+        kind: DeviceKind::Switch,
+        interfaces: vec![InterfaceFacts {
+            index: 1,
+            name: "Gi1/0/1".into(),
+            oper_up: Some(up),
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+    o
+}
+
+#[test]
+fn monitor_state_machine_events_and_availability() {
+    let (_d, s) = open();
+    s.record_discovery(
+        vec![switch_obs("10.0.0.2", "sw1", true), obs("10.0.0.50", None)],
+        None,
+    );
+    s.flush();
+    let targets = s.monitor_targets().unwrap();
+    assert_eq!(
+        targets.len(),
+        1,
+        "switches are monitored automatically, unknown hosts are not"
+    );
+    let id = targets[0].device_id;
+    let check = |ok| CheckResult {
+        device_id: id,
+        ok,
+        rtt_ms: ok.then_some(3),
+        checked_ms: now_ms(),
+    };
+    s.record_checks(vec![check(true)], 3);
+    s.record_checks(vec![check(false), check(false)], 3);
+    s.flush();
+    assert_eq!(
+        s.availability(id, 1).unwrap().state,
+        "up",
+        "two failures are below the threshold"
+    );
+    s.record_checks(vec![check(false), check(false)], 3);
+    s.record_checks(vec![check(true)], 3);
+    s.flush();
+    let kinds: Vec<String> = s
+        .events(&EventQuery {
+            limit: 50,
+            ..Default::default()
+        })
+        .unwrap()
+        .into_iter()
+        .map(|e| e.kind)
+        .collect();
+    assert_eq!(
+        kinds,
+        vec!["device_up", "device_down", "inventory"],
+        "newest first"
+    );
+    let a = s.availability(id, 1).unwrap();
+    assert_eq!(a.state, "up");
+    assert!(a.monitored && a.monitored_auto);
+    assert_eq!(a.points.iter().map(|p| p.checks).sum::<i64>(), 6);
+    assert!((a.uptime_24h.unwrap() - 100.0 * 2.0 / 6.0).abs() < 0.01);
+    // Opting out removes it from monitoring.
+    assert!(s.set_monitored(id, Some(false)).unwrap());
+    assert!(s.monitor_targets().unwrap().is_empty());
+}
+
+#[test]
+fn new_device_and_interface_events() {
+    let (_d, s) = open();
+    s.record_discovery(vec![switch_obs("10.0.0.2", "sw1", true)], None);
+    s.flush();
+    s.record_discovery(
+        vec![
+            obs("10.0.0.77", Some("00:11:22:33:44:77")),
+            switch_obs("10.0.0.2", "sw1", false),
+        ],
+        None,
+    );
+    s.flush();
+    let ev = s
+        .events(&EventQuery {
+            limit: 50,
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(
+        ev.iter()
+            .any(|e| e.kind == "new_device" && e.subject.contains("10.0.0.77")),
+        "{ev:?}"
+    );
+    assert!(
+        ev.iter()
+            .any(|e| e.kind == "interface_down" && e.subject.contains("Gi1/0/1")),
+        "{ev:?}"
+    );
+    assert_eq!(ev.iter().filter(|e| e.kind == "inventory").count(), 1);
+    assert_eq!(s.open_alerts().unwrap(), 2);
+    // Notification bookkeeping.
+    let pending = s.pending_notifications(Severity::Warning, 100).unwrap();
+    assert_eq!(pending.len(), 2);
+    s.skip_below(Severity::Warning).unwrap();
+    s.mark_notified(&pending.iter().map(|e| e.id).collect::<Vec<_>>())
+        .unwrap();
+    assert!(
+        s.pending_notifications(Severity::Info, 100)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(s.ack_events(&[]).unwrap(), 3);
+    assert_eq!(s.open_alerts().unwrap(), 0);
+}
+
+#[test]
+fn exporter_silence_and_resume() {
+    let (_d, s) = open();
+    s.submit_packet(SystemTime::now(), packet([10, 0, 0, 1], [10, 0, 0, 2], 10));
+    s.flush();
+    s.sweep_exporters(-60_000); // everything counts as silent
+    s.flush();
+    s.submit_packet(SystemTime::now(), packet([10, 0, 0, 1], [10, 0, 0, 2], 10));
+    s.flush();
+    s.sweep_exporters(60_000);
+    s.flush();
+    let kinds: Vec<String> = s
+        .events(&EventQuery {
+            limit: 10,
+            ..Default::default()
+        })
+        .unwrap()
+        .into_iter()
+        .map(|e| e.kind)
+        .collect();
+    assert_eq!(kinds, vec!["exporter_resumed", "exporter_silent"]);
+}
+
+#[test]
+fn fingerprint_hint_sets_kind_os_and_model() {
+    let (_d, s) = open();
+    let mut o = obs("10.0.0.60", Some("00:11:22:33:44:60"));
+    o.kind_hint = Some(DeviceKind::Printer);
+    o.os = Some("embedded".into());
+    o.model = Some("HP LaserJet M404".into());
+    s.record_discovery(vec![o], None);
+    s.flush();
+    let id = s.devices("", 10, 0, 3_600_000).unwrap()[0].id;
+    let d = s.device(id, 3_600_000).unwrap().unwrap();
+    assert_eq!(d.summary.kind, "printer");
+    assert_eq!(d.model.as_deref(), Some("HP LaserJet M404"));
+    assert_eq!(d.os.as_deref(), Some("embedded"));
+}

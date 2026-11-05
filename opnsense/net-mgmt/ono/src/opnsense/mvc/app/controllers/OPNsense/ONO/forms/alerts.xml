@@ -1,0 +1,31 @@
+<form>
+    <field>
+        <id>ono.alerts.monitor_enabled</id>
+        <label>Availability monitoring</label>
+        <type>checkbox</type>
+        <help>Check routers, firewalls, switches, access points and servers every minute and report them down after three failed checks. Per-device choices are made in the ONO web UI.</help>
+    </field>
+    <field>
+        <id>ono.alerts.min_severity</id>
+        <label>Send alerts at or above</label>
+        <type>dropdown</type>
+    </field>
+    <field>
+        <id>ono.alerts.webhooks</id>
+        <label>Webhook URLs</label>
+        <type>password</type>
+        <help>Slack, Microsoft Teams, Discord, Mattermost or any endpoint accepting JSON. Separate several URLs with commas. The firewall needs outbound HTTPS to reach them.</help>
+    </field>
+    <field>
+        <id>ono.alerts.ntfy</id>
+        <label>ntfy topic URL</label>
+        <type>password</type>
+        <help>Phone push notifications via ntfy, for example https://ntfy.sh/a-private-topic-name.</help>
+    </field>
+    <field>
+        <id>ono.alerts.exporter_silent_minutes</id>
+        <label>Report silent exporters after (minutes)</label>
+        <type>text</type>
+        <help>Raise a warning when a NetFlow exporter sends nothing for this long; 0 turns it off.</help>
+    </field>
+</form>

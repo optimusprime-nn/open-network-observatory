@@ -89,6 +89,28 @@ impl Writer {
                     }
                     Job::Discovery(obs, run) => discovery(&tx, &obs, run.as_ref())?,
                     Job::Interfaces(device, ifaces) => interfaces(&tx, device, &ifaces, now_ms())?,
+                    Job::Checks(results, threshold) => {
+                        crate::monitor::apply_checks(&tx, &results, threshold)?
+                    }
+                    Job::Syslog(msgs) => crate::logs::insert(&tx, &msgs)?,
+                    Job::ExporterSweep(after) => {
+                        crate::monitor::exporter_sweep(&tx, after, now_ms())?
+                    }
+                    Job::Event {
+                        kind,
+                        severity,
+                        device_id,
+                        subject,
+                        message,
+                    } => crate::monitor::emit(
+                        &tx,
+                        now_ms(),
+                        &kind,
+                        severity,
+                        device_id,
+                        &subject,
+                        &message,
+                    )?,
                     Job::Flush(w) => waiters.push(w),
                 }
             }
@@ -142,12 +164,18 @@ impl Writer {
             SequenceStatus::Restart => (0, 0, 1),
             _ => (0, 0, 0),
         };
-        let sampling = p.options.iter().rev().find_map(|o| o.sampling_interval);
+        // Options records (v9/IPFIX) or per-flow rates (sFlow, v5 header).
+        let sampling = p
+            .options
+            .iter()
+            .rev()
+            .find_map(|o| o.sampling_interval)
+            .or_else(|| p.flows.iter().find_map(|f| f.sampling_interval));
         tx.prepare_cached(
             "UPDATE exporters SET last_seen = ?2, packets = packets + 1, flows = flows + ?3,
                 seq_gaps = seq_gaps + ?4, seq_missing = seq_missing + ?5, restarts = restarts + ?6,
                 unknown_template_flowsets = unknown_template_flowsets + ?7,
-                sampling_interval = COALESCE(?8, sampling_interval)
+                sampling_interval = COALESCE(?8, sampling_interval), protocol = ?9
              WHERE id = ?1",
         )?
         .execute(params![
@@ -159,12 +187,13 @@ impl Writer {
             restart,
             i64::from(p.unknown_template_flowsets),
             opt_i64(sampling),
+            p.protocol.name(),
         ])?;
         let bucket = now - now.rem_euclid(60_000);
         let mut insert = tx.prepare_cached(
             "INSERT INTO flows(received_ms, exporter_id, src, dst, src_port, dst_port, protocol,
-                bytes, packets, tcp_flags, input_if, output_if, start_ms, end_ms, sampling_interval)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                bytes, packets, tcp_flags, input_if, output_if, start_ms, end_ms, sampling_interval, vlan)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
         )?;
         let mut rollup = tx.prepare_cached(
             "INSERT INTO traffic_minutes(bucket_ms, exporter_id, src, dst, protocol, service_port, bytes, packets, flows)
@@ -190,9 +219,11 @@ impl Writer {
                 f.tcp_flags,
                 opt_i64(f.input_if),
                 opt_i64(f.output_if),
-                uptime_to_ms(f, f.first_switched_ms),
-                uptime_to_ms(f, f.last_switched_ms),
+                // IPFIX carries absolute times; v5/v9 are uptime-relative.
+                opt_i64(f.start_ms).or_else(|| uptime_to_ms(f, f.first_switched_ms)),
+                opt_i64(f.end_ms).or_else(|| uptime_to_ms(f, f.last_switched_ms)),
                 opt_i64(f.sampling_interval),
+                f.vlan,
             ])?;
             // Rollups saturate instead of overflowing.
             rollup.execute(params![
@@ -209,8 +240,48 @@ impl Writer {
         counters
             .flows_written
             .fetch_add(p.flows.len() as u64, Ordering::Relaxed);
+        if !p.interface_counters.is_empty() {
+            sflow_counters(tx, p, now)?;
+        }
         Ok(())
     }
+}
+
+/// sFlow counter samples update interface counters/rates of the agent's
+/// device (when it is in the inventory) without overwriting SNMP names.
+fn sflow_counters(tx: &Transaction, p: &Packet, now: i64) -> rusqlite::Result<()> {
+    let agent = p.agent.unwrap_or(p.exporter.ip()).to_string();
+    let device: Option<i64> = tx
+        .prepare_cached("SELECT device_id FROM addresses WHERE ip = ?1")?
+        .query_row([&agent], |r| r.get(0))
+        .optional()?
+        .flatten();
+    let Some(device) = device else { return Ok(()) };
+    for c in &p.interface_counters {
+        let prev: Option<(Option<i64>, Option<i64>, i64)> = tx
+            .prepare_cached("SELECT in_octets, out_octets, updated_ms FROM interfaces WHERE device_id = ?1 AND if_index = ?2")?
+            .query_row(params![device, c.if_index], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .optional()?;
+        let rate = |old: Option<i64>, new: Option<u64>, then: i64| -> Option<i64> {
+            let (old, new) = (old?, opt_i64(new)?);
+            let secs = (now - then) as f64 / 1000.0;
+            (new >= old && secs >= 1.0).then(|| (((new - old) as f64 * 8.0) / secs) as i64)
+        };
+        let (in_bps, out_bps) = match prev {
+            Some((pi, po, then)) => (rate(pi, c.in_octets, then), rate(po, c.out_octets, then)),
+            None => (None, None),
+        };
+        tx.prepare_cached(
+            "INSERT INTO interfaces(device_id, if_index, name, descr, alias, speed_bps, oper_up, in_octets, out_octets, in_bps, out_bps, updated_ms)
+             VALUES (?1, ?2, 'if' || ?2, '', '', ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+             ON CONFLICT(device_id, if_index) DO UPDATE SET speed_bps = COALESCE(excluded.speed_bps, speed_bps),
+                oper_up = excluded.oper_up, in_octets = excluded.in_octets, out_octets = excluded.out_octets,
+                in_bps = COALESCE(excluded.in_bps, in_bps), out_bps = COALESCE(excluded.out_bps, out_bps),
+                updated_ms = excluded.updated_ms",
+        )?
+        .execute(params![device, c.if_index, opt_i64(c.speed), c.oper_up, opt_i64(c.in_octets), opt_i64(c.out_octets), in_bps, out_bps, now])?;
+    }
+    Ok(())
 }
 
 fn source_name(s: ObservationSource) -> &'static str {
@@ -417,6 +488,11 @@ fn discovery(
     obs: &[HostObservation],
     run: Option<&DiscoveryRun>,
 ) -> rusqlite::Result<()> {
+    let (devices_before, max_id_before): (i64, i64) = tx.query_row(
+        "SELECT COUNT(*), COALESCE(MAX(id), 0) FROM devices",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
     let mut snmp_devices = 0u64;
     let mut found = HashSet::new();
     for o in obs {
@@ -442,7 +518,22 @@ fn discovery(
              WHERE id = ?1",
             params![device, now, o.hostname, o.vendor, o.ip.to_string()],
         )?;
-        set_kind(tx, device, DeviceKind::from_ports(&o.open_tcp_ports), false)?;
+        set_kind(
+            tx,
+            device,
+            if o.snmp.is_some() {
+                DeviceKind::from_ports(&o.open_tcp_ports)
+            } else {
+                o.kind()
+            },
+            false,
+        )?;
+        if o.os.is_some() || o.model.is_some() {
+            tx.execute(
+                "UPDATE devices SET os = COALESCE(?2, os), model = COALESCE(?3, model) WHERE id = ?1",
+                params![device, o.os, o.model],
+            )?;
+        }
         for &port in &o.open_tcp_ports {
             tx.execute(
                 "INSERT INTO services(device_id, transport, port, first_seen, last_seen) VALUES (?1, 'tcp', ?2, ?3, ?3)
@@ -455,6 +546,7 @@ fn discovery(
             snmp(tx, device, o.ip, s, now)?;
         }
     }
+    new_device_events(tx, devices_before, max_id_before, now_ms())?;
     if let Some(r) = run {
         tx.execute(
             "INSERT INTO discovery_runs(started_ms, finished_ms, networks, hosts_probed, hosts_found, snmp_devices, error)
@@ -627,6 +719,73 @@ fn snmp(
     Ok(())
 }
 
+/// One event per newly seen device (capped), or a single summary for the
+/// very first inventory so a fresh install is not flooded.
+fn new_device_events(tx: &Transaction, before: i64, max_id: i64, now: i64) -> rusqlite::Result<()> {
+    use crate::monitor::{Severity, emit};
+    const MAX_INDIVIDUAL: usize = 25;
+    // (id, name, ip, vendor, kind)
+    type NewDevice = (i64, String, Option<String>, Option<String>, String);
+    let new: Vec<NewDevice> = tx
+        .prepare_cached(
+            "SELECT id, COALESCE(label, sys_name, hostname, primary_ip, primary_mac, 'device ' || id),
+                primary_ip, vendor, kind FROM devices WHERE id > ?1 ORDER BY id",
+        )?
+        .query_map([max_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    if new.is_empty() {
+        return Ok(());
+    }
+    if before == 0 {
+        return emit(
+            tx,
+            now,
+            "inventory",
+            Severity::Info,
+            None,
+            &format!("Initial inventory: {} devices", new.len()),
+            "Discovery found the network for the first time. New devices will be reported individually from now on.",
+        );
+    }
+    for (id, name, ip, vendor, kind) in new.iter().take(MAX_INDIVIDUAL) {
+        let detail = [
+            ip.clone(),
+            vendor.clone(),
+            (kind != "unknown").then(|| kind.replace('_', " ")),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(", ");
+        let message = if detail.is_empty() {
+            format!("{name} appeared on the network.")
+        } else {
+            format!("{name} ({detail}) appeared on the network.")
+        };
+        emit(
+            tx,
+            now,
+            "new_device",
+            Severity::Warning,
+            Some(*id),
+            &format!("New device: {name}"),
+            &message,
+        )?;
+    }
+    if new.len() > MAX_INDIVIDUAL {
+        emit(
+            tx,
+            now,
+            "new_device",
+            Severity::Warning,
+            None,
+            &format!("{} more new devices", new.len() - MAX_INDIVIDUAL),
+            "See the Devices page, sorted by first seen.",
+        )?;
+    }
+    Ok(())
+}
+
 pub(crate) fn interfaces(
     tx: &Transaction,
     device: i64,
@@ -634,20 +793,56 @@ pub(crate) fn interfaces(
     now: i64,
 ) -> rusqlite::Result<()> {
     for i in ifaces {
-        let prev: Option<(Option<i64>, Option<i64>, i64)> = tx
+        // (in_octets, out_octets, updated_ms, oper_up)
+        type Previous = (Option<i64>, Option<i64>, i64, Option<bool>);
+        let prev: Option<Previous> = tx
             .query_row(
-                "SELECT in_octets, out_octets, updated_ms FROM interfaces WHERE device_id = ?1 AND if_index = ?2",
+                "SELECT in_octets, out_octets, updated_ms, oper_up FROM interfaces WHERE device_id = ?1 AND if_index = ?2",
                 params![device, i.index],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .optional()?;
+        if let Some((_, _, _, Some(was_up))) = prev
+            && let Some(up) = i.oper_up
+            && was_up != up
+            && crate::monitor::is_monitored(tx, device)?
+        {
+            use crate::monitor::{Severity, device_name, emit};
+            let dev = device_name(tx, device)?;
+            let port = if i.alias.is_empty() {
+                i.name.clone()
+            } else {
+                format!("{} ({})", i.name, i.alias)
+            };
+            if up {
+                emit(
+                    tx,
+                    now,
+                    "interface_up",
+                    Severity::Info,
+                    Some(device),
+                    &format!("{port} on {dev} is up"),
+                    "Interface operational status changed to up.",
+                )?;
+            } else {
+                emit(
+                    tx,
+                    now,
+                    "interface_down",
+                    Severity::Warning,
+                    Some(device),
+                    &format!("{port} on {dev} went down"),
+                    "Interface operational status changed to down.",
+                )?;
+            }
+        }
         let rate = |old: Option<i64>, new: Option<u64>, then: i64| -> Option<i64> {
             let (old, new) = (old?, opt_i64(new)?);
             let secs = (now - then) as f64 / 1000.0;
             (new >= old && secs >= 1.0).then(|| (((new - old) as f64 * 8.0) / secs) as i64)
         };
         let (in_bps, out_bps) = match prev {
-            Some((pi, po, then)) => (rate(pi, i.in_octets, then), rate(po, i.out_octets, then)),
+            Some((pi, po, then, _)) => (rate(pi, i.in_octets, then), rate(po, i.out_octets, then)),
             None => (None, None),
         };
         tx.execute(
@@ -708,6 +903,12 @@ pub(crate) fn maintenance(
             break;
         }
     }
+    conn.execute("DELETE FROM events WHERE ts < ?1", [now - 90 * 86_400_000])?;
+    crate::logs::prune(conn, now)?;
+    conn.execute(
+        "DELETE FROM availability WHERE bucket_ms < ?1",
+        [now - 90 * 86_400_000],
+    )?;
     conn.execute(
         "DELETE FROM links WHERE last_seen < ?1",
         [now - 7 * 86_400_000],

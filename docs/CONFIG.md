@@ -22,6 +22,9 @@ there instead, or they will be overwritten.
 listen = "127.0.0.1:8787"   # dashboard + API. Use 0.0.0.0:8787 only with a token.
 token = ""                  # if set, API and UI require "Authorization: Bearer <token>"
                             # (the UI asks for it once and keeps it in the browser)
+tls = false                 # serve the dashboard over HTTPS
+cert = ""                   # PEM certificate chain; empty with tls = true generates a
+key = ""                    #   self-signed pair next to the config file
 
 [storage]
 path = ""                   # empty = platform default above
@@ -29,11 +32,13 @@ raw_retention_hours = 48    # individual flow records
 aggregate_retention_days = 30  # per-minute traffic rollups
 max_db_mb = 2048            # oldest raw flows are pruned first when exceeded
 
-[netflow]
+[netflow]                   # flow collection: NetFlow v5/v9, IPFIX, sFlow v5
 enabled = true
 listen = "0.0.0.0:2055"
 allow = []                  # exporter IPs allowed to send; empty = any
 queue = 8192                # datagrams buffered between receiver and decoder
+extra_ports = [4739, 6343]  # also listen here (IPFIX, sFlow); every port accepts NetFlow v5/v9,
+                            #   IPFIX and sFlow v5
 
 [discovery]
 enabled = true
@@ -47,6 +52,8 @@ timeout_ms = 400
 workers = 128
 reverse_dns = true
 arp = true                  # read the local ARP/neighbor table
+identify = true             # fingerprint hosts: MAC vendor (IEEE oui.csv in the state dir if present),
+                            #   NetBIOS, mDNS, UPnP/SSDP, SSH and HTTP banners
 
 [snmp]
 enabled = true
@@ -55,6 +62,30 @@ retries = 1
 max_repetitions = 20
 communities = ["public"]    # SNMP v1/v2c communities tried in order
 poll_minutes = 5            # interface counter polling of SNMP devices; 0 = off
+
+[monitor]
+enabled = true              # reachability checks of monitored devices
+interval_seconds = 60       # routers, firewalls, switches, APs and servers are
+fail_threshold = 3          #   monitored automatically; toggle per device in the UI
+timeout_ms = 1000
+
+[alerts]
+min_severity = "warning"    # info | warning | critical
+webhooks = []               # Slack / Teams / Discord / Mattermost incoming-webhook URLs
+ntfy = ""                   # phone push via ntfy, e.g. "https://ntfy.sh/my-network"
+exporter_silent_minutes = 15  # 0 = never report silent NetFlow exporters
+
+[syslog]
+enabled = true
+listen = "0.0.0.0:514"      # needs privileges on Linux/FreeBSD; use e.g. 0.0.0.0:5514 there
+allow = []                  # sender IPs; empty = any
+event_severity = 3          # messages at error (3) or worse also become events
+event_cooldown_minutes = 10 # at most one syslog event per sender per window
+
+[traps]
+enabled = true              # SNMPv2c traps/informs -> events and log lines
+listen = "0.0.0.0:162"      # privileged on Linux/FreeBSD; Windows' SNMP Trap service may hold it
+communities = []            # accepted communities; empty = any
 
 # SNMPv3 users (authPriv). Tried after communities.
 # [[snmp.v3]]
@@ -65,5 +96,5 @@ poll_minutes = 5            # interface counter polling of SNMP devices; 0 = off
 # priv_password = "..."
 ```
 
-Secrets (`token`, communities, v3 passwords) are never returned by the API; the Settings page
+Secrets (`token`, communities, v3 passwords, webhook and ntfy URLs) are never returned by the API; the Settings page
 shows them as set/unset.

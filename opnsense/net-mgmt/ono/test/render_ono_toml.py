@@ -134,6 +134,9 @@ def main():
     expected["server"]["listen"] = "127.0.0.1:8787"
     expected["netflow"]["listen"] = "127.0.0.1:2055"
     expected["discovery"]["enabled"] = False
+    expected["server"]["tls"] = True
+    expected["syslog"]["listen"] = "127.0.0.1:5514"
+    expected["traps"]["listen"] = "127.0.0.1:10162"
     expected["storage"]["path"] = "/var/db/ono/ono.db"
     for section, table in doc.items():
         for key, value in table.items():

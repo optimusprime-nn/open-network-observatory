@@ -19,15 +19,17 @@ Only scan networks you administer.
 | **Discovery** | Parallel ICMP echo + TCP-connect probes of your subnets (auto-detected or configured), local ARP table, reverse DNS, scheduled and on-demand | ICMP uses `IcmpSendEcho` on Windows; on Linux/FreeBSD it needs unprivileged ICMP, otherwise TCP + ARP are used |
 | **SNMP** | v1/v2c/v3 client; system info, interfaces and counters, IP addresses, ARP tables of routers, LLDP and CDP neighbors, bridge forwarding tables | See [crates/ono-snmp](crates/ono-snmp). Tested against an in-process agent, not yet against real vendor hardware |
 | **Topology** | Links from LLDP/CDP (high confidence), switch port tables (medium), router ARP/flows (low); identity by MAC → SNMP name → address, address reuse tracked | Map prefers physical links; inferred links can be hidden |
-| **Traffic** | NetFlow v9 (templates, options, sampling, sequence diagnostics), bounded receive queue, per-minute rollups, top talkers / conversations / services / protocols / exporters, raw flow search | Counters are stored unextrapolated; sampling interval shown where exporters report it |
-| **Dashboard** | Overview, force-directed network map with animated traffic, device inventory with editing and CSV export, traffic, exporter health, discovery history, settings editor | Embedded in the binary; works offline; light/dark |
+| **Traffic** | NetFlow v5 and v9, IPFIX and sFlow v5 on UDP 2055, 4739 and 6343 (any protocol on any port; templates, options, sampling, sequence diagnostics; sFlow interface counters feed interface rates), bounded receive queue, per-minute rollups, top talkers / conversations / services / protocols / exporters, raw flow search | Counters are stored unextrapolated; sampling interval shown where exporters report it |
+| **Identification** | MAC vendor (built-in table, or the full IEEE `oui.csv` placed next to the database), NetBIOS names, mDNS services, UPnP/SSDP device descriptions, SSH and HTTP banners → type, OS and model guesses | Heuristics; see [crates/ono-identify](crates/ono-identify) |
+| **Monitoring & alerts** | Reachability checks of routers, firewalls, switches, APs and servers (per-device override), hourly availability history, events for device down/up, new devices, interface down/up, silent exporters, syslog errors and SNMP traps; delivery to Slack/Teams/Discord/Mattermost webhooks and ntfy push | Three failed checks mark a device down |
+| **Logs** | Syslog receiver (RFC 5424/3164 and common vendor formats), SNMPv2c trap/inform receiver; searchable, attributed to devices | v1/v3 traps not yet |
+| **Dashboard** | Overview, force-directed network map with animated traffic and PNG export, device inventory with editing and CSV export, traffic, events, logs, exporter health, discovery history, settings editor; optional HTTPS with a generated certificate | Embedded in the binary; works offline; light/dark |
 | **API** | JSON REST API, optional bearer token | [docs/API.md](docs/API.md) |
 | **Storage** | SQLite (WAL), single batched writer, retention and size budget, checksummed migrations | [docs/STORAGE.md](docs/STORAGE.md) |
 | **Windows** | Service install/uninstall/start/stop, Inno Setup installer with firewall rule, portable zip | Installer built in CI; see [packaging/windows](packaging/windows) |
 | **FreeBSD / OPNsense** | rc.d service, pkg build, OPNsense MVC plugin | Built in CI on FreeBSD; **not yet tested on an appliance** — [docs/OPNSENSE_FREEBSD.md](docs/OPNSENSE_FREEBSD.md) |
 
-Not yet: IPFIX and sFlow, IPv6 sweeps (IPv6 flows are decoded), alerting, multi-site, user
-accounts. Capacity targets (~1,000 devices, 100k active flows, 30 days of history) have not been
+Not yet: IPv6 sweeps (IPv6 flows are decoded), email alerts, multi-site, user accounts. Capacity targets (~1,000 devices, 100k active flows, 30 days of history) have not been
 benchmarked; [docs/VERIFICATION.md](docs/VERIFICATION.md) lists what has been measured.
 
 ## Install
