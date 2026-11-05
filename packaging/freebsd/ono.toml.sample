@@ -38,6 +38,14 @@ workers = 128
 reverse_dns = true
 arp = true
 
+
+# The service runs as an unprivileged user: 514 and 162 are not available.
+[syslog]
+listen = "0.0.0.0:5514"
+
+[traps]
+listen = "0.0.0.0:10162"
+
 [snmp]
 enabled = true
 timeout_ms = 1500

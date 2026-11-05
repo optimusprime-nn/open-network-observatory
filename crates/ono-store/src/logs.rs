@@ -124,6 +124,17 @@ impl Store {
         self.try_job(Job::Syslog(msgs))
     }
 
+    /// The device currently holding an address, if any.
+    pub fn device_for_ip(&self, ip: &str) -> Result<Option<i64>> {
+        self.read(|c| {
+            c.query_row("SELECT device_id FROM addresses WHERE ip = ?1", [ip], |r| {
+                r.get(0)
+            })
+            .optional()
+            .map(Option::flatten)
+        })
+    }
+
     pub fn logs(&self, q: &LogQuery) -> Result<Vec<LogRow>> {
         let text = q
             .text

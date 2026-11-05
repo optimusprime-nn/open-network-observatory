@@ -711,6 +711,9 @@ const FIELDS = {
     ['allow', 'list', 'Allowed senders', 'blank = accept any'],
     ['event_severity', 'select:0,1,2,3,4,5,6,7', 'Raise an event at or above', '0 emergency · 1 alert · 2 critical · 3 error · 4 warning · 5 notice · 6 info · 7 debug'],
     ['event_cooldown_minutes', 'num', 'Event cooldown per sender (minutes)']],
+  traps: [['enabled', 'bool', 'SNMP trap receiver', 'SNMPv2c traps and informs from switches and routers (link down/up, restarts, authentication failures)'],
+    ['listen', 'text', 'Listen address', 'UDP address:port; 162 needs privileges on Linux/FreeBSD and may be taken by the Windows SNMP Trap service; restart required'],
+    ['communities', 'secrets', 'Accepted communities', 'blank = accept any']],
   server: [['listen', 'text', 'Dashboard address', 'Use 0.0.0.0:8787 to allow other machines (a token is then required); restart required'], ['token', 'secret', 'Access token'],
     ['tls', 'bool', 'HTTPS', 'Serve the dashboard over HTTPS; restart required'], ['cert', 'text', 'Certificate file (PEM)', 'blank = generate a self-signed certificate next to the config file'], ['key', 'text', 'Private key file (PEM)']],
 };
@@ -788,7 +791,7 @@ function monitorBox(d) {
 }
 
 const EVENT_LABEL = { device_down: 'Device down', device_up: 'Device up', new_device: 'New device', interface_down: 'Interface down',
-  interface_up: 'Interface up', exporter_silent: 'Exporter silent', exporter_resumed: 'Exporter resumed', inventory: 'Inventory', syslog: 'Syslog', test: 'Test' };
+  interface_up: 'Interface up', exporter_silent: 'Exporter silent', exporter_resumed: 'Exporter resumed', inventory: 'Inventory', syslog: 'Syslog', trap: 'SNMP trap', test: 'Test' };
 async function events() {
   const kind = h('select', {}, h('option', { value: '' }, 'All events'), Object.entries(EVENT_LABEL).map(([k, v]) => h('option', { value: k }, v)));
   const sev = h('select', {}, [['', 'Any severity'], ['warning', 'Warning and above'], ['critical', 'Critical only']].map(([v, t]) => h('option', { value: v }, t)));

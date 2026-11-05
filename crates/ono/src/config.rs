@@ -17,6 +17,29 @@ pub struct Config {
     pub monitor: Monitor,
     pub alerts: Alerts,
     pub syslog: Syslog,
+    pub traps: Traps,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Traps {
+    /// Receive SNMPv2c traps and informs.
+    pub enabled: bool,
+    /// UDP address; 162 needs privileges on Linux/FreeBSD, and on Windows the
+    /// built-in "SNMP Trap" service may already hold it.
+    pub listen: String,
+    /// Accepted communities; empty = any.
+    pub communities: Vec<String>,
+}
+
+impl Default for Traps {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            listen: "0.0.0.0:162".into(),
+            communities: Vec::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -324,6 +347,12 @@ impl Config {
                 self.syslog.listen
             ));
         }
+        if self.traps.listen.parse::<SocketAddr>().is_err() {
+            errors.push(format!(
+                "traps.listen: not an address:port: {}",
+                self.traps.listen
+            ));
+        }
         if self.syslog.event_severity > 7 {
             errors.push("syslog.event_severity: 0..=7".into());
         }
@@ -368,6 +397,7 @@ impl Config {
         c.alerts.webhooks.iter_mut().for_each(hide);
         hide(&mut c.alerts.ntfy);
         c.snmp.communities.iter_mut().for_each(hide);
+        c.traps.communities.iter_mut().for_each(hide);
         for u in &mut c.snmp.v3 {
             hide(&mut u.auth_password);
             hide(&mut u.priv_password);
@@ -384,6 +414,11 @@ impl Config {
         };
         keep(&mut self.server.token, &current.server.token);
         keep(&mut self.alerts.ntfy, &current.alerts.ntfy);
+        for (i, c) in self.traps.communities.iter_mut().enumerate() {
+            if let Some(old) = current.traps.communities.get(i) {
+                keep(c, old);
+            }
+        }
         for (i, w) in self.alerts.webhooks.iter_mut().enumerate() {
             if let Some(old) = current.alerts.webhooks.get(i) {
                 keep(w, old);
