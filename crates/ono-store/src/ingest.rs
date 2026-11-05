@@ -164,12 +164,18 @@ impl Writer {
             SequenceStatus::Restart => (0, 0, 1),
             _ => (0, 0, 0),
         };
-        let sampling = p.options.iter().rev().find_map(|o| o.sampling_interval);
+        // Options records (v9/IPFIX) or per-flow rates (sFlow, v5 header).
+        let sampling = p
+            .options
+            .iter()
+            .rev()
+            .find_map(|o| o.sampling_interval)
+            .or_else(|| p.flows.iter().find_map(|f| f.sampling_interval));
         tx.prepare_cached(
             "UPDATE exporters SET last_seen = ?2, packets = packets + 1, flows = flows + ?3,
                 seq_gaps = seq_gaps + ?4, seq_missing = seq_missing + ?5, restarts = restarts + ?6,
                 unknown_template_flowsets = unknown_template_flowsets + ?7,
-                sampling_interval = COALESCE(?8, sampling_interval)
+                sampling_interval = COALESCE(?8, sampling_interval), protocol = ?9
              WHERE id = ?1",
         )?
         .execute(params![
@@ -181,12 +187,13 @@ impl Writer {
             restart,
             i64::from(p.unknown_template_flowsets),
             opt_i64(sampling),
+            p.protocol.name(),
         ])?;
         let bucket = now - now.rem_euclid(60_000);
         let mut insert = tx.prepare_cached(
             "INSERT INTO flows(received_ms, exporter_id, src, dst, src_port, dst_port, protocol,
-                bytes, packets, tcp_flags, input_if, output_if, start_ms, end_ms, sampling_interval)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                bytes, packets, tcp_flags, input_if, output_if, start_ms, end_ms, sampling_interval, vlan)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
         )?;
         let mut rollup = tx.prepare_cached(
             "INSERT INTO traffic_minutes(bucket_ms, exporter_id, src, dst, protocol, service_port, bytes, packets, flows)
@@ -212,9 +219,11 @@ impl Writer {
                 f.tcp_flags,
                 opt_i64(f.input_if),
                 opt_i64(f.output_if),
-                uptime_to_ms(f, f.first_switched_ms),
-                uptime_to_ms(f, f.last_switched_ms),
+                // IPFIX carries absolute times; v5/v9 are uptime-relative.
+                opt_i64(f.start_ms).or_else(|| uptime_to_ms(f, f.first_switched_ms)),
+                opt_i64(f.end_ms).or_else(|| uptime_to_ms(f, f.last_switched_ms)),
                 opt_i64(f.sampling_interval),
+                f.vlan,
             ])?;
             // Rollups saturate instead of overflowing.
             rollup.execute(params![
@@ -231,8 +240,48 @@ impl Writer {
         counters
             .flows_written
             .fetch_add(p.flows.len() as u64, Ordering::Relaxed);
+        if !p.interface_counters.is_empty() {
+            sflow_counters(tx, p, now)?;
+        }
         Ok(())
     }
+}
+
+/// sFlow counter samples update interface counters/rates of the agent's
+/// device (when it is in the inventory) without overwriting SNMP names.
+fn sflow_counters(tx: &Transaction, p: &Packet, now: i64) -> rusqlite::Result<()> {
+    let agent = p.agent.unwrap_or(p.exporter.ip()).to_string();
+    let device: Option<i64> = tx
+        .prepare_cached("SELECT device_id FROM addresses WHERE ip = ?1")?
+        .query_row([&agent], |r| r.get(0))
+        .optional()?
+        .flatten();
+    let Some(device) = device else { return Ok(()) };
+    for c in &p.interface_counters {
+        let prev: Option<(Option<i64>, Option<i64>, i64)> = tx
+            .prepare_cached("SELECT in_octets, out_octets, updated_ms FROM interfaces WHERE device_id = ?1 AND if_index = ?2")?
+            .query_row(params![device, c.if_index], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .optional()?;
+        let rate = |old: Option<i64>, new: Option<u64>, then: i64| -> Option<i64> {
+            let (old, new) = (old?, opt_i64(new)?);
+            let secs = (now - then) as f64 / 1000.0;
+            (new >= old && secs >= 1.0).then(|| (((new - old) as f64 * 8.0) / secs) as i64)
+        };
+        let (in_bps, out_bps) = match prev {
+            Some((pi, po, then)) => (rate(pi, c.in_octets, then), rate(po, c.out_octets, then)),
+            None => (None, None),
+        };
+        tx.prepare_cached(
+            "INSERT INTO interfaces(device_id, if_index, name, descr, alias, speed_bps, oper_up, in_octets, out_octets, in_bps, out_bps, updated_ms)
+             VALUES (?1, ?2, 'if' || ?2, '', '', ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+             ON CONFLICT(device_id, if_index) DO UPDATE SET speed_bps = COALESCE(excluded.speed_bps, speed_bps),
+                oper_up = excluded.oper_up, in_octets = excluded.in_octets, out_octets = excluded.out_octets,
+                in_bps = COALESCE(excluded.in_bps, in_bps), out_bps = COALESCE(excluded.out_bps, out_bps),
+                updated_ms = excluded.updated_ms",
+        )?
+        .execute(params![device, c.if_index, opt_i64(c.speed), c.oper_up, opt_i64(c.in_octets), opt_i64(c.out_octets), in_bps, out_bps, now])?;
+    }
+    Ok(())
 }
 
 fn source_name(s: ObservationSource) -> &'static str {

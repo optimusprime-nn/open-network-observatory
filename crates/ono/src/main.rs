@@ -115,6 +115,9 @@ enum Cmd {
         /// Resend the template every N packets
         #[arg(long, default_value_t = 20)]
         template_every: u32,
+        /// netflow-v5, netflow-v9, ipfix or sflow
+        #[arg(long, default_value = "netflow-v9")]
+        protocol: String,
     },
     /// Explore the dashboard with an invented network (nothing is scanned)
     Demo {
@@ -183,7 +186,16 @@ fn main() -> ExitCode {
             pps,
             source_id,
             template_every,
-        }) => generate(target, packets, records, pps, source_id, template_every),
+            protocol,
+        }) => generate(
+            target,
+            packets,
+            records,
+            pps,
+            source_id,
+            template_every,
+            &protocol,
+        ),
         Some(Cmd::Demo { listen, no_open }) => run_demo(listen, !no_open),
         Some(Cmd::CheckConfig) => Config::load(&config_path).map(|c| {
             println!("# {} is valid", config_path.display());
@@ -299,7 +311,14 @@ pub(crate) fn serve(
                 .collect(),
             decoder: DecoderConfig::default(),
         };
-        match Collector::start(c, move |event| match event {
+        let extra: Vec<SocketAddr> = cfg
+            .netflow
+            .extra_ports
+            .iter()
+            .filter(|&&p| p != 0 && p != bind.port())
+            .map(|&p| SocketAddr::new(bind.ip(), p))
+            .collect();
+        match Collector::start_multi(c, &extra, move |event| match event {
             Event::Packet { received, packet } => {
                 sink_store.submit_packet(received, packet);
             }
@@ -310,7 +329,11 @@ pub(crate) fn serve(
             }
         }) {
             Ok(c) => {
-                log::info(format!("NetFlow v9 collector on udp/{}", c.local_addr()));
+                let ports: Vec<String> = c.local_addrs().iter().map(|a| a.to_string()).collect();
+                log::info(format!(
+                    "flow collector (NetFlow v5/v9, IPFIX, sFlow) on udp/{}",
+                    ports.join(", udp/")
+                ));
                 *collector.lock().map_err(|e| e.to_string())? = Some(c);
             }
             Err(e) => {
@@ -667,6 +690,17 @@ fn flow_json(f: &ono_core::netflow::Flow) -> String {
     .to_string()
 }
 
+struct SynthFlow {
+    src: std::net::Ipv4Addr,
+    dst: std::net::Ipv4Addr,
+    src_port: u16,
+    dst_port: u16,
+    protocol: u8,
+    bytes: u32,
+    packets: u32,
+}
+
+#[allow(clippy::too_many_arguments)]
 fn generate(
     target: SocketAddr,
     packets: u32,
@@ -674,7 +708,17 @@ fn generate(
     pps: u32,
     source_id: u32,
     every: u32,
+    protocol: &str,
 ) -> Result<(), String> {
+    use ono_core::netflow::builder::{
+        IpfixBuilder, IpfixV4Record, STANDARD_IPFIX_V4_TEMPLATE, SflowBuilder, SflowFlowSample,
+        SflowRecord, V5Builder, V5Record, ethernet_ipv4_tcp,
+    };
+    if !["netflow-v5", "netflow-v9", "ipfix", "sflow"].contains(&protocol) {
+        return Err(format!(
+            "unknown protocol {protocol}: use netflow-v5, netflow-v9, ipfix or sflow"
+        ));
+    }
     let socket = UdpSocket::bind(if target.is_ipv4() {
         "0.0.0.0:0"
     } else {
@@ -690,35 +734,137 @@ fn generate(
         x ^= x << 5;
         x
     };
+    let mut flow_seq = 0u32;
     for seq in 1..=packets {
-        let mut b = PacketBuilder::new(seq, source_id)
-            .uptime(start.elapsed().as_millis() as u32 + 600_000)
-            .unix_secs(ono_store::now_ms() as u32 / 1000);
-        if every == 0 || seq == 1 || seq % every == 1 {
-            b = b.template(256, STANDARD_V4_TEMPLATE);
-        }
-        let recs: Vec<Vec<u8>> = (0..records)
+        let flows: Vec<SynthFlow> = (0..records)
             .map(|_| {
                 let r = rnd();
-                V4Record {
+                let dst_port = [443, 80, 53, 22, 445, 3389][(r >> 4) as usize % 6];
+                SynthFlow {
                     src: std::net::Ipv4Addr::new(10, 0, (r % 4) as u8, (r >> 8) as u8 % 50 + 1),
                     dst: std::net::Ipv4Addr::new(10, 0, 9, (r >> 16) as u8 % 20 + 1),
                     src_port: 1024 + (r % 60000) as u16,
-                    dst_port: [443, 80, 53, 22, 445, 3389][(r >> 4) as usize % 6],
-                    protocol: if r % 7 == 0 { 17 } else { 6 },
-                    tcp_flags: 0x18,
-                    input_if: 1,
-                    output_if: 2,
-                    bytes: u64::from(r % 150_000 + 64),
-                    packets: u64::from(r % 100 + 1),
-                    first_ms: 590_000,
-                    last_ms: 600_000,
+                    dst_port,
+                    protocol: if dst_port == 53 { 17 } else { 6 },
+                    bytes: r % 150_000 + 64,
+                    packets: r % 100 + 1,
                 }
-                .encode()
             })
             .collect();
-        let p = b.data(256, &recs).build();
-        socket.send_to(&p, target).map_err(|e| e.to_string())?;
+        let uptime = start.elapsed().as_millis() as u32 + 600_000;
+        let now_s = (ono_store::now_ms() / 1000) as u32;
+        let template = every == 0 || seq == 1 || seq % every == 1;
+        let datagram = match protocol {
+            "netflow-v5" => {
+                let recs: Vec<V5Record> = flows
+                    .iter()
+                    .map(|f| V5Record {
+                        src: f.src,
+                        dst: f.dst,
+                        next_hop: std::net::Ipv4Addr::UNSPECIFIED,
+                        input_if: 1,
+                        output_if: 2,
+                        packets: f.packets,
+                        bytes: f.bytes,
+                        first_ms: uptime.saturating_sub(10_000),
+                        last_ms: uptime,
+                        src_port: f.src_port,
+                        dst_port: f.dst_port,
+                        tcp_flags: 0x18,
+                        protocol: f.protocol,
+                        tos: 0,
+                        src_as: 0,
+                        dst_as: 0,
+                        src_mask: 24,
+                        dst_mask: 24,
+                    })
+                    .collect();
+                let b = V5Builder::new(flow_seq)
+                    .uptime(uptime)
+                    .unix_secs(now_s)
+                    .records(&recs);
+                flow_seq = flow_seq.wrapping_add(records);
+                b.build()
+            }
+            "ipfix" => {
+                let mut b = IpfixBuilder::new(flow_seq, source_id).export_time(now_s);
+                if template {
+                    b = b.template(256, STANDARD_IPFIX_V4_TEMPLATE);
+                }
+                let now_ms = ono_store::now_ms() as u64;
+                let recs: Vec<Vec<u8>> = flows
+                    .iter()
+                    .map(|f| {
+                        IpfixV4Record {
+                            src: f.src,
+                            dst: f.dst,
+                            src_port: f.src_port,
+                            dst_port: f.dst_port,
+                            protocol: f.protocol,
+                            tcp_flags: 0x18,
+                            input_if: 1,
+                            output_if: 2,
+                            bytes: u64::from(f.bytes),
+                            packets: u64::from(f.packets),
+                            start_ms: now_ms - 10_000,
+                            end_ms: now_ms,
+                        }
+                        .encode()
+                    })
+                    .collect();
+                flow_seq = flow_seq.wrapping_add(records);
+                b.data(256, &recs).build()
+            }
+            "sflow" => {
+                let mut b =
+                    SflowBuilder::new(Some(std::net::IpAddr::from([127, 0, 0, 1])), source_id, seq);
+                for (i, f) in flows.iter().enumerate() {
+                    let frame = ethernet_ipv4_tcp(f.src, f.dst, f.src_port, f.dst_port, 0x18);
+                    b = b.flow_sample(&SflowFlowSample {
+                        sequence: seq * records + i as u32,
+                        sampling_rate: 1000,
+                        sample_pool: seq * records * 1000,
+                        input: 1,
+                        output: 2,
+                        records: vec![SflowRecord::ethernet(&frame)],
+                        ..SflowFlowSample::default()
+                    });
+                }
+                b.build()
+            }
+            _ => {
+                let mut b = PacketBuilder::new(seq, source_id)
+                    .uptime(uptime)
+                    .unix_secs(now_s);
+                if template {
+                    b = b.template(256, STANDARD_V4_TEMPLATE);
+                }
+                let recs: Vec<Vec<u8>> = flows
+                    .iter()
+                    .map(|f| {
+                        V4Record {
+                            src: f.src,
+                            dst: f.dst,
+                            src_port: f.src_port,
+                            dst_port: f.dst_port,
+                            protocol: f.protocol,
+                            tcp_flags: 0x18,
+                            input_if: 1,
+                            output_if: 2,
+                            bytes: u64::from(f.bytes),
+                            packets: u64::from(f.packets),
+                            first_ms: uptime.saturating_sub(10_000),
+                            last_ms: uptime,
+                        }
+                        .encode()
+                    })
+                    .collect();
+                b.data(256, &recs).build()
+            }
+        };
+        socket
+            .send_to(&datagram, target)
+            .map_err(|e| e.to_string())?;
         if pps > 0 {
             let due = start + Duration::from_secs_f64(f64::from(seq) / f64::from(pps));
             if let Some(wait) = due.checked_duration_since(Instant::now()) {
@@ -726,7 +872,7 @@ fn generate(
             }
         }
     }
-    // Self-check: the packets we send must decode.
+    // Self-check: what we send must decode.
     let probe = PacketBuilder::new(1, 0)
         .template(256, STANDARD_V4_TEMPLATE)
         .build();
@@ -734,7 +880,7 @@ fn generate(
         .decode(target, &probe)
         .map_err(|e| format!("internal: generated packet does not decode: {e}"))?;
     eprintln!(
-        "sent {packets} packets ({} flows) to udp/{target} in {:.1}s",
+        "sent {packets} {protocol} datagrams ({} flows) to udp/{target} in {:.1}s",
         u64::from(packets) * u64::from(records),
         start.elapsed().as_secs_f64()
     );

@@ -32,11 +32,13 @@ raw_retention_hours = 48    # individual flow records
 aggregate_retention_days = 30  # per-minute traffic rollups
 max_db_mb = 2048            # oldest raw flows are pruned first when exceeded
 
-[netflow]
+[netflow]                   # flow collection: NetFlow v5/v9, IPFIX, sFlow v5
 enabled = true
 listen = "0.0.0.0:2055"
 allow = []                  # exporter IPs allowed to send; empty = any
 queue = 8192                # datagrams buffered between receiver and decoder
+extra_ports = [4739, 6343]  # also listen here (IPFIX, sFlow); every port accepts NetFlow v5/v9,
+                            #   IPFIX and sFlow v5
 
 [discovery]
 enabled = true
