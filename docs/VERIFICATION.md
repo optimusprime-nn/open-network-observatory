@@ -33,3 +33,22 @@ Actual command logs are in [validation/](validation/). Local project paths are n
 Changes from the untouched archive: formatting, two Clippy suggestions (as_chunks and a collapsed condition), Cargo.lock, full Apache-2.0 terms with retained attribution, documentation, workflows and ignore/line-ending rules. Cargo remains version 0.1.0 despite the archive's v0.2.0 label. No protocol feature expansion, storage implementation or integrated API is claimed.
 
 Follow [GitHub setup](../GITHUB_SETUP.md) to publish. Verify the actual remote commit and Actions results before reporting success.
+
+## Suite development round (November 4, 2026)
+
+Windows 11 x86_64 MSVC, Rust/Cargo 1.99.1, branch `phase1-collector-hardening`
+([PR #1](https://github.com/Optimusprimeums/open-network-observatory/pull/1)).
+
+| Check | Result |
+| --- | --- |
+| Hosted CI on the imported baseline `b9a868d` | Rust CI (Ubuntu + Windows) and dependency audit passed |
+| `cargo fmt --check`, strict Clippy (workspace, all targets) | Passed |
+| `cargo test --workspace` | 104 tests passed, 0 failed (core 33 + doc test, SNMP 53, store 8, daemon 9) |
+| Decoder robustness | Deterministic mutation fuzzing (8,000 mutated datagrams) without panics; rejected input leaves state unchanged |
+| SNMP | Byte-exact PDU encodings and RFC 3414 / RFC 2202 / RFC 4231 / NIST / FIPS 81 vectors; walkers against an in-process agent. **Not tested against real devices** |
+| SNMP → storage → map | Loopback test: fake agent → facts → SQLite → topology with an LLDP edge |
+| Loopback end-to-end | `ono serve` + `ono generate` (200 packets, 4,000 flows): all ingested, 0 queue drops; discovery of 127.0.0.1/32; API and UI served |
+| Dashboard | Checked in a browser with `ono demo`: overview, map (layout, click-through), devices, device panel, traffic |
+| OPNsense template | `test/render_ono_toml.py` passes locally (a stand-in for configd, not configd itself) |
+| FreeBSD (agent run, before the daemon existed) | FreeBSD 14.3 VM: workspace build/tests passed; rc.d lifecycle verified with a stub binary; plugin package built |
+| Not tested | Real NetFlow exporters, real SNMP devices, Linux/FreeBSD runtime of the daemon outside CI, OPNsense appliance, Windows installer on a clean machine, load/capacity, long-running soak |
