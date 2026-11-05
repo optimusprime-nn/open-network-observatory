@@ -110,8 +110,14 @@ pub fn parse(datagram: &[u8]) -> Parsed {
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ];
     let mut r = rest;
-    if r.len() >= 16 && months.iter().any(|m| r.starts_with(m)) && r.as_bytes()[3] == b' ' {
-        r = &r[15..];
+    if r.len() >= 16
+        && months.iter().any(|m| r.starts_with(m))
+        && r.as_bytes()[3] == b' '
+        && r.is_char_boundary(15)
+    {
+        // Byte length was checked above, but byte 15 may fall inside a
+        // multi-byte character: never slice a str at a raw byte offset.
+        r = r.get(15..).unwrap_or_default();
         r = r.trim_start();
         // Hostname, unless the next token already looks like a tag.
         if let Some((host, tail)) = r.split_once(' ')
@@ -169,7 +175,10 @@ pub fn spawn(
                             continue;
                         }
                         counter.fetch_add(1, Ordering::Relaxed);
-                        let p = parse(&buf[..n]);
+                        // A parser bug must never stop the receiver.
+                        let Ok(p) = std::panic::catch_unwind(|| parse(&buf[..n])) else {
+                            continue;
+                        };
                         let severe = p.severity.is_some_and(|s| s <= threshold);
                         let raise = severe
                             && last_event
@@ -247,6 +256,19 @@ mod tests {
         let p = parse(b"<187>123: *Mar  1 00:01:02.345: %LINK-3-UPDOWN: Interface Gi0/1, changed state to down");
         assert_eq!(p.severity, Some(3));
         assert!(p.message.contains("%LINK-3-UPDOWN"));
+    }
+
+    #[test]
+    fn multibyte_at_timestamp_boundary_does_not_panic() {
+        // Audit ONO-4: byte 15 inside "é".
+        let p = parse(b"Jan aaaaaaaaaa\xc3\xa9xyz");
+        assert!(p.message.contains("xyz"), "{p:?}");
+        for i in 0..40 {
+            let mut v = b"<13>Oct 11 22:14:15 h app: m".to_vec();
+            v.insert(4 + (i % 20), 0xc3);
+            v.insert(5 + (i % 20), 0xa9);
+            let _ = parse(&v);
+        }
     }
 
     #[test]

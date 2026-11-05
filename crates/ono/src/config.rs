@@ -164,6 +164,11 @@ pub struct Server {
     /// self-signed pair next to the config file.
     pub cert: String,
     pub key: String,
+    /// Extra host names the dashboard may be reached by (e.g. a DNS name).
+    /// Requests with any other Host header are refused, which blocks DNS
+    /// rebinding. Loopback, the listen address, local addresses (when
+    /// listening on all interfaces) and the machine name are always allowed.
+    pub allowed_hosts: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -238,6 +243,7 @@ impl Default for Server {
             tls: false,
             cert: String::new(),
             key: String::new(),
+            allowed_hosts: Vec::new(),
         }
     }
 }
@@ -423,6 +429,26 @@ impl Config {
         }
         if self.monitor.interval_seconds < 10 {
             errors.push("monitor.interval_seconds: must be at least 10".into());
+        }
+        for (key, path) in [
+            ("storage.path", &self.storage.path),
+            ("server.cert", &self.server.cert),
+            ("server.key", &self.server.key),
+        ] {
+            // Network paths would make the service (LocalSystem on Windows)
+            // authenticate to, and write to, another machine.
+            if path.starts_with("\\\\") || path.starts_with("//") {
+                errors.push(format!("{key}: network (UNC) paths are not allowed"));
+            }
+        }
+        if self.storage.max_db_mb > 1_048_576 {
+            errors.push("storage.max_db_mb: at most 1048576 (1 TiB)".into());
+        }
+        if self.discovery.max_hosts > 65_536 {
+            errors.push("discovery.max_hosts: at most 65536".into());
+        }
+        if self.netflow.queue > 1_000_000 {
+            errors.push("netflow.queue: at most 1000000".into());
         }
         if self.netflow.queue == 0 {
             errors.push("netflow.queue: must be at least 1".into());

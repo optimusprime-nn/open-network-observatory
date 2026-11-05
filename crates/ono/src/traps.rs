@@ -148,7 +148,8 @@ pub fn spawn(
                 let Ok((n, from)) = socket.recv_from(&mut buf) else {
                     continue;
                 };
-                let Ok(msg) = pdu::decode_community(&buf[..n]) else {
+                let Ok(Ok(msg)) = std::panic::catch_unwind(|| pdu::decode_community(&buf[..n]))
+                else {
                     continue;
                 };
                 if msg.version != pdu::version::V2C
