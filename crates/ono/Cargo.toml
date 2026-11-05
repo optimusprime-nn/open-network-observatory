@@ -29,4 +29,5 @@ windows-service = "0.8.1"
 windows-sys = { version = "0.61.2", features = ["Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_Foundation"] }
 
 [dev-dependencies]
+ono-snmp = { path = "../ono-snmp", features = ["test-agent"] }
 tempfile = "3.27.0"

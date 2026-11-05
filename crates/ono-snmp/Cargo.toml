@@ -14,3 +14,7 @@ hmac = "0.13.0"
 md-5 = "0.11.0"
 sha1 = "0.11.0"
 sha2 = "0.11.1"
+
+[features]
+# Exposes the loopback fake agent for other crates' tests.
+test-agent = []

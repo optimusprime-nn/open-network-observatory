@@ -11,7 +11,7 @@ passing here does not prove the template renders on an appliance.
 
 Checks:
   * model defaults (read from General.xml) render to the docs/CONFIG.md
-    defaults, except the two listen addresses the plugin deliberately changes;
+    defaults, except the two listen addresses and discovery.enabled, which the plugin deliberately changes;
   * awkward strings (quotes, backslashes, IPv6) survive TOML round-trips;
   * every rendered key exists in the docs/CONFIG.md contract;
   * packaging/freebsd/ono.toml.sample parses and only uses contract keys;
@@ -133,6 +133,7 @@ def main():
     expected = copy.deepcopy(ref)
     expected["server"]["listen"] = "127.0.0.1:8787"
     expected["netflow"]["listen"] = "127.0.0.1:2055"
+    expected["discovery"]["enabled"] = False
     expected["storage"]["path"] = "/var/db/ono/ono.db"
     for section, table in doc.items():
         for key, value in table.items():

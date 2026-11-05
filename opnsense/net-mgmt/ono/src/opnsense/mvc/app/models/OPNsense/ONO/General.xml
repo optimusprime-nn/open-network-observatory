@@ -60,8 +60,9 @@
         </netflow>
         <!-- [discovery] -->
         <discovery>
+            <!-- Off on a firewall: auto-detected subnets would include the WAN. -->
             <enabled type="BooleanField">
-                <Default>1</Default>
+                <Default>0</Default>
                 <Required>Y</Required>
             </enabled>
             <networks type="NetworkField">

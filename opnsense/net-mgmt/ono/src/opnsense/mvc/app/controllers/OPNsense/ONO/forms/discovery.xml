@@ -3,7 +3,7 @@
         <id>ono.discovery.enabled</id>
         <label>Enable discovery</label>
         <type>checkbox</type>
-        <help>Actively probe hosts on the networks below. Probing is visible traffic; only scan networks you are responsible for.</help>
+        <help>Off by default on a firewall. Actively probe hosts on the networks below; set Networks to your LAN subnets first, because leaving it empty auto-detects every attached subnet including WAN. Probing is visible traffic; only scan networks you are responsible for.</help>
     </field>
     <field>
         <id>ono.discovery.networks</id>

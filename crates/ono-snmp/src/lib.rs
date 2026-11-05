@@ -20,6 +20,18 @@ pub mod usm;
 #[cfg(test)]
 mod tests;
 
+/// Loopback fake agent and synthetic MIB fixtures, for downstream
+/// integration tests only. Never enabled in release builds.
+#[cfg(feature = "test-agent")]
+#[doc(hidden)]
+#[allow(dead_code, clippy::all)]
+pub mod testing {
+    #[path = "../tests/agent.rs"]
+    pub mod agent;
+    #[path = "../tests/fixtures.rs"]
+    pub mod fixtures;
+}
+
 use std::net::SocketAddr;
 
 pub use ber::{Oid, Value};

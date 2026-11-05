@@ -8,7 +8,7 @@ The full text was retrieved from [the Apache Software Foundation](https://www.ap
 
 The baseline had none. The suite now uses crates from crates.io (Tokio, Axum, Clap, Serde, TOML,
 rusqlite with bundled SQLite, windows-service/windows-sys, if-addrs, dns-lookup, socket2 and, in
-`ono-snmp`, RustCrypto primitives). On the lockfile as of this change, 104 third-party packages
+`ono-snmp`, RustCrypto primitives). On the lockfile as of this change, 125 third-party packages
 resolve to permissive licenses: MIT and/or Apache-2.0 (most), plus Zlib, BSD-3-Clause,
 BSL-1.0, Unlicense and Unicode-3.0 alternatives or components. SQLite itself is public domain.
 No copyleft-only dependency is present (one crate offers LGPL-2.1 only as one of three options).
