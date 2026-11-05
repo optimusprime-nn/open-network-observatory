@@ -1,0 +1,734 @@
+//! Writer-side logic: flow ingestion, rollups, identity resolution and links.
+
+use crate::{Counters, DiscoveryRun, Job, StoreConfig, now_ms, to_ms};
+use ono_core::{
+    inventory::{
+        DeviceKind, HostObservation, InterfaceFacts, Mac, NeighborProtocol, ObservationSource,
+        SnmpFacts,
+    },
+    netflow::{Flow, Packet, SequenceStatus},
+};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    net::IpAddr,
+    sync::atomic::Ordering,
+    time::SystemTime,
+};
+
+/// A switch port with more learned MACs than this is treated as an uplink
+/// (or an unmanaged switch/AP behind it) and not used to place hosts.
+const EDGE_PORT_MAX_MACS: usize = 2;
+
+#[derive(Default)]
+pub(crate) struct Writer {
+    exporters: HashMap<(IpAddr, u32), i64>,
+}
+
+/// Convert an unsigned counter; values SQLite cannot hold become NULL.
+fn counter(v: Option<u64>, counters: &Counters) -> Option<i64> {
+    v.and_then(|x| match i64::try_from(x) {
+        Ok(x) => Some(x),
+        Err(_) => {
+            counters
+                .counters_out_of_range
+                .fetch_add(1, Ordering::Relaxed);
+            None
+        }
+    })
+}
+
+fn opt_i64(v: Option<u64>) -> Option<i64> {
+    v.and_then(|x| i64::try_from(x).ok())
+}
+
+/// Absolute time of an exporter uptime value, if derivable.
+fn uptime_to_ms(flow: &Flow, at: Option<u32>) -> Option<i64> {
+    let at = at?;
+    let export_ms = i64::from(flow.unix_secs) * 1000;
+    if export_ms == 0 {
+        return None;
+    }
+    // Wrapping difference handles uptime rollover between flow and export.
+    let ago = flow.sys_uptime_ms.wrapping_sub(at);
+    if ago > 7 * 24 * 3600 * 1000 {
+        return None; // implausible: clock or uptime moved
+    }
+    Some(export_ms - i64::from(ago))
+}
+
+/// Lower port is usually the service side of a conversation.
+fn service_port(f: &Flow) -> i64 {
+    match (f.src_port, f.dst_port) {
+        (Some(a), Some(b)) => i64::from(a.min(b)),
+        (Some(a), None) | (None, Some(a)) => i64::from(a),
+        (None, None) => -1,
+    }
+}
+
+impl Writer {
+    pub(crate) fn apply(
+        &mut self,
+        conn: &mut Connection,
+        jobs: Vec<Job>,
+        counters: &Counters,
+        waiters: &mut Vec<std::sync::mpsc::Sender<()>>,
+    ) -> rusqlite::Result<()> {
+        let tx = conn.transaction()?;
+        let result = (|| {
+            for job in jobs {
+                match job {
+                    Job::Packet(received, packet) => {
+                        self.packet(&tx, received, &packet, counters)?
+                    }
+                    Job::Rejected(received, exporter) => {
+                        tx.execute(
+                            "UPDATE exporters SET rejected = rejected + 1, last_seen = ?2 WHERE ip = ?1",
+                            params![exporter.ip().to_string(), to_ms(received)],
+                        )?;
+                    }
+                    Job::Discovery(obs, run) => discovery(&tx, &obs, run.as_ref())?,
+                    Job::Interfaces(device, ifaces) => interfaces(&tx, device, &ifaces, now_ms())?,
+                    Job::Flush(w) => waiters.push(w),
+                }
+            }
+            Ok(())
+        })();
+        match result {
+            Ok(()) => tx.commit(),
+            Err(e) => {
+                // Exporter ID cache may reference rolled-back rows.
+                self.exporters.clear();
+                Err(e)
+            }
+        }
+    }
+
+    fn exporter_id(
+        &mut self,
+        tx: &Transaction,
+        ip: IpAddr,
+        source_id: u32,
+        now: i64,
+    ) -> rusqlite::Result<i64> {
+        if let Some(&id) = self.exporters.get(&(ip, source_id)) {
+            return Ok(id);
+        }
+        tx.execute(
+            "INSERT INTO exporters(ip, source_id, first_seen, last_seen) VALUES (?1, ?2, ?3, ?3)
+             ON CONFLICT(ip, source_id) DO NOTHING",
+            params![ip.to_string(), source_id, now],
+        )?;
+        let id = tx.query_row(
+            "SELECT id FROM exporters WHERE ip = ?1 AND source_id = ?2",
+            params![ip.to_string(), source_id],
+            |r| r.get(0),
+        )?;
+        self.exporters.insert((ip, source_id), id);
+        Ok(id)
+    }
+
+    fn packet(
+        &mut self,
+        tx: &Transaction,
+        received: SystemTime,
+        p: &Packet,
+        counters: &Counters,
+    ) -> rusqlite::Result<()> {
+        let now = to_ms(received);
+        let exporter = self.exporter_id(tx, p.exporter.ip(), p.header.source_id, now)?;
+        let (gap, missing, restart) = match p.sequence {
+            SequenceStatus::Gap { missing } => (1, i64::from(missing), 0),
+            SequenceStatus::Restart => (0, 0, 1),
+            _ => (0, 0, 0),
+        };
+        let sampling = p.options.iter().rev().find_map(|o| o.sampling_interval);
+        tx.prepare_cached(
+            "UPDATE exporters SET last_seen = ?2, packets = packets + 1, flows = flows + ?3,
+                seq_gaps = seq_gaps + ?4, seq_missing = seq_missing + ?5, restarts = restarts + ?6,
+                unknown_template_flowsets = unknown_template_flowsets + ?7,
+                sampling_interval = COALESCE(?8, sampling_interval)
+             WHERE id = ?1",
+        )?
+        .execute(params![
+            exporter,
+            now,
+            p.flows.len() as i64,
+            gap,
+            missing,
+            restart,
+            i64::from(p.unknown_template_flowsets),
+            opt_i64(sampling),
+        ])?;
+        let bucket = now - now.rem_euclid(60_000);
+        let mut insert = tx.prepare_cached(
+            "INSERT INTO flows(received_ms, exporter_id, src, dst, src_port, dst_port, protocol,
+                bytes, packets, tcp_flags, input_if, output_if, start_ms, end_ms, sampling_interval)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+        )?;
+        let mut rollup = tx.prepare_cached(
+            "INSERT INTO traffic_minutes(bucket_ms, exporter_id, src, dst, protocol, service_port, bytes, packets, flows)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1)
+             ON CONFLICT(bucket_ms, exporter_id, src, dst, protocol, service_port) DO UPDATE SET
+                bytes = bytes + excluded.bytes, packets = packets + excluded.packets, flows = flows + 1",
+        )?;
+        for f in &p.flows {
+            let bytes = counter(f.bytes, counters);
+            let packets = counter(f.packets, counters);
+            let src = f.src.map(|a| a.to_string());
+            let dst = f.dst.map(|a| a.to_string());
+            insert.execute(params![
+                now,
+                exporter,
+                src,
+                dst,
+                f.src_port,
+                f.dst_port,
+                f.protocol,
+                bytes,
+                packets,
+                f.tcp_flags,
+                opt_i64(f.input_if),
+                opt_i64(f.output_if),
+                uptime_to_ms(f, f.first_switched_ms),
+                uptime_to_ms(f, f.last_switched_ms),
+                opt_i64(f.sampling_interval),
+            ])?;
+            // Rollups saturate instead of overflowing.
+            rollup.execute(params![
+                bucket,
+                exporter,
+                src.unwrap_or_default(),
+                dst.unwrap_or_default(),
+                f.protocol.map_or(-1, i64::from),
+                service_port(f),
+                bytes.unwrap_or(0),
+                packets.unwrap_or(0),
+            ])?;
+        }
+        counters
+            .flows_written
+            .fetch_add(p.flows.len() as u64, Ordering::Relaxed);
+        Ok(())
+    }
+}
+
+fn source_name(s: ObservationSource) -> &'static str {
+    match s {
+        ObservationSource::Probe => "probe",
+        ObservationSource::LocalArp => "arp",
+        ObservationSource::RemoteArp => "remote_arp",
+        ObservationSource::Snmp => "snmp",
+    }
+}
+
+fn device_by_mac(tx: &Transaction, mac: Mac) -> rusqlite::Result<Option<i64>> {
+    tx.query_row(
+        "SELECT device_id FROM macs WHERE mac = ?1",
+        [mac.to_string()],
+        |r| r.get(0),
+    )
+    .optional()
+}
+
+fn device_by_name(tx: &Transaction, name: &str) -> rusqlite::Result<Option<i64>> {
+    if name.is_empty() {
+        return Ok(None);
+    }
+    tx.query_row(
+        "SELECT id FROM devices WHERE lower(sys_name) = lower(?1)
+            OR (sys_name IS NULL AND lower(label) = lower(?1)) ORDER BY snmp DESC LIMIT 1",
+        [name],
+        |r| r.get(0),
+    )
+    .optional()
+}
+
+/// Find the device an (address, MAC, name) observation belongs to.
+fn resolve(
+    tx: &Transaction,
+    ip: Option<IpAddr>,
+    mac: Option<Mac>,
+    sys_name: Option<&str>,
+    now: i64,
+) -> rusqlite::Result<i64> {
+    let mac = mac.filter(Mac::is_unicast);
+    if let Some(m) = mac
+        && let Some(id) = device_by_mac(tx, m)?
+    {
+        return Ok(id);
+    }
+    if let Some(n) = sys_name
+        && let Some(id) = device_by_name(tx, n)?
+    {
+        return Ok(id);
+    }
+    if let Some(ip) = ip {
+        let row: Option<(Option<i64>, Option<String>)> = tx
+            .query_row(
+                "SELECT device_id, mac FROM addresses WHERE ip = ?1",
+                [ip.to_string()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        if let Some((Some(id), stored_mac)) = row {
+            // A different MAC on the same address is reassignment, not the same device.
+            let conflict = matches!((stored_mac, mac), (Some(s), Some(m)) if s != m.to_string());
+            if !conflict {
+                return Ok(id);
+            }
+        }
+    }
+    tx.execute(
+        "INSERT INTO devices(primary_ip, primary_mac, first_seen, last_seen) VALUES (?1, ?2, ?3, ?3)",
+        params![ip.map(|i| i.to_string()), mac.map(|m| m.to_string()), now],
+    )?;
+    Ok(tx.last_insert_rowid())
+}
+
+fn attach_address(
+    tx: &Transaction,
+    device: i64,
+    ip: IpAddr,
+    mac: Option<Mac>,
+    hostname: Option<&str>,
+    source: ObservationSource,
+    now: i64,
+) -> rusqlite::Result<()> {
+    if ip.is_unspecified() || ip.is_multicast() {
+        return Ok(());
+    }
+    let ip_s = ip.to_string();
+    let old: Option<(Option<i64>, Option<String>, i64, i64)> = tx
+        .query_row(
+            "SELECT device_id, mac, first_seen, last_seen FROM addresses WHERE ip = ?1",
+            [&ip_s],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()?;
+    if let Some((Some(old_dev), old_mac, first, last)) = &old
+        && *old_dev != device
+    {
+        tx.execute(
+            "INSERT INTO address_history(ip, device_id, mac, first_seen, last_seen) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![ip_s, old_dev, old_mac, first, last],
+        )?;
+        tx.execute("DELETE FROM addresses WHERE ip = ?1", [&ip_s])?;
+    }
+    tx.execute(
+        "INSERT INTO addresses(ip, device_id, family, mac, hostname, source, first_seen, last_seen)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)
+         ON CONFLICT(ip) DO UPDATE SET device_id = excluded.device_id,
+            mac = COALESCE(excluded.mac, mac), hostname = COALESCE(excluded.hostname, hostname),
+            source = excluded.source, last_seen = excluded.last_seen",
+        params![
+            ip_s,
+            device,
+            if ip.is_ipv4() { 4 } else { 6 },
+            mac.filter(Mac::is_unicast).map(|m| m.to_string()),
+            hostname,
+            source_name(source),
+            now
+        ],
+    )?;
+    Ok(())
+}
+
+fn attach_mac(tx: &Transaction, device: i64, mac: Mac, now: i64) -> rusqlite::Result<()> {
+    if !mac.is_unicast() {
+        return Ok(());
+    }
+    tx.execute(
+        "INSERT INTO macs(mac, device_id, first_seen, last_seen) VALUES (?1, ?2, ?3, ?3)
+         ON CONFLICT(mac) DO UPDATE SET device_id = excluded.device_id, last_seen = excluded.last_seen",
+        params![mac.to_string(), device, now],
+    )?;
+    tx.execute(
+        "UPDATE devices SET primary_mac = COALESCE(primary_mac, ?2) WHERE id = ?1",
+        params![device, mac.to_string()],
+    )?;
+    Ok(())
+}
+
+fn current_kind(tx: &Transaction, device: i64) -> rusqlite::Result<(DeviceKind, bool)> {
+    tx.query_row(
+        "SELECT kind, kind_locked FROM devices WHERE id = ?1",
+        [device],
+        |r| {
+            let k: String = r.get(0)?;
+            let locked: bool = r.get(1)?;
+            Ok((DeviceKind::parse(&k).unwrap_or_default(), locked))
+        },
+    )
+}
+
+fn set_kind(
+    tx: &Transaction,
+    device: i64,
+    kind: DeviceKind,
+    authoritative: bool,
+) -> rusqlite::Result<()> {
+    let (cur, locked) = current_kind(tx, device)?;
+    if locked || kind == DeviceKind::Unknown {
+        return Ok(());
+    }
+    if authoritative || kind.rank() > cur.rank() {
+        tx.execute(
+            "UPDATE devices SET kind = ?2 WHERE id = ?1",
+            params![device, kind.as_str()],
+        )?;
+    }
+    Ok(())
+}
+
+fn touch(tx: &Transaction, device: i64, now: i64) -> rusqlite::Result<()> {
+    tx.execute(
+        "UPDATE devices SET last_seen = MAX(last_seen, ?2) WHERE id = ?1",
+        params![device, now],
+    )?;
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn link(
+    tx: &Transaction,
+    a: i64,
+    a_port: &str,
+    b: i64,
+    b_port: &str,
+    kind: &str,
+    confidence: &str,
+    now: i64,
+) -> rusqlite::Result<()> {
+    if a == b {
+        return Ok(());
+    }
+    tx.execute(
+        "INSERT INTO links(a_device, a_port, b_device, b_port, kind, confidence, first_seen, last_seen)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)
+         ON CONFLICT(a_device, a_port, b_device, b_port, kind) DO UPDATE SET last_seen = excluded.last_seen",
+        params![a, a_port, b, b_port, kind, confidence, now],
+    )?;
+    Ok(())
+}
+
+fn discovery(
+    tx: &Transaction,
+    obs: &[HostObservation],
+    run: Option<&DiscoveryRun>,
+) -> rusqlite::Result<()> {
+    let mut snmp_devices = 0u64;
+    let mut found = HashSet::new();
+    for o in obs {
+        let now = o.observed_ms as i64;
+        let sys_name = o.snmp.as_ref().and_then(|s| s.sys_name.as_deref());
+        let device = resolve(tx, Some(o.ip), o.mac, sys_name, now)?;
+        found.insert(device);
+        attach_address(
+            tx,
+            device,
+            o.ip,
+            o.mac,
+            o.hostname.as_deref(),
+            o.source,
+            now,
+        )?;
+        if let Some(m) = o.mac {
+            attach_mac(tx, device, m, now)?;
+        }
+        tx.execute(
+            "UPDATE devices SET last_seen = MAX(last_seen, ?2), hostname = COALESCE(?3, hostname),
+                vendor = COALESCE(vendor, ?4), primary_ip = COALESCE(primary_ip, ?5)
+             WHERE id = ?1",
+            params![device, now, o.hostname, o.vendor, o.ip.to_string()],
+        )?;
+        set_kind(tx, device, DeviceKind::from_ports(&o.open_tcp_ports), false)?;
+        for &port in &o.open_tcp_ports {
+            tx.execute(
+                "INSERT INTO services(device_id, transport, port, first_seen, last_seen) VALUES (?1, 'tcp', ?2, ?3, ?3)
+                 ON CONFLICT(device_id, transport, port) DO UPDATE SET last_seen = excluded.last_seen",
+                params![device, port, now],
+            )?;
+        }
+        if let Some(s) = &o.snmp {
+            snmp_devices += 1;
+            snmp(tx, device, o.ip, s, now)?;
+        }
+    }
+    if let Some(r) = run {
+        tx.execute(
+            "INSERT INTO discovery_runs(started_ms, finished_ms, networks, hosts_probed, hosts_found, snmp_devices, error)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                r.started_ms,
+                r.finished_ms,
+                r.networks,
+                r.hosts_probed as i64,
+                found.len() as i64,
+                snmp_devices as i64,
+                r.error
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+fn snmp(
+    tx: &Transaction,
+    device: i64,
+    ip: IpAddr,
+    s: &SnmpFacts,
+    now: i64,
+) -> rusqlite::Result<()> {
+    tx.execute(
+        "UPDATE devices SET snmp = 1, sys_name = COALESCE(?2, sys_name), sys_descr = COALESCE(?3, sys_descr),
+            sys_object_id = COALESCE(?4, sys_object_id), location = COALESCE(?5, location),
+            contact = COALESCE(?6, contact), uptime_s = COALESCE(?7, uptime_s),
+            vendor = COALESCE(?8, vendor), primary_ip = ?9
+         WHERE id = ?1",
+        params![
+            device,
+            s.sys_name,
+            s.sys_descr,
+            s.sys_object_id,
+            s.sys_location,
+            s.sys_contact,
+            opt_i64(s.uptime_s),
+            s.vendor,
+            ip.to_string()
+        ],
+    )?;
+    set_kind(tx, device, s.kind, true)?;
+    interfaces(tx, device, &s.interfaces, now)?;
+    for i in &s.interfaces {
+        if let Some(m) = i.mac {
+            attach_mac(tx, device, m, now)?;
+        }
+    }
+    for &a in &s.addresses {
+        if a != ip && !a.is_loopback() {
+            attach_address(tx, device, a, None, None, ObservationSource::Snmp, now)?;
+        }
+    }
+
+    // ARP table: every host this device has talked to at layer 2.
+    for &(host_ip, host_mac) in &s.arp {
+        if !host_mac.is_unicast() || host_ip.is_loopback() {
+            continue;
+        }
+        let host = resolve(tx, Some(host_ip), Some(host_mac), None, now)?;
+        if host == device {
+            continue;
+        }
+        attach_address(
+            tx,
+            host,
+            host_ip,
+            Some(host_mac),
+            None,
+            ObservationSource::RemoteArp,
+            now,
+        )?;
+        attach_mac(tx, host, host_mac, now)?;
+        touch(tx, host, now)?;
+        link(tx, device, "", host, "", "arp", "low", now)?;
+    }
+
+    // LLDP/CDP neighbors: high-confidence physical links.
+    let mut uplinks: HashSet<&str> = HashSet::new();
+    for n in &s.neighbors {
+        uplinks.insert(n.local_port.as_str());
+        let mut remote = None;
+        if let Some(m) = n.remote_chassis_mac {
+            remote = device_by_mac(tx, m)?;
+        }
+        if remote.is_none()
+            && let Some(addr) = n.remote_mgmt_ip
+        {
+            remote = tx
+                .query_row(
+                    "SELECT device_id FROM addresses WHERE ip = ?1 AND device_id IS NOT NULL",
+                    [addr.to_string()],
+                    |r| r.get(0),
+                )
+                .optional()?;
+        }
+        if remote.is_none()
+            && let Some(name) = &n.remote_name
+        {
+            remote = device_by_name(tx, name)?;
+        }
+        let remote = match remote {
+            Some(r) => r,
+            None => {
+                tx.execute(
+                    "INSERT INTO devices(label, sys_name, sys_descr, primary_ip, first_seen, last_seen)
+                     VALUES (?1, ?1, ?2, ?3, ?4, ?4)",
+                    params![
+                        n.remote_name,
+                        n.remote_descr,
+                        n.remote_mgmt_ip.map(|a| a.to_string()),
+                        now
+                    ],
+                )?;
+                tx.last_insert_rowid()
+            }
+        };
+        if let Some(m) = n.remote_chassis_mac {
+            attach_mac(tx, remote, m, now)?;
+        }
+        if let Some(a) = n.remote_mgmt_ip {
+            attach_address(tx, remote, a, None, None, ObservationSource::Snmp, now)?;
+        }
+        set_kind(tx, remote, n.remote_kind, false)?;
+        touch(tx, remote, now)?;
+        let kind = match n.protocol {
+            NeighborProtocol::Lldp => "lldp",
+            NeighborProtocol::Cdp => "cdp",
+        };
+        link(
+            tx,
+            device,
+            &n.local_port,
+            remote,
+            n.remote_port.as_deref().unwrap_or(""),
+            kind,
+            "high",
+            now,
+        )?;
+    }
+
+    // Bridge FDB: place hosts on edge ports.
+    let mut by_port: BTreeMap<&str, Vec<Mac>> = BTreeMap::new();
+    for e in &s.fdb {
+        if e.mac.is_unicast() {
+            by_port.entry(e.port.as_str()).or_default().push(e.mac);
+        }
+    }
+    for (port, macs) in by_port {
+        if uplinks.contains(port) || macs.len() > EDGE_PORT_MAX_MACS {
+            continue;
+        }
+        for mac in macs {
+            if device_by_mac(tx, mac)? == Some(device) {
+                continue;
+            }
+            let host = resolve(tx, None, Some(mac), None, now)?;
+            attach_mac(tx, host, mac, now)?;
+            touch(tx, host, now)?;
+            // A host sits on one edge port at a time: replace older placements.
+            tx.execute(
+                "DELETE FROM links WHERE kind = 'fdb' AND b_device = ?1 AND NOT (a_device = ?2 AND a_port = ?3)",
+                params![host, device, port],
+            )?;
+            link(tx, device, port, host, "", "fdb", "medium", now)?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn interfaces(
+    tx: &Transaction,
+    device: i64,
+    ifaces: &[InterfaceFacts],
+    now: i64,
+) -> rusqlite::Result<()> {
+    for i in ifaces {
+        let prev: Option<(Option<i64>, Option<i64>, i64)> = tx
+            .query_row(
+                "SELECT in_octets, out_octets, updated_ms FROM interfaces WHERE device_id = ?1 AND if_index = ?2",
+                params![device, i.index],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        let rate = |old: Option<i64>, new: Option<u64>, then: i64| -> Option<i64> {
+            let (old, new) = (old?, opt_i64(new)?);
+            let secs = (now - then) as f64 / 1000.0;
+            (new >= old && secs >= 1.0).then(|| (((new - old) as f64 * 8.0) / secs) as i64)
+        };
+        let (in_bps, out_bps) = match prev {
+            Some((pi, po, then)) => (rate(pi, i.in_octets, then), rate(po, i.out_octets, then)),
+            None => (None, None),
+        };
+        tx.execute(
+            "INSERT INTO interfaces(device_id, if_index, name, descr, alias, mac, speed_bps, oper_up,
+                in_octets, out_octets, in_bps, out_bps, updated_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+             ON CONFLICT(device_id, if_index) DO UPDATE SET name = excluded.name, descr = excluded.descr,
+                alias = excluded.alias, mac = excluded.mac, speed_bps = excluded.speed_bps,
+                oper_up = excluded.oper_up, in_octets = excluded.in_octets, out_octets = excluded.out_octets,
+                in_bps = excluded.in_bps, out_bps = excluded.out_bps, updated_ms = excluded.updated_ms",
+            params![
+                device,
+                i.index,
+                i.name,
+                i.descr,
+                i.alias,
+                i.mac.map(|m| m.to_string()),
+                opt_i64(i.speed_bps),
+                i.oper_up,
+                opt_i64(i.in_octets),
+                opt_i64(i.out_octets),
+                in_bps,
+                out_bps,
+                now
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+/// Retention and size enforcement, in bounded batches.
+pub(crate) fn maintenance(
+    conn: &Connection,
+    config: &StoreConfig,
+    counters: &Counters,
+) -> rusqlite::Result<()> {
+    let now = now_ms();
+    let raw_cut = now - config.raw_retention.as_millis() as i64;
+    let agg_cut = now - config.aggregate_retention.as_millis() as i64;
+    loop {
+        let n = conn.execute(
+            "DELETE FROM flows WHERE id IN (SELECT id FROM flows WHERE received_ms < ?1 LIMIT 5000)",
+            [raw_cut],
+        )?;
+        counters.pruned_flows.fetch_add(n as u64, Ordering::Relaxed);
+        if n < 5000 {
+            break;
+        }
+    }
+    loop {
+        // WITHOUT ROWID table: delete a few whole minute buckets at a time.
+        let n = conn.execute(
+            "DELETE FROM traffic_minutes WHERE bucket_ms IN
+                (SELECT DISTINCT bucket_ms FROM traffic_minutes WHERE bucket_ms < ?1 ORDER BY bucket_ms LIMIT 5)",
+            [agg_cut],
+        )?;
+        if n == 0 {
+            break;
+        }
+    }
+    conn.execute(
+        "DELETE FROM links WHERE last_seen < ?1",
+        [now - 7 * 86_400_000],
+    )?;
+    // Size budget: prune the oldest raw flows while over budget.
+    for _ in 0..50 {
+        let pages: i64 = conn.query_row("PRAGMA page_count", [], |r| r.get(0))?;
+        let free: i64 = conn.query_row("PRAGMA freelist_count", [], |r| r.get(0))?;
+        let size: i64 = conn.query_row("PRAGMA page_size", [], |r| r.get(0))?;
+        if ((pages - free) * size) as u64 <= config.max_db_bytes {
+            break;
+        }
+        let n = conn.execute(
+            "DELETE FROM flows WHERE id IN (SELECT id FROM flows ORDER BY id LIMIT 20000)",
+            [],
+        )?;
+        counters.pruned_flows.fetch_add(n as u64, Ordering::Relaxed);
+        if n == 0 {
+            break;
+        }
+    }
+    conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE); PRAGMA optimize;")?;
+    Ok(())
+}
