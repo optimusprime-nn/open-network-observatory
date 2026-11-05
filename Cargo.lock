@@ -12,3 +12,7 @@ dependencies = [
 [[package]]
 name = "ono-core"
 version = "0.1.0"
+
+[[package]]
+name = "ono-snmp"
+version = "0.1.0"

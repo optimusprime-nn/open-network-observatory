@@ -1,0 +1,8 @@
+[package]
+name = "ono-snmp"
+description = "Minimal SNMP v1/v2c/v3 client and MIB walkers for Open Network Observatory discovery"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
