@@ -180,5 +180,36 @@
                 <ValidationMessage>The database budget must be between 16 and 1048576 MB.</ValidationMessage>
             </max_db_mb>
         </storage>
+        <!-- [monitor] and [alerts] -->
+        <alerts>
+            <monitor_enabled type="BooleanField">
+                <Default>1</Default>
+                <Required>Y</Required>
+            </monitor_enabled>
+            <min_severity type="OptionField">
+                <Default>warning</Default>
+                <Required>Y</Required>
+                <OptionValues>
+                    <info>Info</info>
+                    <warning>Warning</warning>
+                    <critical>Critical</critical>
+                </OptionValues>
+            </min_severity>
+            <webhooks type="TextField">
+                <Mask>/^(https?:\/\/[^\s,"]+)(,https?:\/\/[^\s,"]+)*$/</Mask>
+                <ValidationMessage>Enter one or more http(s) URLs separated by commas.</ValidationMessage>
+            </webhooks>
+            <ntfy type="TextField">
+                <Mask>/^https?:\/\/[^\s"]+$/</Mask>
+                <ValidationMessage>Enter an http(s) ntfy topic URL, e.g. https://ntfy.sh/my-topic.</ValidationMessage>
+            </ntfy>
+            <exporter_silent_minutes type="IntegerField">
+                <Default>15</Default>
+                <Required>Y</Required>
+                <MinimumValue>0</MinimumValue>
+                <MaximumValue>10080</MaximumValue>
+                <ValidationMessage>Enter 0 (off) to 10080 minutes.</ValidationMessage>
+            </exporter_silent_minutes>
+        </alerts>
     </items>
 </model>

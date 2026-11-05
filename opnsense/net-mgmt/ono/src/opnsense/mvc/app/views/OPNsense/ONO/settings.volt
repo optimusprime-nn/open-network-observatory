@@ -5,7 +5,7 @@
 
 <script>
     $(document).ready(function() {
-        const forms = ['frm_general', 'frm_netflow', 'frm_discovery', 'frm_snmp', 'frm_storage'];
+        const forms = ['frm_general', 'frm_netflow', 'frm_discovery', 'frm_snmp', 'frm_storage', 'frm_alerts'];
         const dataMap = {};
         forms.forEach(function(id) { dataMap[id] = '/api/ono/settings/get'; });
 
@@ -58,6 +58,7 @@
     <li><a data-toggle="tab" href="#tab_discovery">{{ lang._('Discovery') }}</a></li>
     <li><a data-toggle="tab" href="#tab_snmp">{{ lang._('SNMP') }}</a></li>
     <li><a data-toggle="tab" href="#tab_storage">{{ lang._('Storage') }}</a></li>
+    <li><a data-toggle="tab" href="#tab_alerts">{{ lang._('Alerts') }}</a></li>
 </ul>
 <div class="tab-content content-box">
     <div id="tab_general" class="tab-pane fade in active">
@@ -74,6 +75,9 @@
     </div>
     <div id="tab_storage" class="tab-pane fade in">
         {{ partial('layout_partials/base_form', ['fields': storageForm, 'id': 'frm_storage']) }}
+    </div>
+    <div id="tab_alerts" class="tab-pane fade in">
+        {{ partial('layout_partials/base_form', ['fields': alertsForm, 'id': 'frm_alerts']) }}
     </div>
 </div>
 
