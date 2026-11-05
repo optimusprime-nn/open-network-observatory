@@ -2,6 +2,22 @@
 
 All dates are intentionally unset. Capacity figures are targets until supported by reproducible measurements.
 
+## Status
+
+| Phase | State |
+| --- | --- |
+| 0. Baseline | Done: published to GitHub, hosted CI green on the imported commit |
+| 1. Collector correctness and bounded ingestion | Implemented with synthetic fixtures, mutation fuzzing and loopback tests; soak/load tests not yet run |
+| 2. SQLite persistence | Implemented (schema v1, batched writer, rollups, retention, size budget); crash-recovery and disk-full tests open |
+| 3. Inventory and correlation | Implemented: MAC/name/address identity, address history, LLDP/CDP/FDB/ARP links, SNMP polling |
+| 4. API and dashboard | Implemented: REST API with optional token, embedded dashboard and network map; TLS and user accounts open |
+| 5. FreeBSD and OPNsense | rc.d, pkg and OPNsense plugin written and built in CI; appliance testing open |
+| 6. Scale and more protocols | Open: benchmarks, IPFIX, sFlow |
+
+Next candidates: IPFIX decoder, sFlow v5, IPv6 neighbor discovery, alerting (device down, new
+device, exporter silent), config backup of switches, multi-collector federation, TLS for the
+dashboard, generated third-party notices in releases, a measured load test with `ono generate`.
+
 ## 0. Establish the imported development baseline
 
 - Retrieve the exact archive; record hash, integrity and safe extraction results.

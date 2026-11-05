@@ -1,52 +1,76 @@
 # Architecture
 
-## Current implementation
-
-| File | Actual role |
-| --- | --- |
-| `Cargo.toml` | Virtual workspace, resolver 3, Rust 2024, version 0.1.0, Apache-2.0 |
-| `crates/ono-core/src/lib.rs` | `Device` and `ipv4_hosts`; three CIDR tests |
-| `crates/ono-core/src/netflow.rs` | `Flow`, `Decoder`, private template map; four decoder tests |
-| `crates/ono-cli/src/main.rs` | Argument dispatch, sequential TCP scanner, blocking UDP loop |
-| `src/main.rs` | Preserved standalone HTTP telemetry prototype, outside the Cargo targets |
-
-There are no third-party Rust dependencies. Tokio, rusqlite, Axum and Leptos are future choices, not installed libraries.
-
 ```text
-scan CIDR -> ipv4_hosts (max 4096) -> sequential TCP connects -> stdout
-
-collect-v9 -> blocking UdpSocket -> Decoder -> Vec<Flow> -> stdout
-                                     |
-                      HashMap<(exporter IP, source ID, template ID), Template>
+                        ┌──────────────── ono (one process) ────────────────┐
+ exporters ──UDP 2055──▶│ receiver thread ─▶ bounded queue ─▶ v9 decoder   │
+                        │                     (drops counted)    │          │
+                        │                                        ▼          │
+ subnets  ◀─ICMP/TCP──  │ discovery engine ─▶ observations ─▶ store queue   │
+ ARP table ◀──read───── │  (scheduled /         (MAC, ports,      │         │
+ SNMP agents ◀─UDP 161─ │   on demand)           SNMP facts)      ▼         │
+                        │                              single SQLite writer │
+                        │                              (batched, WAL)       │
+                        │                                        │          │
+ browser ◀──HTTP 8787── │ axum API + embedded dashboard ◀─ reader conn      │
+                        └────────────────────────────────────────────────────┘
 ```
 
-`ipv4_hosts` excludes network/broadcast addresses for prefixes through /30, includes both /31 addresses and the /32 address, and rejects oversized target sets. There is no scan scheduler or persistent inventory. `Device` contains an IP and a list of open TCP ports; it is not a durable identity model.
+## Crates
 
-`Decoder::decode(SocketAddr, &[u8])` returns `Result<Vec<Flow>, String>`. Flow fields are optional where absent, with exporter socket, source ID and exporter Unix seconds retained. The decoder reads templates and data, skips unknown templates and options, and expires cached templates after 1,800 seconds of inactivity when another packet arrives. Data use refreshes expiry. Template keys intentionally omit exporter source port.
+| Crate | Files | Role |
+| --- | --- | --- |
+| `ono-core` | `netflow/` (decoder, `builder`, `field`, `sequence`), `collector.rs`, `scan.rs`, `inventory.rs`, `lib.rs` | Protocol decoding and pipelines with no I/O policy and no third-party dependencies |
+| `ono-snmp` | BER codec, client (v1/v2c/v3 USM), MIB walkers | Talks to devices; returns plain structs |
+| `ono-store` | `schema.rs`, `ingest.rs`, `query.rs` | SQLite persistence, identity resolution, link building, API queries |
+| `ono` | `main.rs` (CLI), `discovery.rs`, `snmp.rs`, `net.rs`, `web.rs`, `config.rs`, `service.rs`, `demo.rs`, `ui/` | The product binary |
 
-Limits include 65,535-byte input, at most 128 fields/template, 4,096-byte records, and rejection after more than 10,000 decoded records. Expiry is not a cache-size cap; new exporter/template keys can accumulate. Header count, uptime and sequence are not interpreted. A malformed later FlowSet can leave earlier template updates installed. Options semantics, sampling, restart handling and protocol health metrics are missing.
+`src/main.rs` at the repository root is the original telemetry prototype, kept for provenance and
+not built.
 
-The CLI uses no async runtime, queues, database or HTTP server. It blocks while printing flows. Receive/bind errors use `expect`. The old HTTP prototype is preserved for provenance only: Linux interface counters and neighbor output are unrelated to NetFlow ingestion, other OS interface sampling is empty, and its FreeBSD comment overstates implemented behavior.
+## Decoder (ono-core::netflow)
 
-## Planned architecture
+`Decoder::decode_at(exporter, datagram, now)` validates the whole datagram against an immutable
+view of state first and only then commits template, sampling and sequence changes, so a
+malformed packet never changes state. Templates are keyed by exporter IP + source ID + template
+ID, capped globally and per exporter (LRU eviction), and expire after inactivity. Options
+templates are decoded; sampling interval/algorithm/sampler records are applied to later flows,
+which carry `sampling_interval: None` when unknown. Sequence numbers are classified as in-order,
+gap, late, duplicate or restart; a restart (uptime reset or far backwards jump) drops that
+exporter's templates. See [NetFlow notes](docs/NETFLOW_V9.md).
 
-```text
-explicit discovery scope -> bounded workers -> observations -----+
-                                                               |
-exporters -> UDP receiver -> v9 decoder -> normalized events -----+
-                                  |                            |
-                        bounded template cache                 v
-                                                   bounded ingestion queue
-                                                               |
-                                                    single SQLite writer
-                                                               |
-                                                   inventory + aggregates
-                                                               |
-                                                   query API -> dashboard
-```
+## Collection pipeline (ono-core::collector)
 
-These are future boundaries. Separate blocking storage from reception, bound queue/cache/discovery memory, and expose overload drops. UDP has no reliable application backpressure. Decide a measured drop policy and keep discovery resource budgets independent of collection. Add shutdown deadlines and explicit transaction semantics.
+A receiver thread reads UDP and `try_send`s into a bounded channel; a decoder thread drains it
+and hands events to a sink. Overload is dropped at the queue and counted. `stop()` drains and
+joins. In the daemon the sink only `try_send`s into the store's queue, so storage never blocks
+reception either.
 
-Normalized events should retain collector receive time, available exporter times, interface IDs, sampling and field widths. Missing values stay missing. Addresses are observations with validity intervals, not permanent device IDs; correlation needs evidence and must handle IP reuse, NAT and multiple interfaces.
+## Storage (ono-store)
 
-Keep parsing OS-independent. Add platform adapters only when real needs arise. NetFlow v9 is first, IPFIX next, sFlow separately. Windows and Linux CI are baseline targets; native FreeBSD and appliance verification remain separate gates. See the storage and platform plans for future contracts and acceptance criteria.
+One writer thread commits batches (size or age bound) in single transactions; flow inserts and
+minute rollups happen in the same transaction, so rollups cannot double count on retry. Readers
+use a separate WAL connection. Identity: a MAC match wins, then the SNMP system name, then the
+address — unless the stored MAC for that address differs (reassignment, recorded in
+`address_history`). SNMP facts produce links: LLDP/CDP (high), FDB edge ports with ≤2 MACs
+(medium, uplinks excluded), ARP adjacency (low, drawn only when nothing better exists).
+Retention deletes in bounded batches; a size budget prunes the oldest raw flows.
+
+## Discovery (ono::discovery)
+
+Per pass: expand targets (configured or attached subnets, minus exclusions, capped), probe each
+with ICMP and TCP using a worker pool, merge the OS neighbor cache, then resolve names and query
+SNMP in parallel, and hand all observations to the store in one job. A separate poller refreshes
+SNMP interface counters for rates.
+
+## API and UI (ono::web, ono/ui)
+
+Axum on a Tokio runtime; store calls run on the blocking pool. Optional bearer token (constant
+time compare), CSP and no-store headers. The dashboard is three static files compiled into the
+binary; all network-sourced strings are inserted as text nodes. The map is a canvas
+force-directed layout with drag-to-pin, zoom/pan, filters and animated traffic on links.
+
+## Platforms
+
+Windows: service via the SCM (`ono service install`), logs to `%ProgramData%\ONO\ono.log`.
+FreeBSD/OPNsense: rc.d script and MVC plugin under `packaging/freebsd` and `opnsense/`. Parsing
+and storage are OS-independent; only ICMP, ARP-table reading and service management differ.

@@ -4,4 +4,15 @@ The original workspace declares `Apache-2.0`, and its LICENSE contains the Apach
 
 The full text was retrieved from [the Apache Software Foundation](https://www.apache.org/licenses/LICENSE-2.0.txt). No new ownership claim or contributor agreement is introduced.
 
-The inspected Cargo manifests and generated lockfile contain no third-party Cargo dependencies: ono-cli depends only on the local ono-core crate. Future dependencies, native libraries, copied assets and redistributed binaries require their own license/notice review. The cargo-audit workflow checks advisories; it does not replace a license review.
+## Third-party dependencies
+
+The baseline had none. The suite now uses crates from crates.io (Tokio, Axum, Clap, Serde, TOML,
+rusqlite with bundled SQLite, windows-service/windows-sys, if-addrs, dns-lookup, socket2 and, in
+`ono-snmp`, RustCrypto primitives). On the lockfile as of this change, 104 third-party packages
+resolve to permissive licenses: MIT and/or Apache-2.0 (most), plus Zlib, BSD-3-Clause,
+BSL-1.0, Unlicense and Unicode-3.0 alternatives or components. SQLite itself is public domain.
+No copyleft-only dependency is present (one crate offers LGPL-2.1 only as one of three options).
+
+Recount with `cargo metadata --format-version 1 --locked` when dependencies change. Binary
+releases should ship a generated third-party notice file; that is not automated yet. The
+cargo-audit workflow checks advisories; it does not replace a license review.

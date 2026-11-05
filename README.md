@@ -1,53 +1,95 @@
 # Open Network Observatory (ONO)
 
-Rust network discovery and NetFlow v9 collection, intended to grow into a monitoring platform for approximately 1,000 devices. This is a validated development baseline, not a production collector or a benchmarked capacity claim.
+See your whole network — routers, switches, firewalls, servers, workstations, printers — on a
+live map, with the traffic flowing across it. One Rust binary does discovery, NetFlow
+collection, storage and the dashboard. It runs on Windows (as a service), Linux and
+FreeBSD, with an OPNsense plugin in progress.
 
-## What works now
+```text
+ono            # start everything with defaults and open http://127.0.0.1:8787
+ono demo       # explore the dashboard with an invented network (nothing is scanned)
+```
 
-- Rust 2024 Cargo workspace: `ono-core` and `ono-cli`, standard library only.
-- Sequential IPv4 TCP-connect discovery with at most 4,096 targets and a 150 ms timeout per port. Only addresses with an open selected TCP port are printed.
-- NetFlow v9 UDP collection, bound to `127.0.0.1:2055` by default, printing decoded records to stdout.
-- Templates scoped by exporter IP, source ID and template ID; IPv4/IPv6 endpoints, ports, protocol, byte/packet counters.
-- Checked packet/FlowSet lengths, limits on template fields and record size, plus 30-minute inactivity expiry. There is **no global template-cache limit**.
-- Seven unit tests, passing on Windows with Rust 1.99.1. See [verification](docs/VERIFICATION.md) for the complete results and limits.
+Only scan networks you administer.
 
-Not implemented: SQLite persistence, asynchronous ingestion, options-template interpretation, sequence diagnostics, device correlation, ARP/ICMP discovery, IPFIX, sFlow, an integrated API/dashboard, or OPNsense packaging. Unknown-template data is silently skipped. UDP/socket failures can terminate the CLI. Template state can change before a later malformed FlowSet rejects the packet. The decoder is an early implementation and needs hardening before remote deployment.
+## What it does
 
-## Build and run
+| Area | Implemented | Notes |
+| --- | --- | --- |
+| **Discovery** | Parallel ICMP echo + TCP-connect probes of your subnets (auto-detected or configured), local ARP table, reverse DNS, scheduled and on-demand | ICMP uses `IcmpSendEcho` on Windows; on Linux/FreeBSD it needs unprivileged ICMP, otherwise TCP + ARP are used |
+| **SNMP** | v1/v2c/v3 client; system info, interfaces and counters, IP addresses, ARP tables of routers, LLDP and CDP neighbors, bridge forwarding tables | See [crates/ono-snmp](crates/ono-snmp). Tested against an in-process agent, not yet against real vendor hardware |
+| **Topology** | Links from LLDP/CDP (high confidence), switch port tables (medium), router ARP/flows (low); identity by MAC → SNMP name → address, address reuse tracked | Map prefers physical links; inferred links can be hidden |
+| **Traffic** | NetFlow v9 (templates, options, sampling, sequence diagnostics), bounded receive queue, per-minute rollups, top talkers / conversations / services / protocols / exporters, raw flow search | Counters are stored unextrapolated; sampling interval shown where exporters report it |
+| **Dashboard** | Overview, force-directed network map with animated traffic, device inventory with editing and CSV export, traffic, exporter health, discovery history, settings editor | Embedded in the binary; works offline; light/dark |
+| **API** | JSON REST API, optional bearer token | [docs/API.md](docs/API.md) |
+| **Storage** | SQLite (WAL), single batched writer, retention and size budget, checksummed migrations | [docs/STORAGE.md](docs/STORAGE.md) |
+| **Windows** | Service install/uninstall/start/stop, Inno Setup installer with firewall rule, portable zip | Installer built in CI; see [packaging/windows](packaging/windows) |
+| **FreeBSD / OPNsense** | rc.d service, pkg build, OPNsense MVC plugin | Built in CI on FreeBSD; **not yet tested on an appliance** — [docs/OPNSENSE_FREEBSD.md](docs/OPNSENSE_FREEBSD.md) |
 
-Install a stable Rust toolchain with Rust 2024 support. This packaged revision uses `as_chunks` and let-chains, requiring Rust 1.88 or later; 1.88 has not been tested, while 1.99.1 has. Use the workspace root containing `Cargo.toml`:
+Not yet: IPFIX and sFlow, IPv6 sweeps (IPv6 flows are decoded), alerting, multi-site, user
+accounts. Capacity targets (~1,000 devices, 100k active flows, 30 days of history) have not been
+benchmarked; [docs/VERIFICATION.md](docs/VERIFICATION.md) lists what has been measured.
+
+## Install
+
+**Windows:** run `ono-<version>-windows-x64-setup.exe` from the releases page. It installs the
+service (dashboard at <http://127.0.0.1:8787>) and optionally opens UDP 2055 for NetFlow
+exporters. Config and database live in `%ProgramData%\ONO`. Or unzip the portable build and run
+`ono.exe`; from an elevated prompt, `ono service install` sets up the service.
+
+**Linux / FreeBSD:** build from source (below) and run `ono serve`. FreeBSD packages and the
+OPNsense plugin are described in [docs/OPNSENSE_FREEBSD.md](docs/OPNSENSE_FREEBSD.md).
+
+## Getting the most out of it
+
+1. **Map switches and routers:** add your read-only SNMP community (Settings → SNMP), or a v3
+   user in `ono.toml`. LLDP/CDP neighbors and switch port tables are what turn a list of hosts
+   into a wiring map.
+2. **See traffic:** point NetFlow v9 exporters at this machine, UDP 2055 (OPNsense:
+   Reporting → NetFlow; pfSense: softflowd; Cisco, MikroTik, Juniper and others natively). The
+   Exporters page has per-vendor hints and health counters.
+3. **Several subnets:** list them in Settings → Discovery; routers' ARP tables (via SNMP) also
+   reveal hosts on subnets you don't sweep.
+
+## Commands
+
+```text
+ono [serve] [--open]          collector + discovery + dashboard
+ono demo                      invented network with live generated flows
+ono discover [CIDR...]        one discovery pass, printed as a table (--json, --save)
+ono scan <CIDR> [-p 22,443]   TCP-connect scan
+ono collect [BIND]            print decoded NetFlow v9 (--json, --allow, --duration)
+ono generate [TARGET]         send synthetic NetFlow v9 (--packets, --records, --pps)
+ono check-config / init-config
+ono service install|uninstall|start|stop|status      (Windows)
+```
+
+All settings: [docs/CONFIG.md](docs/CONFIG.md). Every key is optional.
+
+## Build and test
+
+Rust 1.88+ (2024 edition; developed and tested with 1.99.1):
 
 ```sh
 cargo fmt --all -- --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
-cargo test --locked --workspace --all-targets
-cargo test --locked --workspace --doc
-cargo build --locked --release --workspace
-
-# TCP discovery: replace this documentation-only address with an authorized CIDR.
-cargo run --locked -p ono-cli -- scan 192.0.2.1/32 22,80,443
-
-# Flow collector; stop with Ctrl+C (no graceful drain implementation yet).
-cargo run --locked -p ono-cli -- collect-v9
-# Explicit management interface, only after configuring exporter/firewall access:
-cargo run --locked -p ono-cli -- collect-v9 192.0.2.10:2055
+cargo test --locked --workspace
+cargo build --locked --release -p ono
 ```
 
-Default scan ports: 22, 53, 80, 443, 445, 3389, 8006 and 8080, all using TCP. `--help` is not implemented; no arguments prints scan usage and exits with status 2. The CLI recognizes `scan` and `collect-v9`. UDP reception and stdout processing are synchronous. Only scan systems you administer.
+CI runs these on Ubuntu and Windows, builds the FreeBSD package and the Windows installer.
 
-The original archive calls itself v0.2.0, while Cargo metadata says **0.1.0**. That metadata is preserved to avoid pretending a release occurred. A separate root `src/main.rs` contains an older telemetry HTTP prototype but is **not a Cargo target**. It does not establish that the flow collector has an API or UI.
+## Layout
 
-## Development and handoff
+| Crate | Role |
+| --- | --- |
+| `ono-core` | NetFlow v9 decoder, bounded collector pipeline, TCP scan, inventory types (std only) |
+| `ono-snmp` | SNMP client and MIB walkers |
+| `ono-store` | SQLite schema, ingestion, identity resolution, topology and traffic queries |
+| `ono` | The binary: CLI, discovery engine, HTTP API, embedded dashboard, Windows service |
 
-- [Architecture and real file map](ARCHITECTURE.md)
-- [Roadmap and acceptance criteria](ROADMAP.md)
-- [Build/test details](docs/BUILD_TEST.md)
-- [NetFlow v9 notes and known gaps](docs/NETFLOW_V9.md)
-- [SQLite/storage plan](docs/STORAGE.md)
-- [OPNsense/FreeBSD plan](docs/OPNSENSE_FREEBSD.md)
-- [Contributing](CONTRIBUTING.md), [Claude instructions](CLAUDE.md), and [GitHub setup](GITHUB_SETUP.md)
-- [Source provenance](docs/IMPORT.md), [licensing](docs/LICENSING.md), [verification](docs/VERIFICATION.md)
+More: [architecture](ARCHITECTURE.md), [roadmap](ROADMAP.md), [NetFlow notes](docs/NETFLOW_V9.md),
+[contributing](CONTRIBUTING.md), [provenance of the original source](docs/IMPORT.md).
 
-License: [Apache-2.0](LICENSE). Original attribution is retained in [NOTICE](NOTICE). There are no third-party Cargo dependencies in this baseline. Capacity targets of 1,000 devices, 100,000 active flows and 30-day aggregate history remain unmeasured. Flow visibility depends on what exporters deliver; routed traffic does not cover every switched LAN conversation.
-
-No GitHub repository or remote push has been completed. The intended destination is `Optimusprimeums/open-network-observatory`, private initially. Follow the handoff to publish and verify the exact remote commit and CI results.
+License: [Apache-2.0](LICENSE); original attribution in [NOTICE](NOTICE). Third-party crates are
+listed in `Cargo.lock` and reviewed in [docs/LICENSING.md](docs/LICENSING.md).

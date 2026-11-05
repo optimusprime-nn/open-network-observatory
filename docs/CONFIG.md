@@ -54,6 +54,7 @@ timeout_ms = 1500
 retries = 1
 max_repetitions = 20
 communities = ["public"]    # SNMP v1/v2c communities tried in order
+poll_minutes = 5            # interface counter polling of SNMP devices; 0 = off
 
 # SNMPv3 users (authPriv). Tried after communities.
 # [[snmp.v3]]
