@@ -86,7 +86,7 @@ function askToken() {
 let timers = [];
 let cleanup = [];
 function every(ms, fn) { fn(); timers.push(setInterval(fn, ms)); }
-const pages = { overview, map, devices, device: deviceDetail, traffic, events, exporters, discovery, settings };
+const pages = { overview, map, devices, device: deviceDetail, traffic, events, logs, exporters, discovery, settings };
 function route() {
   timers.forEach(clearInterval); timers = [];
   cleanup.forEach((f) => f()); cleanup = [];
@@ -97,7 +97,7 @@ function route() {
   view.className = page === 'map' ? 'full' : '';
   view.replaceChildren();
   $('#title').textContent = { overview: 'Overview', map: 'Network map', devices: 'Devices', device: 'Device', traffic: 'Traffic',
-    events: 'Events and alerts', exporters: 'NetFlow exporters', discovery: 'Discovery', settings: 'Settings' }[page] || 'Overview';
+    events: 'Events and alerts', logs: 'Syslog', exporters: 'NetFlow exporters', discovery: 'Discovery', settings: 'Settings' }[page] || 'Overview';
   fn(arg).catch((e) => view.replaceChildren(empty('Could not load this page', e.message)));
 }
 window.addEventListener('hashchange', route);
@@ -524,6 +524,7 @@ function deviceBody(d, { full = false } = {}) {
         h('td', {}, i.oper_up == null ? '' : statusDot(i.oper_up ? 'up' : 'down')), h('td', { class: 'num' }, i.speed_bps ? rate(i.speed_bps) : '–'),
         h('td', { class: 'num' }, rate(i.in_bps)), h('td', { class: 'num' }, rate(i.out_bps))))))],
     h('h3', {}, 'Monitoring'), monitorBox(d),
+    h('h3', {}, 'Recent logs'), deviceLogs(d),
     h('h3', {}, 'Edit'),
     h('div', { class: 'grid', style: { gap: '8px' } }, label, kindSel, notes,
       h('div', { class: 'row' }, h('button', { class: 'primary', onclick: save }, 'Save'), h('span', { class: 'muted' }, 'Setting the type stops automatic reclassification.'),
@@ -705,6 +706,11 @@ const FIELDS = {
     ['webhooks', 'secrets', 'Webhook URLs', 'Slack, Microsoft Teams, Discord, Mattermost or any JSON endpoint; separate several with spaces'],
     ['ntfy', 'secret', 'ntfy topic URL', 'Phone push notifications, e.g. https://ntfy.sh/your-private-topic'],
     ['exporter_silent_minutes', 'num', 'Report silent exporters after (minutes)', '0 = off']],
+  syslog: [['enabled', 'bool', 'Syslog receiver', 'Point routers, switches, firewalls and servers at this machine to collect their logs'],
+    ['listen', 'text', 'Listen address', 'UDP address:port; 514 needs privileges on Linux/FreeBSD (use e.g. 0.0.0.0:5514); restart required'],
+    ['allow', 'list', 'Allowed senders', 'blank = accept any'],
+    ['event_severity', 'select:0,1,2,3,4,5,6,7', 'Raise an event at or above', '0 emergency · 1 alert · 2 critical · 3 error · 4 warning · 5 notice · 6 info · 7 debug'],
+    ['event_cooldown_minutes', 'num', 'Event cooldown per sender (minutes)']],
   server: [['listen', 'text', 'Dashboard address', 'Use 0.0.0.0:8787 to allow other machines (a token is then required); restart required'], ['token', 'secret', 'Access token']],
 };
 async function settings() {
@@ -733,7 +739,7 @@ async function settings() {
     form.replaceChildren(...FIELDS[tab].flatMap(([key, type, label, help]) => {
       const sec = config[tab]; const v = sec[key];
       let input;
-      if (type.startsWith('select:')) input = h('select', { onchange: (e) => (sec[key] = e.target.value) }, type.slice(7).split(',').map((o) => h('option', { value: o, selected: o === v }, o)));
+      if (type.startsWith('select:')) input = h('select', { onchange: (e) => (sec[key] = typeof v === 'number' ? Number(e.target.value) : e.target.value) }, type.slice(7).split(',').map((o) => h('option', { value: o, selected: o === String(v) }, o)));
       else if (type === 'bool') input = h('input', { type: 'checkbox', checked: v, onchange: (e) => (sec[key] = e.target.checked) });
       else if (type === 'num') input = h('input', { type: 'number', value: v, min: 0, oninput: (e) => (sec[key] = Number(e.target.value)) });
       else if (type === 'list' || type === 'nums' || type === 'secrets') input = h('input', { type: 'text', value: (v || []).join(', '), oninput: (e) => {
@@ -781,7 +787,7 @@ function monitorBox(d) {
 }
 
 const EVENT_LABEL = { device_down: 'Device down', device_up: 'Device up', new_device: 'New device', interface_down: 'Interface down',
-  interface_up: 'Interface up', exporter_silent: 'Exporter silent', exporter_resumed: 'Exporter resumed', inventory: 'Inventory', test: 'Test' };
+  interface_up: 'Interface up', exporter_silent: 'Exporter silent', exporter_resumed: 'Exporter resumed', inventory: 'Inventory', syslog: 'Syslog', test: 'Test' };
 async function events() {
   const kind = h('select', {}, h('option', { value: '' }, 'All events'), Object.entries(EVENT_LABEL).map(([k, v]) => h('option', { value: k }, v)));
   const sev = h('select', {}, [['', 'Any severity'], ['warning', 'Warning and above'], ['critical', 'Critical only']].map(([v, t]) => h('option', { value: v }, t)));
@@ -808,6 +814,47 @@ async function events() {
   }
   [kind, sev, openOnly].forEach((c) => c.addEventListener('change', load));
   every(15000, load);
+}
+
+// ---------- syslog ----------
+const LEVELS = ['emerg', 'alert', 'crit', 'error', 'warn', 'notice', 'info', 'debug'];
+const level = (sev) => sev == null ? h('span', { class: 'lvl' }, '–') : h('span', { class: 'lvl l' + sev }, LEVELS[sev] || sev);
+function logTable(rows, { device = true } = {}) {
+  return h('table', {}, h('thead', {}, h('tr', {}, ['Time', 'Level', device && 'Source', 'App', 'Message'].filter(Boolean).map((t) => h('th', {}, t)))),
+    h('tbody', {}, rows.map((l) => h('tr', {},
+      h('td', { class: 'muted', title: when(l.ts), style: { whiteSpace: 'nowrap' } }, new Date(l.ts).toLocaleTimeString()),
+      h('td', {}, level(l.severity)),
+      device && h('td', {}, l.device_id ? h('a', { href: '#', onclick: (e) => { e.preventDefault(); showDevice(l.device_id); } }, l.device || l.source_ip) : h('span', { class: 'mono' }, l.host || l.source_ip)),
+      h('td', { class: 'muted' }, l.app || ''),
+      h('td', { class: 'msg' }, l.message)))));
+}
+function deviceLogs(d) {
+  const box = h('div', {}, h('span', { class: 'muted' }, 'Loading…'));
+  api(`/logs?device=${d.id}&limit=15`).then((rows) => box.replaceChildren(rows.length ? logTable(rows, { device: false })
+    : h('div', { class: 'muted' }, 'No syslog from this device. Point its syslog at this server (UDP 514) to collect logs.')))
+    .catch((e) => box.replaceChildren(h('span', { class: 'muted' }, e.message)));
+  return box;
+}
+async function logs() {
+  const q = h('input', { type: 'search', placeholder: 'Search messages…', style: { width: '280px' } });
+  const ip = h('input', { type: 'search', placeholder: 'Source IP', style: { width: '140px' } });
+  const sev = h('select', {}, h('option', { value: '' }, 'All levels'), LEVELS.slice(0, 7).map((l, i) => h('option', { value: i }, `${l} and worse`)));
+  const live = h('input', { type: 'checkbox', checked: true });
+  const body = h('div'), status = h('span', { class: 'muted' });
+  view.append(h('div', { class: 'card' }, h('div', { class: 'row', style: { marginBottom: '12px' } }, q, ip, sev, h('label', { class: 'pill' }, live, 'Live'), h('span', { class: 'spacer' }), status), body));
+  async function load() {
+    const p = new URLSearchParams({ limit: 500 });
+    if (q.value) p.set('q', q.value);
+    if (ip.value) p.set('ip', ip.value.trim());
+    if (sev.value !== '') p.set('max_severity', sev.value);
+    const [rows, st] = await Promise.all([api('/logs?' + p), api('/stats')]);
+    status.textContent = st.syslog.running ? `${num(st.syslog.received)} messages received since start` : 'Syslog receiver not running (see Settings → Syslog)';
+    body.replaceChildren(rows.length ? logTable(rows) : empty('No log messages', 'Configure devices to send syslog to this server on UDP 514 (or the configured port).'));
+  }
+  let t;
+  [q, ip].forEach((i) => i.addEventListener('input', () => { clearTimeout(t); t = setTimeout(load, 300); }));
+  sev.addEventListener('change', load);
+  every(5000, () => live.checked ? load() : null);
 }
 
 // ---------- prefs ----------

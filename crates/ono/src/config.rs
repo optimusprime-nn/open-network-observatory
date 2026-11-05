@@ -16,6 +16,35 @@ pub struct Config {
     pub snmp: Snmp,
     pub monitor: Monitor,
     pub alerts: Alerts,
+    pub syslog: Syslog,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Syslog {
+    pub enabled: bool,
+    /// UDP address. Port 514 needs privileges on Linux/FreeBSD; devices can
+    /// usually be pointed at another port.
+    pub listen: String,
+    /// Senders allowed; empty = any.
+    pub allow: Vec<String>,
+    /// Messages at this syslog severity or worse become events
+    /// (0 emergency, 1 alert, 2 critical, 3 error, 4 warning).
+    pub event_severity: u8,
+    /// At most one event per sender per this many minutes.
+    pub event_cooldown_minutes: u64,
+}
+
+impl Default for Syslog {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            listen: "0.0.0.0:514".into(),
+            allow: Vec::new(),
+            event_severity: 3,
+            event_cooldown_minutes: 10,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -278,6 +307,20 @@ impl Config {
         {
             if !(u.starts_with("https://") || u.starts_with("http://")) {
                 errors.push(format!("alerts: not an http(s) URL: {u}"));
+            }
+        }
+        if self.syslog.listen.parse::<SocketAddr>().is_err() {
+            errors.push(format!(
+                "syslog.listen: not an address:port: {}",
+                self.syslog.listen
+            ));
+        }
+        if self.syslog.event_severity > 7 {
+            errors.push("syslog.event_severity: 0..=7".into());
+        }
+        for a in &self.syslog.allow {
+            if a.parse::<IpAddr>().is_err() {
+                errors.push(format!("syslog.allow: not an IP address: {a}"));
             }
         }
         if self.monitor.interval_seconds < 10 {

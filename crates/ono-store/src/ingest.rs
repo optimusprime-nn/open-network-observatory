@@ -92,6 +92,7 @@ impl Writer {
                     Job::Checks(results, threshold) => {
                         crate::monitor::apply_checks(&tx, &results, threshold)?
                     }
+                    Job::Syslog(msgs) => crate::logs::insert(&tx, &msgs)?,
                     Job::ExporterSweep(after) => {
                         crate::monitor::exporter_sweep(&tx, after, now_ms())?
                     }
@@ -839,6 +840,7 @@ pub(crate) fn maintenance(
         }
     }
     conn.execute("DELETE FROM events WHERE ts < ?1", [now - 90 * 86_400_000])?;
+    crate::logs::prune(conn, now)?;
     conn.execute(
         "DELETE FROM availability WHERE bucket_ms < ?1",
         [now - 90 * 86_400_000],
