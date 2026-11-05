@@ -11,6 +11,7 @@ mod net;
 mod service;
 mod snmp;
 mod syslog;
+mod tls;
 mod web;
 
 use clap::{Parser, Subcommand};
@@ -356,30 +357,55 @@ pub(crate) fn serve(
         .map_err(|e| format!("server.listen: {e}"))?;
     let rt = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
     let result = rt.block_on(async {
-        let listener = tokio::net::TcpListener::bind(listen)
-            .await
-            .map_err(|e| format!("dashboard tcp/{listen}: {e}"))?;
-        let url = format!("http://{}", browser_addr(listen));
-        log::info(format!("dashboard {url}"));
-        if open {
-            open_browser(&url);
-        }
         let stop = shutdown.clone();
-        axum::serve(listener, web::router(app))
-            .with_graceful_shutdown(async move {
-                let flag = async {
-                    while !stop.load(Ordering::Relaxed) {
-                        tokio::time::sleep(Duration::from_millis(250)).await;
-                    }
-                };
-                tokio::select! {
-                    _ = tokio::signal::ctrl_c() => {}
-                    _ = flag => {}
+        let stopped = async move {
+            let flag = async {
+                while !stop.load(Ordering::Relaxed) {
+                    tokio::time::sleep(Duration::from_millis(250)).await;
                 }
-                log::info("shutting down");
-            })
-            .await
-            .map_err(|e| e.to_string())
+            };
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = flag => {}
+            }
+            log::info("shutting down");
+        };
+        if cfg.server.tls {
+            let (cert, key) = tls::ensure_cert(&cfg.server.cert, &cfg.server.key, config_path)?;
+            let _ = rustls::crypto::ring::default_provider().install_default();
+            let tls = axum_server::tls_rustls::RustlsConfig::from_pem_file(&cert, &key)
+                .await
+                .map_err(|e| format!("TLS certificate {}: {e}", cert.display()))?;
+            let url = format!("https://{}", browser_addr(listen));
+            log::info(format!("dashboard {url} (certificate {})", cert.display()));
+            if open {
+                open_browser(&url);
+            }
+            let handle = axum_server::Handle::new();
+            let h = handle.clone();
+            tokio::spawn(async move {
+                stopped.await;
+                h.graceful_shutdown(Some(Duration::from_secs(5)));
+            });
+            axum_server::bind_rustls(listen, tls)
+                .handle(handle)
+                .serve(web::router(app).into_make_service())
+                .await
+                .map_err(|e| format!("dashboard tcp/{listen}: {e}"))
+        } else {
+            let listener = tokio::net::TcpListener::bind(listen)
+                .await
+                .map_err(|e| format!("dashboard tcp/{listen}: {e}"))?;
+            let url = format!("http://{}", browser_addr(listen));
+            log::info(format!("dashboard {url}"));
+            if open {
+                open_browser(&url);
+            }
+            axum::serve(listener, web::router(app))
+                .with_graceful_shutdown(stopped)
+                .await
+                .map_err(|e| e.to_string())
+        }
     });
     shutdown.store(true, Ordering::Relaxed);
     if let Some(c) = collector.lock().ok().and_then(|mut c| c.take()) {

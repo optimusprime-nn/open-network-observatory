@@ -711,7 +711,8 @@ const FIELDS = {
     ['allow', 'list', 'Allowed senders', 'blank = accept any'],
     ['event_severity', 'select:0,1,2,3,4,5,6,7', 'Raise an event at or above', '0 emergency · 1 alert · 2 critical · 3 error · 4 warning · 5 notice · 6 info · 7 debug'],
     ['event_cooldown_minutes', 'num', 'Event cooldown per sender (minutes)']],
-  server: [['listen', 'text', 'Dashboard address', 'Use 0.0.0.0:8787 to allow other machines (a token is then required); restart required'], ['token', 'secret', 'Access token']],
+  server: [['listen', 'text', 'Dashboard address', 'Use 0.0.0.0:8787 to allow other machines (a token is then required); restart required'], ['token', 'secret', 'Access token'],
+    ['tls', 'bool', 'HTTPS', 'Serve the dashboard over HTTPS; restart required'], ['cert', 'text', 'Certificate file (PEM)', 'blank = generate a self-signed certificate next to the config file'], ['key', 'text', 'Private key file (PEM)']],
 };
 async function settings() {
   const { config, path } = await api('/config');

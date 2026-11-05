@@ -99,6 +99,12 @@ impl Default for Alerts {
 pub struct Server {
     pub listen: String,
     pub token: String,
+    /// Serve the dashboard over HTTPS.
+    pub tls: bool,
+    /// PEM certificate chain and private key; empty = generate a
+    /// self-signed pair next to the config file.
+    pub cert: String,
+    pub key: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -163,6 +169,9 @@ impl Default for Server {
         Self {
             listen: "127.0.0.1:8787".into(),
             token: String::new(),
+            tls: false,
+            cert: String::new(),
+            key: String::new(),
         }
     }
 }

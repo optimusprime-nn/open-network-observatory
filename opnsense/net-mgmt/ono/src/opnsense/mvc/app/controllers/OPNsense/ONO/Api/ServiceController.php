@@ -73,6 +73,7 @@ class ServiceController extends ApiMutableServiceControllerBase
             'address' => $address,
             'port' => (int)(string)$general->listen_port,
             'token_set' => trim((string)$general->token) !== '',
+            'tls' => (string)$general->tls === '1',
             'enabled' => (string)$general->enabled === '1',
         ];
     }
@@ -94,7 +95,8 @@ class ServiceController extends ApiMutableServiceControllerBase
             $address = '::1';
         }
         $host = strpos($address, ':') !== false ? '[' . $address . ']' : $address;
-        $url = sprintf('http://%s:%d%s', $host, (int)(string)$general->listen_port, $path);
+        $tls = (string)$general->tls === '1';
+        $url = sprintf('%s://%s:%d%s', $tls ? 'https' : 'http', $host, (int)(string)$general->listen_port, $path);
 
         $result = ['reachable' => false, 'http_status' => null, 'url' => $url, 'data' => null, 'error' => null];
         if (!function_exists('curl_init')) {
@@ -114,7 +116,11 @@ class ServiceController extends ApiMutableServiceControllerBase
             CURLOPT_CONNECTTIMEOUT => 2,
             CURLOPT_TIMEOUT => 4,
             CURLOPT_FOLLOWLOCATION => false,
-            CURLOPT_PROTOCOLS => CURLPROTO_HTTP,
+            CURLOPT_PROTOCOLS => CURLPROTO_HTTP | CURLPROTO_HTTPS,
+            // The daemon's certificate is self-signed and this request never
+            // leaves the firewall (loopback or its own address).
+            CURLOPT_SSL_VERIFYPEER => false,
+            CURLOPT_SSL_VERIFYHOST => 0,
             CURLOPT_HTTPHEADER => $headers,
         ]);
         $body = curl_exec($ch);

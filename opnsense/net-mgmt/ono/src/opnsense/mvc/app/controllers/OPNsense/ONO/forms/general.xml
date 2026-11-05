@@ -26,6 +26,12 @@
         <help>TCP port of the web UI and API (default 8787). Must not collide with the OPNsense web GUI port.</help>
     </field>
     <field>
+        <id>ono.general.tls</id>
+        <label>HTTPS</label>
+        <type>checkbox</type>
+        <help>Serve the ONO web UI over HTTPS with a self-signed certificate generated in /usr/local/etc/ono (replace ono-tls-cert.pem / ono-tls-key.pem with your own if you like). Needed to embed the UI in this HTTPS web GUI and to keep the token private on the network.</help>
+    </field>
+    <field>
         <id>ono.general.token</id>
         <label>API token</label>
         <type>password</type>

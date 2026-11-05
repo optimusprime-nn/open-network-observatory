@@ -25,6 +25,10 @@
                 <Mask>/^[A-Za-z0-9._~+\/=-]{16,256}$/</Mask>
                 <ValidationMessage>The token must be 16 to 256 characters from A-Z a-z 0-9 . _ ~ + / = -</ValidationMessage>
             </token>
+            <tls type="BooleanField">
+                <Default>1</Default>
+                <Required>Y</Required>
+            </tls>
         </general>
         <!-- [netflow] -->
         <netflow>
