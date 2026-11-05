@@ -102,7 +102,11 @@ pub fn router(app: Shared) -> Router {
         .route("/discovery/status", get(discovery_status))
         .route("/config", get(get_config).put(put_config))
         .layer(middleware::from_fn_with_state(app.clone(), auth));
+    let metrics_route = Router::new()
+        .route("/metrics", get(prometheus))
+        .layer(middleware::from_fn_with_state(app.clone(), auth));
     Router::new()
+        .merge(metrics_route)
         .route("/api/v1/health", get(health))
         .nest("/api/v1", api)
         .route("/", get(index))
@@ -157,6 +161,18 @@ async fn auth(State(app): State<Shared>, headers: HeaderMap, req: Request, next:
     } else {
         ApiError(StatusCode::UNAUTHORIZED, "token required".into()).into_response()
     }
+}
+
+async fn prometheus(State(app): State<Shared>) -> Result<Response, ApiError> {
+    let body = blocking(&app, crate::metrics::render).await?;
+    Ok((
+        [(
+            header::CONTENT_TYPE,
+            "text/plain; version=0.0.4; charset=utf-8",
+        )],
+        body,
+    )
+        .into_response())
 }
 
 async fn health(State(app): State<Shared>) -> Json<Value> {
