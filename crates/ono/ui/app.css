@@ -30,6 +30,17 @@ a { color: var(--accent); text-decoration: none; }
 #nav a i { font-style: normal; width: 18px; text-align: center; }
 #nav a:hover { background: var(--panel-2); color: var(--text); }
 #nav a.active { background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); }
+.badge { margin-left: auto; background: var(--bad); color: #fff; border-radius: 999px; font-size: 11px; padding: 0 7px; font-style: normal; }
+.sev { display: inline-block; width: 10px; height: 10px; border-radius: 3px; flex: none; }
+.sev.critical { background: var(--bad); } .sev.warning { background: var(--warn); } .sev.info { background: var(--accent); }
+tr.acked td { opacity: .55; }
+.avail { display: flex; gap: 2px; height: 22px; align-items: stretch; margin: 6px 0; }
+.avail span { flex: 1; border-radius: 2px; background: var(--panel-2); }
+.avail span.ok { background: var(--accent-2); } .avail span.part { background: var(--warn); } .avail span.bad { background: var(--bad); }
+.lvl { font-size: 11px; padding: 0 6px; border-radius: 4px; background: var(--panel-2); text-transform: uppercase; letter-spacing: .03em; }
+.lvl.l0, .lvl.l1, .lvl.l2 { background: var(--bad); color: #fff; } .lvl.l3 { color: var(--bad); } .lvl.l4 { color: var(--warn); }
+td.msg { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 12px; overflow-wrap: anywhere; }
+.down-list { display: flex; flex-wrap: wrap; gap: 6px; }
 .nav-foot { margin-top: auto; font-size: 12px; color: var(--muted); padding: 8px 10px; }
 main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 #top { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 22px;

@@ -58,9 +58,9 @@
                 );
                 return;
             }
-            const url = 'http://' + host + ':' + port + '/';
+            const url = (ep.tls ? 'https://' : 'http://') + host + ':' + port + '/';
             $('#ono_ui_link').attr('href', url).text(url).closest('p').show();
-            if (window.location.protocol === 'https:') {
+            if (window.location.protocol === 'https:' && !ep.tls) {
                 $('#ono_ui_note').text('{{ lang._("This page is served over HTTPS and the ONO UI over plain HTTP, so browsers block embedding it (mixed content). Open it in a new tab with the link above.") }}');
             } else {
                 $('#ono_ui_frame').attr('src', url).show();

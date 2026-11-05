@@ -14,6 +14,107 @@ pub struct Config {
     pub netflow: Netflow,
     pub discovery: Discovery,
     pub snmp: Snmp,
+    pub monitor: Monitor,
+    pub alerts: Alerts,
+    pub syslog: Syslog,
+    pub traps: Traps,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Traps {
+    /// Receive SNMPv2c traps and informs.
+    pub enabled: bool,
+    /// UDP address; 162 needs privileges on Linux/FreeBSD, and on Windows the
+    /// built-in "SNMP Trap" service may already hold it.
+    pub listen: String,
+    /// Accepted communities; empty = any.
+    pub communities: Vec<String>,
+}
+
+impl Default for Traps {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            listen: "0.0.0.0:162".into(),
+            communities: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Syslog {
+    pub enabled: bool,
+    /// UDP address. Port 514 needs privileges on Linux/FreeBSD; devices can
+    /// usually be pointed at another port.
+    pub listen: String,
+    /// Senders allowed; empty = any.
+    pub allow: Vec<String>,
+    /// Messages at this syslog severity or worse become events
+    /// (0 emergency, 1 alert, 2 critical, 3 error, 4 warning).
+    pub event_severity: u8,
+    /// At most one event per sender per this many minutes.
+    pub event_cooldown_minutes: u64,
+}
+
+impl Default for Syslog {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            listen: "0.0.0.0:514".into(),
+            allow: Vec::new(),
+            event_severity: 3,
+            event_cooldown_minutes: 10,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Monitor {
+    /// Check monitored devices (infrastructure by default) for reachability.
+    pub enabled: bool,
+    pub interval_seconds: u64,
+    /// Consecutive failed checks before a device is reported down.
+    pub fail_threshold: u32,
+    pub timeout_ms: u64,
+}
+
+impl Default for Monitor {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            interval_seconds: 60,
+            fail_threshold: 3,
+            timeout_ms: 1000,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Alerts {
+    /// Lowest severity that is sent: info | warning | critical.
+    pub min_severity: String,
+    /// Incoming-webhook URLs (Slack, Microsoft Teams, Discord, Mattermost,
+    /// Rocket.Chat or any endpoint accepting JSON).
+    pub webhooks: Vec<String>,
+    /// ntfy topic URL for phone push, e.g. https://ntfy.sh/my-network.
+    pub ntfy: String,
+    /// Report a NetFlow exporter that sends nothing for this long; 0 = off.
+    pub exporter_silent_minutes: u64,
+}
+
+impl Default for Alerts {
+    fn default() -> Self {
+        Self {
+            min_severity: "warning".into(),
+            webhooks: Vec::new(),
+            ntfy: String::new(),
+            exporter_silent_minutes: 15,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -21,6 +122,12 @@ pub struct Config {
 pub struct Server {
     pub listen: String,
     pub token: String,
+    /// Serve the dashboard over HTTPS.
+    pub tls: bool,
+    /// PEM certificate chain and private key; empty = generate a
+    /// self-signed pair next to the config file.
+    pub cert: String,
+    pub key: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -39,6 +146,9 @@ pub struct Netflow {
     pub listen: String,
     pub allow: Vec<String>,
     pub queue: usize,
+    /// Additional UDP ports on the same address. Any port accepts NetFlow
+    /// v5/v9, IPFIX and sFlow; these are the protocols' customary ports.
+    pub extra_ports: Vec<u16>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -55,6 +165,8 @@ pub struct Discovery {
     pub workers: usize,
     pub reverse_dns: bool,
     pub arp: bool,
+    /// Fingerprint hosts: MAC vendor, NetBIOS, mDNS, UPnP, SSH/HTTP banners.
+    pub identify: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -85,6 +197,9 @@ impl Default for Server {
         Self {
             listen: "127.0.0.1:8787".into(),
             token: String::new(),
+            tls: false,
+            cert: String::new(),
+            key: String::new(),
         }
     }
 }
@@ -107,6 +222,7 @@ impl Default for Netflow {
             listen: "0.0.0.0:2055".into(),
             allow: Vec::new(),
             queue: 8192,
+            extra_ports: vec![4739, 6343],
         }
     }
 }
@@ -127,6 +243,7 @@ impl Default for Discovery {
             workers: 128,
             reverse_dns: true,
             arp: true,
+            identify: true,
         }
     }
 }
@@ -215,6 +332,45 @@ impl Config {
         if self.discovery.workers == 0 || self.discovery.workers > 1024 {
             errors.push("discovery.workers: must be 1..=1024".into());
         }
+        if ono_store::Severity::parse(&self.alerts.min_severity).is_none() {
+            errors.push(format!(
+                "alerts.min_severity: {} (info, warning or critical)",
+                self.alerts.min_severity
+            ));
+        }
+        for u in self
+            .alerts
+            .webhooks
+            .iter()
+            .chain(std::iter::once(&self.alerts.ntfy).filter(|u| !u.is_empty()))
+        {
+            if !(u.starts_with("https://") || u.starts_with("http://")) {
+                errors.push(format!("alerts: not an http(s) URL: {u}"));
+            }
+        }
+        if self.syslog.listen.parse::<SocketAddr>().is_err() {
+            errors.push(format!(
+                "syslog.listen: not an address:port: {}",
+                self.syslog.listen
+            ));
+        }
+        if self.traps.listen.parse::<SocketAddr>().is_err() {
+            errors.push(format!(
+                "traps.listen: not an address:port: {}",
+                self.traps.listen
+            ));
+        }
+        if self.syslog.event_severity > 7 {
+            errors.push("syslog.event_severity: 0..=7".into());
+        }
+        for a in &self.syslog.allow {
+            if a.parse::<IpAddr>().is_err() {
+                errors.push(format!("syslog.allow: not an IP address: {a}"));
+            }
+        }
+        if self.monitor.interval_seconds < 10 {
+            errors.push("monitor.interval_seconds: must be at least 10".into());
+        }
         if self.netflow.queue == 0 {
             errors.push("netflow.queue: must be at least 1".into());
         }
@@ -245,7 +401,10 @@ impl Config {
             }
         };
         hide(&mut c.server.token);
+        c.alerts.webhooks.iter_mut().for_each(hide);
+        hide(&mut c.alerts.ntfy);
         c.snmp.communities.iter_mut().for_each(hide);
+        c.traps.communities.iter_mut().for_each(hide);
         for u in &mut c.snmp.v3 {
             hide(&mut u.auth_password);
             hide(&mut u.priv_password);
@@ -261,6 +420,17 @@ impl Config {
             }
         };
         keep(&mut self.server.token, &current.server.token);
+        keep(&mut self.alerts.ntfy, &current.alerts.ntfy);
+        for (i, c) in self.traps.communities.iter_mut().enumerate() {
+            if let Some(old) = current.traps.communities.get(i) {
+                keep(c, old);
+            }
+        }
+        for (i, w) in self.alerts.webhooks.iter_mut().enumerate() {
+            if let Some(old) = current.alerts.webhooks.get(i) {
+                keep(w, old);
+            }
+        }
         for (i, c) in self.snmp.communities.iter_mut().enumerate() {
             if let Some(old) = current.snmp.communities.get(i) {
                 keep(c, old);

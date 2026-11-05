@@ -11,12 +11,18 @@ unsigned; values that were not observed are `null`, never `0`.
 | GET | `/api/v1/stats` | collector, decoder, discovery and storage counters |
 | GET | `/api/v1/devices` | inventory list (`?q=` filter, `?limit=`, `?offset=`) |
 | GET | `/api/v1/devices/{id}` | one device: addresses, MACs, services, interfaces, neighbors, traffic summary |
-| PATCH | `/api/v1/devices/{id}` | set `label`, `kind`, `notes` |
+| PATCH | `/api/v1/devices/{id}` | set `label`, `kind`, `notes`, `monitored` (`true`, `false` or `"auto"`) |
 | GET | `/api/v1/topology` | `{nodes:[...], edges:[...]}` for the network map |
 | GET | `/api/v1/traffic/top` | `?minutes=60&by=talkers\|conversations\|ports\|protocols\|exporters&limit=20` |
 | GET | `/api/v1/traffic/series` | `?minutes=60&device={id}` per-minute bytes/packets |
 | GET | `/api/v1/flows` | recent raw flows `?minutes=5&ip=&port=&limit=200` |
 | GET | `/api/v1/exporters` | NetFlow exporters with sequence/template health |
+| GET | `/api/v1/devices/{id}/availability` | `?days=7` state, uptime %, hourly check buckets |
+| GET | `/api/v1/events` | `?limit=&since=&kind=&device=&open=true&min=warning` → `{events, open_alerts}` |
+| POST | `/api/v1/events/ack` | `{ids:[...]}`; empty list acknowledges all |
+| POST | `/api/v1/alerts/test` | send a test message to every configured destination; per-destination results |
+| GET | `/api/v1/logs` | syslog and trap lines `?device=&ip=&max_severity=&q=&limit=` |
+| GET | `/api/v1/overview` | inventory, traffic and alert counts, monitored devices that are down |
 | POST | `/api/v1/discovery/run` | start a discovery pass now (`{networks?:[...]}`); 202 |
 | GET | `/api/v1/discovery/status` | running/idle, progress, last run |
 | GET | `/api/v1/config` | effective config with secrets redacted |

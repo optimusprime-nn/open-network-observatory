@@ -287,3 +287,116 @@ pub fn traffic(target: SocketAddr, stop: Arc<AtomicBool>) {
         }
     });
 }
+
+/// Invented availability history and events so the monitoring views have
+/// something to show. The live monitor is disabled in demo mode.
+pub fn seed_monitoring(store: &Store) {
+    use ono_store::{CheckResult, Severity};
+    let now = now_ms();
+    let targets = store.monitor_targets().unwrap_or_default();
+    for hours_ago in (1..=24).rev() {
+        let t = now - hours_ago * 3_600_000;
+        let checks: Vec<CheckResult> = targets
+            .iter()
+            .map(|d| {
+                // access-sw2 had a short outage four hours ago.
+                let ok = !(d.name == "access-sw2" && (4..=4).contains(&hours_ago));
+                CheckResult {
+                    device_id: d.device_id,
+                    ok,
+                    rtt_ms: ok.then_some(1 + (d.device_id as u32 * 7 + hours_ago as u32) % 9),
+                    checked_ms: t,
+                }
+            })
+            .collect();
+        store.record_checks(checks, 1);
+    }
+    // wifi-ap1 is down right now.
+    let now_checks: Vec<CheckResult> = targets
+        .iter()
+        .map(|d| {
+            let ok = d.name != "wifi-ap1";
+            CheckResult {
+                device_id: d.device_id,
+                ok,
+                rtt_ms: ok.then_some(2),
+                checked_ms: now,
+            }
+        })
+        .collect();
+    store.record_checks(now_checks, 1);
+    let logs = [
+        (
+            "10.20.0.1",
+            6u8,
+            "filterlog",
+            "5,,,1000000103,igb0,match,block,in,4,0x0,,64,0,0,DF,6,tcp,60,203.0.113.7,10.20.0.10,51234,22,0,S",
+        ),
+        (
+            "10.20.0.1",
+            5,
+            "openvpn",
+            "client 'laptop' connected from 198.51.100.4",
+        ),
+        (
+            "10.20.0.2",
+            3,
+            "%LINK-3-UPDOWN",
+            "Interface TenGigabitEthernet1/0/7, changed state to down",
+        ),
+        (
+            "10.20.0.2",
+            5,
+            "%LINEPROTO-5-UPDOWN",
+            "Line protocol on Interface TenGigabitEthernet1/0/7, changed state to down",
+        ),
+        (
+            "10.20.0.3",
+            4,
+            "STP",
+            "Topology change on VLAN 20 from port Gi1/0/12",
+        ),
+        (
+            "10.20.0.10",
+            6,
+            "sshd",
+            "Accepted publickey for admin from 10.20.0.30 port 50522",
+        ),
+        (
+            "10.20.0.11",
+            3,
+            "kernel",
+            "nvme0: I/O 123 QID 4 timeout, aborting",
+        ),
+    ];
+    store.submit_syslog(
+        logs.iter()
+            .enumerate()
+            .map(|(i, (ip, sev, app, msg))| ono_store::SyslogMessage {
+                ts: now - (logs.len() - i) as i64 * 95_000,
+                source_ip: (*ip).into(),
+                facility: Some(16),
+                severity: Some(*sev),
+                host: None,
+                app: Some((*app).into()),
+                message: (*msg).into(),
+                raise_event: *sev <= 3,
+            })
+            .collect(),
+    );
+    store.add_event(
+        "new_device",
+        Severity::Warning,
+        None,
+        "New device: host-76.demo.lan",
+        "host-76.demo.lan (10.20.0.76) appeared on the network.",
+    );
+    store.add_event(
+        "interface_down",
+        Severity::Warning,
+        None,
+        "Gi1/0/5 on access-sw1 went down",
+        "Interface operational status changed to down.",
+    );
+    store.flush();
+}
