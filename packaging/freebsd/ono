@@ -1,0 +1,112 @@
+#!/bin/sh
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+# PROVIDE: ono
+# REQUIRE: LOGIN NETWORKING
+# KEYWORD: shutdown
+#
+# Open Network Observatory: NetFlow v9 collector, discovery and dashboard/API.
+#
+# Add the following to /etc/rc.conf (or use "sysrc ono_enable=YES"). On
+# OPNsense the plugin writes /etc/rc.conf.d/ono instead; do not edit it there.
+#
+# ono_enable (bool):        Set to "YES" to start ono at boot. Default "NO".
+# ono_config (path):        Configuration file passed to "ono serve --config".
+#                           Default "/usr/local/etc/ono/ono.toml".
+# ono_flags (str):          Extra arguments appended to "ono serve". Default "".
+# ono_runas (str):          Unprivileged account the daemon runs as. Default "ono".
+#                           (Deliberately not "ono_user": rc.subr would then run
+#                           daemon(8) itself through su and it could not write
+#                           its pidfiles.)
+# ono_dbdir (path):         State directory, created/owned by ono_runas.
+#                           Default "/var/db/ono".
+# ono_restart_delay (int):  Seconds daemon(8) waits before restarting ono after
+#                           an unexpected exit. Default "5".
+# ono_syslog_facility (str): Facility for ono's stderr. Default "daemon".
+# ono_syslog_priority (str): Priority for ono's stderr. Default "notice".
+#
+# Extra command: "service ono configtest" runs "ono check-config".
+#
+# Supervision: daemon(8) runs as root only to write the pidfiles, drops to
+# ono_runas for the child (-u), restarts it after a crash (-R), forwards
+# SIGTERM on "service ono stop" and sends its stderr to syslog with tag "ono".
+# UDP 2055 and TCP 8787 are above 1024, so no root privilege or capability is
+# needed to bind them.
+
+. /etc/rc.subr
+
+name="ono"
+rcvar="ono_enable"
+desc="Open Network Observatory collector, discovery and dashboard"
+
+load_rc_config "$name"
+
+: ${ono_enable:="NO"}
+: ${ono_config:="/usr/local/etc/ono/ono.toml"}
+: ${ono_flags:=""}
+: ${ono_runas:="ono"}
+: ${ono_dbdir:="/var/db/ono"}
+: ${ono_restart_delay:="5"}
+: ${ono_syslog_facility:="daemon"}
+: ${ono_syslog_priority:="notice"}
+
+# Not "ono_program": rc.subr treats ${name}_program as an override of $command.
+ono_bin="/usr/local/sbin/ono"
+
+# pidfile is the daemon(8) supervisor (-P); that is what rc.subr signals and
+# what "status" reports. The child pid (-p) is kept for diagnostics.
+pidfile="/var/run/${name}.pid"
+ono_child_pidfile="/var/run/${name}.child.pid"
+
+command="/usr/sbin/daemon"
+procname="/usr/sbin/daemon"
+command_args="-f -S -l ${ono_syslog_facility} -s ${ono_syslog_priority} -T ${name} \
+    -t ${name} -R ${ono_restart_delay} -u ${ono_runas} \
+    -P ${pidfile} -p ${ono_child_pidfile} \
+    ${ono_bin} serve --config ${ono_config} ${ono_flags}"
+
+extra_commands="configtest"
+configtest_cmd="ono_configtest"
+start_precmd="ono_prestart"
+stop_postcmd="ono_poststop"
+
+ono_configtest()
+{
+	if [ ! -x "${ono_bin}" ]; then
+		err 1 "${ono_bin} is missing or not executable"
+	fi
+	if [ ! -r "${ono_config}" ]; then
+		err 1 "${ono_config} does not exist (copy ${ono_config}.sample or let the OPNsense plugin generate it)"
+	fi
+	# Validate as the runtime account so an unreadable file is caught too.
+	su -m "${ono_runas}" -c "sh -c '\"${ono_bin}\" check-config --config \"${ono_config}\"'"
+}
+
+ono_prestart()
+{
+	# ono_flags already sits at the end of command_args (after "serve"); stop
+	# rc.subr from also inserting it between daemon(8) and its options.
+	rc_flags=""
+
+	if ! id "${ono_runas}" >/dev/null 2>&1; then
+		err 1 "account ${ono_runas} does not exist (the ono package creates it)"
+	fi
+	install -d -o "${ono_runas}" -g "${ono_runas}" -m 0750 "${ono_dbdir}" || return 1
+
+	# The config may hold the API token, SNMP communities and SNMPv3 secrets:
+	# readable by the ono group, never by others. Owner is left alone so an
+	# administrator may deliberately make it writable for the web Settings page.
+	if [ -f "${ono_config}" ]; then
+		chgrp "${ono_runas}" "${ono_config}" && chmod g+r,o-rwx "${ono_config}" || return 1
+	fi
+
+	ono_configtest || return 1
+}
+
+ono_poststop()
+{
+	rm -f "${ono_child_pidfile}"
+}
+
+run_rc_command "$1"

@@ -1,0 +1,214 @@
+//! Versioned schema migrations. Each migration is applied once, in order,
+//! inside a transaction, and recorded with a checksum so an edited migration
+//! is detected instead of silently diverging.
+
+use rusqlite::{Connection, OptionalExtension, params};
+
+pub(crate) const MIGRATIONS: &[(i64, &str)] = &[(
+    1,
+    r#"
+CREATE TABLE exporters(
+    id INTEGER PRIMARY KEY,
+    ip TEXT NOT NULL,
+    source_id INTEGER NOT NULL,
+    first_seen INTEGER NOT NULL,
+    last_seen INTEGER NOT NULL,
+    packets INTEGER NOT NULL DEFAULT 0,
+    flows INTEGER NOT NULL DEFAULT 0,
+    rejected INTEGER NOT NULL DEFAULT 0,
+    seq_gaps INTEGER NOT NULL DEFAULT 0,
+    seq_missing INTEGER NOT NULL DEFAULT 0,
+    restarts INTEGER NOT NULL DEFAULT 0,
+    unknown_template_flowsets INTEGER NOT NULL DEFAULT 0,
+    sampling_interval INTEGER,
+    UNIQUE(ip, source_id)
+);
+CREATE TABLE devices(
+    id INTEGER PRIMARY KEY,
+    label TEXT,
+    kind TEXT NOT NULL DEFAULT 'unknown',
+    kind_locked INTEGER NOT NULL DEFAULT 0,
+    vendor TEXT,
+    hostname TEXT,
+    primary_ip TEXT,
+    primary_mac TEXT,
+    sys_name TEXT,
+    sys_descr TEXT,
+    sys_object_id TEXT,
+    location TEXT,
+    contact TEXT,
+    uptime_s INTEGER,
+    notes TEXT,
+    snmp INTEGER NOT NULL DEFAULT 0,
+    first_seen INTEGER NOT NULL,
+    last_seen INTEGER NOT NULL
+);
+CREATE INDEX devices_sys_name ON devices(sys_name);
+CREATE TABLE addresses(
+    ip TEXT PRIMARY KEY,
+    device_id INTEGER REFERENCES devices(id) ON DELETE SET NULL,
+    family INTEGER NOT NULL,
+    mac TEXT,
+    hostname TEXT,
+    source TEXT NOT NULL,
+    first_seen INTEGER NOT NULL,
+    last_seen INTEGER NOT NULL
+);
+CREATE INDEX addresses_device ON addresses(device_id);
+CREATE TABLE address_history(
+    ip TEXT NOT NULL,
+    device_id INTEGER,
+    mac TEXT,
+    first_seen INTEGER NOT NULL,
+    last_seen INTEGER NOT NULL
+);
+CREATE INDEX address_history_ip ON address_history(ip);
+CREATE TABLE macs(
+    mac TEXT PRIMARY KEY,
+    device_id INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+    first_seen INTEGER NOT NULL,
+    last_seen INTEGER NOT NULL
+);
+CREATE INDEX macs_device ON macs(device_id);
+CREATE TABLE services(
+    device_id INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+    transport TEXT NOT NULL,
+    port INTEGER NOT NULL,
+    first_seen INTEGER NOT NULL,
+    last_seen INTEGER NOT NULL,
+    PRIMARY KEY(device_id, transport, port)
+) WITHOUT ROWID;
+CREATE TABLE interfaces(
+    device_id INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+    if_index INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    descr TEXT NOT NULL,
+    alias TEXT NOT NULL,
+    mac TEXT,
+    speed_bps INTEGER,
+    oper_up INTEGER,
+    in_octets INTEGER,
+    out_octets INTEGER,
+    in_bps INTEGER,
+    out_bps INTEGER,
+    updated_ms INTEGER NOT NULL,
+    PRIMARY KEY(device_id, if_index)
+) WITHOUT ROWID;
+CREATE TABLE links(
+    id INTEGER PRIMARY KEY,
+    a_device INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+    a_port TEXT NOT NULL DEFAULT '',
+    b_device INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+    b_port TEXT NOT NULL DEFAULT '',
+    kind TEXT NOT NULL,
+    confidence TEXT NOT NULL,
+    first_seen INTEGER NOT NULL,
+    last_seen INTEGER NOT NULL,
+    UNIQUE(a_device, a_port, b_device, b_port, kind)
+);
+CREATE INDEX links_b ON links(b_device);
+CREATE TABLE flows(
+    id INTEGER PRIMARY KEY,
+    received_ms INTEGER NOT NULL,
+    exporter_id INTEGER NOT NULL REFERENCES exporters(id),
+    src TEXT,
+    dst TEXT,
+    src_port INTEGER,
+    dst_port INTEGER,
+    protocol INTEGER,
+    bytes INTEGER,
+    packets INTEGER,
+    tcp_flags INTEGER,
+    input_if INTEGER,
+    output_if INTEGER,
+    start_ms INTEGER,
+    end_ms INTEGER,
+    sampling_interval INTEGER
+);
+CREATE INDEX flows_received ON flows(received_ms);
+CREATE INDEX flows_src ON flows(src, received_ms);
+CREATE INDEX flows_dst ON flows(dst, received_ms);
+CREATE TABLE traffic_minutes(
+    bucket_ms INTEGER NOT NULL,
+    exporter_id INTEGER NOT NULL,
+    src TEXT NOT NULL,
+    dst TEXT NOT NULL,
+    protocol INTEGER NOT NULL,
+    service_port INTEGER NOT NULL,
+    bytes INTEGER NOT NULL,
+    packets INTEGER NOT NULL,
+    flows INTEGER NOT NULL,
+    PRIMARY KEY(bucket_ms, exporter_id, src, dst, protocol, service_port)
+) WITHOUT ROWID;
+CREATE INDEX traffic_src ON traffic_minutes(src, bucket_ms);
+CREATE INDEX traffic_dst ON traffic_minutes(dst, bucket_ms);
+CREATE TABLE discovery_runs(
+    id INTEGER PRIMARY KEY,
+    started_ms INTEGER NOT NULL,
+    finished_ms INTEGER,
+    networks TEXT NOT NULL,
+    hosts_probed INTEGER NOT NULL DEFAULT 0,
+    hosts_found INTEGER NOT NULL DEFAULT 0,
+    snmp_devices INTEGER NOT NULL DEFAULT 0,
+    error TEXT
+);
+"#,
+)];
+
+/// FNV-1a: stable across Rust versions, enough to detect edits.
+pub(crate) fn checksum(sql: &str) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in sql.bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{h:016x}")
+}
+
+pub(crate) fn migrate(conn: &mut Connection, now_ms: i64) -> rusqlite::Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS schema_migrations(
+            version INTEGER PRIMARY KEY,
+            checksum TEXT NOT NULL,
+            applied_ms INTEGER NOT NULL)",
+    )?;
+    for &(version, sql) in MIGRATIONS {
+        let sum = checksum(sql);
+        let applied: Option<String> = conn
+            .query_row(
+                "SELECT checksum FROM schema_migrations WHERE version = ?1",
+                [version],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match applied {
+            Some(existing) if existing == sum => continue,
+            Some(existing) => {
+                return Err(crate::err(format!(
+                    "migration {version} checksum mismatch (database {existing}, binary {sum})"
+                )));
+            }
+            None => {
+                let tx = conn.transaction()?;
+                tx.execute_batch(sql)?;
+                tx.execute(
+                    "INSERT INTO schema_migrations(version, checksum, applied_ms) VALUES (?1, ?2, ?3)",
+                    params![version, sum, now_ms],
+                )?;
+                tx.commit()?;
+            }
+        }
+    }
+    let newest: i64 = conn.query_row(
+        "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+        [],
+        |r| r.get(0),
+    )?;
+    let known = MIGRATIONS.last().map_or(0, |m| m.0);
+    if newest > known {
+        return Err(crate::err(format!(
+            "database schema {newest} is newer than this binary ({known}); upgrade ono"
+        )));
+    }
+    Ok(())
+}

@@ -1,8 +1,0 @@
-[package]
-name = "ono-cli"
-version.workspace = true
-edition.workspace = true
-license.workspace = true
-
-[dependencies]
-ono-core = { path = "../ono-core" }

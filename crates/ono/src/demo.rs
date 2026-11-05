@@ -1,0 +1,289 @@
+//! `ono demo`: a synthetic network in a throwaway database, with live
+//! generated NetFlow, for trying the dashboard without touching a network.
+//! Nothing is probed: discovery is disabled and all data is invented.
+
+use ono_core::inventory::{
+    DeviceKind, FdbFacts, HostObservation, InterfaceFacts, Mac, NeighborFacts, NeighborProtocol,
+    ObservationSource, SnmpFacts,
+};
+use ono_core::netflow::builder::{PacketBuilder, STANDARD_V4_TEMPLATE, V4Record};
+use ono_store::{Store, now_ms};
+use std::{
+    net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+fn mac(i: u32) -> Mac {
+    let b = i.to_be_bytes();
+    Mac([0x02, 0x00, b[0], b[1], b[2], b[3]])
+}
+
+fn ip(n: u8) -> IpAddr {
+    IpAddr::V4(Ipv4Addr::new(10, 20, 0, n))
+}
+
+fn snmp(name: &str, kind: DeviceKind, vendor: &str) -> SnmpFacts {
+    SnmpFacts {
+        sys_name: Some(name.into()),
+        sys_descr: Some(format!("{vendor} demo device")),
+        kind,
+        vendor: Some(vendor.into()),
+        uptime_s: Some(86_400 * 12),
+        ..Default::default()
+    }
+}
+
+fn neighbor(
+    local: &str,
+    name: &str,
+    chassis: u32,
+    port: &str,
+    mgmt: u8,
+    kind: DeviceKind,
+) -> NeighborFacts {
+    NeighborFacts {
+        protocol: NeighborProtocol::Lldp,
+        local_port: local.into(),
+        remote_name: Some(name.into()),
+        remote_chassis_mac: Some(mac(chassis)),
+        remote_port: Some(port.into()),
+        remote_mgmt_ip: Some(ip(mgmt)),
+        remote_descr: None,
+        remote_kind: kind,
+    }
+}
+
+fn ifaces(prefix: &str, n: u32, base_mac: u32) -> Vec<InterfaceFacts> {
+    (1..=n)
+        .map(|i| InterfaceFacts {
+            index: i,
+            name: format!("{prefix}{i}"),
+            descr: format!("{prefix}{i}"),
+            mac: Some(mac(base_mac + i)),
+            speed_bps: Some(1_000_000_000),
+            oper_up: Some(i % 5 != 0),
+            in_octets: Some(u64::from(i) * 1_000_000),
+            out_octets: Some(u64::from(i) * 2_000_000),
+            ..Default::default()
+        })
+        .collect()
+}
+
+/// Seed the inventory: firewall, core switch, two access switches, an AP,
+/// servers, workstations, printers and IoT hosts.
+pub fn seed(store: &Store) {
+    let now = now_ms() as u64;
+    let mut obs = Vec::new();
+    let host = |n: u8, m: u32, ports: &[u16]| {
+        let mut o = HostObservation::new(ip(n), ObservationSource::Probe, now);
+        o.mac = Some(mac(m));
+        o.open_tcp_ports = ports.to_vec();
+        o.hostname = Some(format!("host-{n}.demo.lan"));
+        o
+    };
+    // End hosts first so switch FDB entries resolve to them.
+    for n in 10..=14u8 {
+        obs.push(host(n, 1000 + u32::from(n), &[22, 443]));
+    }
+    for n in 30..=45u8 {
+        obs.push(host(n, 1000 + u32::from(n), &[135, 445, 3389]));
+    }
+    obs.push(host(60, 1060, &[9100, 80]));
+    obs.push(host(61, 1061, &[9100, 631]));
+    for n in 70..=76u8 {
+        obs.push(host(n, 1000 + u32::from(n), &[80]));
+    }
+
+    let mut fw = HostObservation::new(ip(1), ObservationSource::Snmp, now);
+    let mut f = snmp("edge-fw", DeviceKind::Firewall, "OPNsense");
+    f.interfaces = ifaces("igb", 4, 100);
+    f.neighbors = vec![neighbor(
+        "igb1",
+        "core-sw",
+        200,
+        "Te1/0/1",
+        2,
+        DeviceKind::Switch,
+    )];
+    f.arp = (10..=76u8)
+        .filter(|n| {
+            (10..=14).contains(n)
+                || (30..=45).contains(n)
+                || (60..=61).contains(n)
+                || (70..=76).contains(n)
+        })
+        .map(|n| (ip(n), mac(1000 + u32::from(n))))
+        .collect();
+    fw.mac = Some(mac(101));
+    fw.snmp = Some(f);
+    obs.push(fw);
+
+    let mut core = HostObservation::new(ip(2), ObservationSource::Snmp, now);
+    let mut c = snmp("core-sw", DeviceKind::Switch, "Cisco");
+    c.interfaces = ifaces("Te1/0/", 12, 200);
+    c.neighbors = vec![
+        neighbor("Te1/0/1", "edge-fw", 100, "igb1", 1, DeviceKind::Firewall),
+        neighbor(
+            "Te1/0/2",
+            "access-sw1",
+            300,
+            "Gi1/0/49",
+            3,
+            DeviceKind::Switch,
+        ),
+        neighbor(
+            "Te1/0/3",
+            "access-sw2",
+            400,
+            "Gi1/0/49",
+            4,
+            DeviceKind::Switch,
+        ),
+        neighbor(
+            "Te1/0/4",
+            "wifi-ap1",
+            500,
+            "eth0",
+            5,
+            DeviceKind::AccessPoint,
+        ),
+    ];
+    c.fdb = (10..=14u8)
+        .map(|n| FdbFacts {
+            mac: mac(1000 + u32::from(n)),
+            port: format!("Te1/0/{}", n - 4),
+            vlan: Some(10),
+        })
+        .collect();
+    core.mac = Some(mac(200));
+    core.snmp = Some(c);
+    obs.push(core);
+
+    for (sw, mgmt, base, hosts) in [
+        ("access-sw1", 3u8, 300u32, 30..=37u8),
+        ("access-sw2", 4, 400, 38..=45),
+    ] {
+        let mut o = HostObservation::new(ip(mgmt), ObservationSource::Snmp, now);
+        let mut s = snmp(sw, DeviceKind::Switch, "Aruba");
+        s.interfaces = ifaces("Gi1/0/", 48, base);
+        s.neighbors = vec![neighbor(
+            "Gi1/0/49",
+            "core-sw",
+            200,
+            &format!("Te1/0/{}", mgmt - 1),
+            2,
+            DeviceKind::Switch,
+        )];
+        s.fdb = hosts
+            .clone()
+            .map(|n| FdbFacts {
+                mac: mac(1000 + u32::from(n)),
+                port: format!("Gi1/0/{}", n - 29),
+                vlan: Some(20),
+            })
+            .collect();
+        if sw == "access-sw2" {
+            s.fdb.push(FdbFacts {
+                mac: mac(1060),
+                port: "Gi1/0/20".into(),
+                vlan: Some(20),
+            });
+            s.fdb.push(FdbFacts {
+                mac: mac(1061),
+                port: "Gi1/0/21".into(),
+                vlan: Some(20),
+            });
+        }
+        o.mac = Some(mac(base));
+        o.snmp = Some(s);
+        obs.push(o);
+    }
+    let mut ap = HostObservation::new(ip(5), ObservationSource::Snmp, now);
+    let mut a = snmp("wifi-ap1", DeviceKind::AccessPoint, "Ubiquiti");
+    a.neighbors = vec![neighbor(
+        "eth0",
+        "core-sw",
+        200,
+        "Te1/0/4",
+        2,
+        DeviceKind::Switch,
+    )];
+    ap.mac = Some(mac(500));
+    ap.snmp = Some(a);
+    obs.push(ap);
+    store.record_discovery(obs, None);
+    store.flush();
+}
+
+/// Send plausible traffic between demo hosts and "the internet" until stopped.
+pub fn traffic(target: SocketAddr, stop: Arc<AtomicBool>) {
+    thread::spawn(move || {
+        let Ok(socket) = UdpSocket::bind("127.0.0.1:0") else {
+            return;
+        };
+        let start = Instant::now();
+        let mut x: u32 = 0x9e37_79b9;
+        let mut rnd = move || {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            x
+        };
+        let servers = [10u8, 11, 12, 13, 14];
+        let clients: Vec<u8> = (30..=45).chain(60..=61).chain(70..=76).collect();
+        let mut seq = 0u32;
+        while !stop.load(Ordering::Relaxed) {
+            seq += 1;
+            let mut b = PacketBuilder::new(seq, 1)
+                .uptime(start.elapsed().as_millis() as u32 + 3_600_000)
+                .unix_secs((now_ms() / 1000) as u32);
+            if seq % 20 == 1 {
+                b = b.template(256, STANDARD_V4_TEMPLATE);
+            }
+            let recs: Vec<Vec<u8>> = (0..20)
+                .map(|_| {
+                    let r = rnd();
+                    let client = clients[r as usize % clients.len()];
+                    let (dst, port) = if r % 3 == 0 {
+                        (
+                            Ipv4Addr::new(10, 20, 0, servers[(r >> 8) as usize % servers.len()]),
+                            [443u16, 445, 22, 3306][(r >> 12) as usize % 4],
+                        )
+                    } else {
+                        (
+                            Ipv4Addr::new(
+                                [93, 151, 142, 104][(r >> 4) as usize % 4],
+                                (r >> 9) as u8,
+                                (r >> 17) as u8,
+                                10,
+                            ),
+                            [443u16, 80, 53][(r >> 6) as usize % 3],
+                        )
+                    };
+                    V4Record {
+                        src: Ipv4Addr::new(10, 20, 0, client),
+                        dst,
+                        src_port: 49152 + (r % 16000) as u16,
+                        dst_port: port,
+                        protocol: if port == 53 { 17 } else { 6 },
+                        tcp_flags: 0x1b,
+                        input_if: 2,
+                        output_if: 1,
+                        bytes: u64::from(r % 900_000 + 500) * if client == 45 { 20 } else { 1 },
+                        packets: u64::from(r % 700 + 1),
+                        first_ms: 3_590_000,
+                        last_ms: 3_600_000,
+                    }
+                    .encode()
+                })
+                .collect();
+            let _ = socket.send_to(&b.data(256, &recs).build(), target);
+            thread::sleep(Duration::from_millis(200));
+        }
+    });
+}

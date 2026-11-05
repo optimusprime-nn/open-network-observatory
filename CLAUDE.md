@@ -2,29 +2,22 @@
 
 ## Start here
 
-The original Rust source has been imported and inspected. Read README.md, ARCHITECTURE.md, GITHUB_SETUP.md, docs/VERIFICATION.md and ROADMAP.md. The user's current request is to receive this ZIP so Claude can get GitHub running. Do not deploy to a real network or appliance as part of repository setup.
+The project lives at github.com/Optimusprimeums/open-network-observatory (private). The user wants
+a full, easy-to-use suite: network map (routers/switches/servers via discovery and SNMP),
+traffic (NetFlow), Windows-first packaging and an OPNsense plugin. Read README.md,
+ARCHITECTURE.md, ROADMAP.md (status table) and docs/VERIFICATION.md before changing behavior.
+Never scan or export from real networks as part of tests; use loopback, `ono demo` and synthetic
+fixtures. Do not deploy to an appliance.
 
-## Verified baseline
+## Current state
 
-- Source archive: `open-network-observatory-v0.2.0-source.zip`, SHA-256 `72442c055c1d2a408848942fc56b6e4b2f7057a98bc34e46f36f30fedc680363`.
-- 17 ZIP entries, 11,988 bytes; integrity and safe-path checks passed.
-- Two Cargo members: `ono-core` and `ono-cli`; no third-party Cargo dependencies.
-- The archive label is v0.2.0 but Cargo says 0.1.0. Do not quietly relabel it as a published release.
-- Seven existing unit tests passed on Windows. Full packaged-revision results are in docs/VERIFICATION.md and validation logs.
-- `src/main.rs` at the root is outside the virtual Cargo workspace; do not describe it as an integrated flow dashboard.
-- Source baseline is preserved as the first Git commit. A Git bundle in the handoff contains local history; see GITHUB_SETUP.md.
-
-## Product direction and current gaps
-
-Rust active discovery and continuous monitoring for about 1,000 devices. NetFlow v9 first, then IPFIX; sFlow is distinct. SQLite first, asynchronous ingestion, correlation, API and UI later. Tokio/rusqlite/Axum/Leptos are proposed, not current dependencies. FreeBSD and OPNsense are planned.
-
-Current discovery is sequential TCP-connect scanning capped at 4,096 addresses, 150 ms per port. Collector is blocking UDP 2055 on localhost by default and prints `Flow` values. Templates are scoped to exporter IP/source ID/template ID, with inactivity expiry but no capacity cap. Unknown templates are silently skipped. Options, sampling, sequence diagnostics, restart invalidation, persistent storage and graceful shutdown are missing. Malformed packets can mutate template state before returning an error. See NetFlow notes before strengthening correctness claims.
-
-## Immediate task: GitHub
-
-Prefer `Optimusprimeums/open-network-observatory`, private initially unless the user directs otherwise. The connector previously authenticated as Optimusprimeums; the installed GitHub CLI credential was invalid. No repository or push was created by this work. Do not claim publication until the URL, remote head and Actions results are verified. Do not embed credentials in code, URLs, logs or the repository.
-
-Use GITHUB_SETUP.md to restore the bundled Git history or initialize from the source tree. Inspect any existing repository before pushing; do not overwrite unrelated history. Run CI on the exact published commit, report failures plainly, and update verification with actual results. Windows has been exercised; Linux, FreeBSD and OPNsense have not.
+- Crates: `ono-core` (std only), `ono-snmp`, `ono-store` (rusqlite bundled), `ono` (binary).
+- Contracts: docs/CONFIG.md (ono.toml; the OPNsense plugin generates it) and docs/API.md.
+- The original archive is v0.2.0-labelled, Cargo is 0.1.0; no release has been tagged. Tag only
+  when the user asks; `.github/workflows/release.yml` requires the tag to match Cargo.
+- `src/main.rs` at the root is the preserved original prototype and is not built.
+- Windows is exercised locally; Linux in CI; FreeBSD builds in CI; OPNsense untested on hardware.
+  SNMP is tested only against the in-process fake agent.
 
 ## Engineering discipline
 

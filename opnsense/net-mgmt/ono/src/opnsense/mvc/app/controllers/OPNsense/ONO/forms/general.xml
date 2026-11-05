@@ -1,0 +1,34 @@
+<form>
+    <field>
+        <type>header</type>
+        <label>Service</label>
+    </field>
+    <field>
+        <id>ono.general.enabled</id>
+        <label>Enable</label>
+        <type>checkbox</type>
+        <help>Run the ONO daemon (NetFlow collector, discovery and dashboard). Requires the separate "ono" package that provides /usr/local/sbin/ono.</help>
+    </field>
+    <field>
+        <type>header</type>
+        <label>Dashboard and API</label>
+    </field>
+    <field>
+        <id>ono.general.listen_address</id>
+        <label>Listen address</label>
+        <type>text</type>
+        <help>Address the ONO web UI and HTTP API listen on. The default 127.0.0.1 is only reachable from the firewall itself (use an SSH tunnel, or the status panel on the Dashboard page). To open the UI from a LAN browser, enter the firewall's LAN address (or 0.0.0.0 for all interfaces) and set a token. Traffic is plain HTTP: the token is visible to anyone who can capture traffic between the browser and the firewall.</help>
+    </field>
+    <field>
+        <id>ono.general.listen_port</id>
+        <label>Listen port</label>
+        <type>text</type>
+        <help>TCP port of the web UI and API (default 8787). Must not collide with the OPNsense web GUI port.</help>
+    </field>
+    <field>
+        <id>ono.general.token</id>
+        <label>API token</label>
+        <type>password</type>
+        <help>When set, every /api/ request and the web UI require an "Authorization: Bearer" header with this token; the ONO UI asks for it once and stores it in the browser. Required for any non-loopback listen address. 16 to 256 characters, for example the output of "openssl rand -base64 32".</help>
+    </field>
+</form>

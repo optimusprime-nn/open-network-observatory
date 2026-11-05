@@ -1,0 +1,863 @@
+//! Read-side queries for the API and dashboard.
+
+use crate::{Result, Store, now_ms};
+use ono_core::inventory::DeviceKind;
+use rusqlite::{OptionalExtension, Row, params};
+use serde::Serialize;
+use std::collections::{HashMap, HashSet};
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct DeviceSummary {
+    pub id: i64,
+    pub name: String,
+    pub label: Option<String>,
+    pub kind: String,
+    pub vendor: Option<String>,
+    pub ip: Option<String>,
+    pub mac: Option<String>,
+    pub hostname: Option<String>,
+    pub sys_name: Option<String>,
+    pub snmp: bool,
+    pub first_seen: i64,
+    pub last_seen: i64,
+    pub status: String,
+    pub open_ports: Vec<u16>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AddressRow {
+    pub ip: String,
+    pub mac: Option<String>,
+    pub hostname: Option<String>,
+    pub source: String,
+    pub first_seen: i64,
+    pub last_seen: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct InterfaceRow {
+    pub index: i64,
+    pub name: String,
+    pub descr: String,
+    pub alias: String,
+    pub mac: Option<String>,
+    pub speed_bps: Option<i64>,
+    pub oper_up: Option<bool>,
+    pub in_bps: Option<i64>,
+    pub out_bps: Option<i64>,
+    pub updated_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct NeighborRow {
+    pub device_id: i64,
+    pub name: String,
+    pub kind: String,
+    pub local_port: String,
+    pub remote_port: String,
+    pub link: String,
+    pub confidence: String,
+    pub last_seen: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DeviceDetail {
+    #[serde(flatten)]
+    pub summary: DeviceSummary,
+    pub sys_descr: Option<String>,
+    pub sys_object_id: Option<String>,
+    pub location: Option<String>,
+    pub contact: Option<String>,
+    pub uptime_s: Option<i64>,
+    pub notes: Option<String>,
+    pub kind_locked: bool,
+    pub addresses: Vec<AddressRow>,
+    pub macs: Vec<String>,
+    pub interfaces: Vec<InterfaceRow>,
+    pub neighbors: Vec<NeighborRow>,
+    pub traffic_last_hour: TrafficTotals,
+    pub top_peers: Vec<TopRow>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
+pub struct TrafficTotals {
+    pub bytes: i64,
+    pub packets: i64,
+    pub flows: i64,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct TopRow {
+    pub key: String,
+    pub label: Option<String>,
+    pub device_id: Option<i64>,
+    pub peer: Option<String>,
+    pub peer_label: Option<String>,
+    pub protocol: Option<i64>,
+    pub port: Option<i64>,
+    pub bytes: i64,
+    pub packets: i64,
+    pub flows: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TopBy {
+    Talkers,
+    Conversations,
+    Ports,
+    Protocols,
+    Exporters,
+}
+
+impl TopBy {
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "talkers" => Self::Talkers,
+            "conversations" => Self::Conversations,
+            "ports" => Self::Ports,
+            "protocols" => Self::Protocols,
+            "exporters" => Self::Exporters,
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct SeriesPoint {
+    pub t: i64,
+    pub bytes: i64,
+    pub packets: i64,
+    pub flows: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FlowRow {
+    pub received_ms: i64,
+    pub exporter: String,
+    pub src: Option<String>,
+    pub dst: Option<String>,
+    pub src_port: Option<i64>,
+    pub dst_port: Option<i64>,
+    pub protocol: Option<i64>,
+    pub bytes: Option<i64>,
+    pub packets: Option<i64>,
+    pub tcp_flags: Option<i64>,
+    pub start_ms: Option<i64>,
+    pub end_ms: Option<i64>,
+    pub sampling_interval: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ExporterRow {
+    pub id: i64,
+    pub ip: String,
+    pub source_id: i64,
+    pub label: Option<String>,
+    pub first_seen: i64,
+    pub last_seen: i64,
+    pub packets: i64,
+    pub flows: i64,
+    pub rejected: i64,
+    pub seq_gaps: i64,
+    pub seq_missing: i64,
+    pub restarts: i64,
+    pub unknown_template_flowsets: i64,
+    pub sampling_interval: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TopoNode {
+    pub id: i64,
+    pub label: String,
+    pub kind: String,
+    pub ip: Option<String>,
+    pub vendor: Option<String>,
+    pub status: String,
+    pub last_seen: i64,
+    pub bytes_per_s: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TopoEdge {
+    pub from: i64,
+    pub to: i64,
+    pub kind: String,
+    pub from_port: String,
+    pub to_port: String,
+    pub confidence: String,
+    pub bytes_per_s: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct Topology {
+    pub nodes: Vec<TopoNode>,
+    pub edges: Vec<TopoEdge>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DiscoveryRunRow {
+    pub started_ms: i64,
+    pub finished_ms: Option<i64>,
+    pub networks: String,
+    pub hosts_probed: i64,
+    pub hosts_found: i64,
+    pub snmp_devices: i64,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Overview {
+    pub devices: i64,
+    pub devices_up: i64,
+    pub snmp_devices: i64,
+    pub links: i64,
+    pub exporters: i64,
+    pub flows_last_hour: i64,
+    pub bytes_last_hour: i64,
+    pub kinds: Vec<(String, i64)>,
+}
+
+/// Virtual node standing for addresses outside the inventory.
+pub const EXTERNAL_NODE: i64 = -1;
+
+const DEVICE_COLUMNS: &str =
+    "d.id, d.label, d.kind, d.vendor, d.primary_ip, d.primary_mac, d.hostname,
+    d.sys_name, d.snmp, d.first_seen, d.last_seen,
+    (SELECT group_concat(port) FROM services s WHERE s.device_id = d.id)";
+
+fn display_name(
+    label: &Option<String>,
+    sys_name: &Option<String>,
+    hostname: &Option<String>,
+    ip: &Option<String>,
+    mac: &Option<String>,
+    id: i64,
+) -> String {
+    [label, sys_name, hostname, ip, mac]
+        .into_iter()
+        .flatten()
+        .find(|s| !s.is_empty())
+        .cloned()
+        .unwrap_or_else(|| format!("device {id}"))
+}
+
+fn summary(r: &Row, online_after: i64) -> rusqlite::Result<DeviceSummary> {
+    let id: i64 = r.get(0)?;
+    let label: Option<String> = r.get(1)?;
+    let ip: Option<String> = r.get(4)?;
+    let mac: Option<String> = r.get(5)?;
+    let hostname: Option<String> = r.get(6)?;
+    let sys_name: Option<String> = r.get(7)?;
+    let last_seen: i64 = r.get(10)?;
+    let ports: Option<String> = r.get(11)?;
+    let mut open_ports: Vec<u16> = ports
+        .unwrap_or_default()
+        .split(',')
+        .filter_map(|p| p.parse().ok())
+        .collect();
+    open_ports.sort_unstable();
+    Ok(DeviceSummary {
+        id,
+        name: display_name(&label, &sys_name, &hostname, &ip, &mac, id),
+        label,
+        kind: r.get(2)?,
+        vendor: r.get(3)?,
+        ip,
+        mac,
+        hostname,
+        sys_name,
+        snmp: r.get(8)?,
+        first_seen: r.get(9)?,
+        last_seen,
+        status: if last_seen >= online_after {
+            "up"
+        } else {
+            "down"
+        }
+        .into(),
+        open_ports,
+    })
+}
+
+impl Store {
+    /// Devices seen within `online_window_ms` are reported as up.
+    pub fn devices(
+        &self,
+        q: &str,
+        limit: i64,
+        offset: i64,
+        online_window_ms: i64,
+    ) -> Result<Vec<DeviceSummary>> {
+        let online_after = now_ms() - online_window_ms;
+        let pattern = format!("%{}%", q.trim());
+        self.read(|c| {
+            let mut st = c.prepare_cached(&format!(
+                "SELECT {DEVICE_COLUMNS} FROM devices d
+                 WHERE ?1 = '%%' OR d.label LIKE ?1 OR d.hostname LIKE ?1 OR d.sys_name LIKE ?1
+                    OR d.vendor LIKE ?1 OR d.kind LIKE ?1 OR d.primary_mac LIKE ?1
+                    OR EXISTS (SELECT 1 FROM addresses a WHERE a.device_id = d.id AND a.ip LIKE ?1)
+                 ORDER BY CASE d.kind WHEN 'router' THEN 0 WHEN 'firewall' THEN 0 WHEN 'switch' THEN 1
+                    WHEN 'access_point' THEN 2 WHEN 'server' THEN 3 ELSE 4 END, d.primary_ip, d.id
+                 LIMIT ?2 OFFSET ?3"
+            ))?;
+            st.query_map(params![pattern, limit.clamp(1, 5000), offset.max(0)], |r| summary(r, online_after))?
+                .collect()
+        })
+    }
+
+    pub fn device(&self, id: i64, online_window_ms: i64) -> Result<Option<DeviceDetail>> {
+        let online_after = now_ms() - online_window_ms;
+        let hour_ago = now_ms() - 3_600_000;
+        let found = self.read(|c| {
+            c.query_row(
+                &format!(
+                    "SELECT {DEVICE_COLUMNS}, d.sys_descr, d.sys_object_id, d.location, d.contact,
+                        d.uptime_s, d.notes, d.kind_locked FROM devices d WHERE d.id = ?1"
+                ),
+                [id],
+                |r| {
+                    Ok((
+                        summary(r, online_after)?,
+                        r.get::<_, Option<String>>(12)?,
+                        r.get::<_, Option<String>>(13)?,
+                        r.get::<_, Option<String>>(14)?,
+                        r.get::<_, Option<String>>(15)?,
+                        r.get::<_, Option<i64>>(16)?,
+                        r.get::<_, Option<String>>(17)?,
+                        r.get::<_, bool>(18)?,
+                    ))
+                },
+            )
+            .optional()
+        })?;
+        let Some((
+            summary,
+            sys_descr,
+            sys_object_id,
+            location,
+            contact,
+            uptime_s,
+            notes,
+            kind_locked,
+        )) = found
+        else {
+            return Ok(None);
+        };
+        self.read(|c| {
+            let addresses = c
+                .prepare_cached(
+                    "SELECT ip, mac, hostname, source, first_seen, last_seen FROM addresses
+                     WHERE device_id = ?1 ORDER BY last_seen DESC",
+                )?
+                .query_map([id], |r| {
+                    Ok(AddressRow {
+                        ip: r.get(0)?,
+                        mac: r.get(1)?,
+                        hostname: r.get(2)?,
+                        source: r.get(3)?,
+                        first_seen: r.get(4)?,
+                        last_seen: r.get(5)?,
+                    })
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let macs = c
+                .prepare_cached("SELECT mac FROM macs WHERE device_id = ?1 ORDER BY last_seen DESC")?
+                .query_map([id], |r| r.get(0))?
+                .collect::<rusqlite::Result<Vec<String>>>()?;
+            let interfaces = c
+                .prepare_cached(
+                    "SELECT if_index, name, descr, alias, mac, speed_bps, oper_up, in_bps, out_bps, updated_ms
+                     FROM interfaces WHERE device_id = ?1 ORDER BY if_index",
+                )?
+                .query_map([id], |r| {
+                    Ok(InterfaceRow {
+                        index: r.get(0)?,
+                        name: r.get(1)?,
+                        descr: r.get(2)?,
+                        alias: r.get(3)?,
+                        mac: r.get(4)?,
+                        speed_bps: r.get(5)?,
+                        oper_up: r.get(6)?,
+                        in_bps: r.get(7)?,
+                        out_bps: r.get(8)?,
+                        updated_ms: r.get(9)?,
+                    })
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let neighbors = c
+                .prepare_cached(
+                    "SELECT CASE WHEN l.a_device = ?1 THEN l.b_device ELSE l.a_device END AS other,
+                        CASE WHEN l.a_device = ?1 THEN l.a_port ELSE l.b_port END,
+                        CASE WHEN l.a_device = ?1 THEN l.b_port ELSE l.a_port END,
+                        l.kind, l.confidence, l.last_seen,
+                        COALESCE(o.label, o.sys_name, o.hostname, o.primary_ip, o.primary_mac, 'device ' || o.id), o.kind
+                     FROM links l JOIN devices o ON o.id = CASE WHEN l.a_device = ?1 THEN l.b_device ELSE l.a_device END
+                     WHERE l.a_device = ?1 OR l.b_device = ?1
+                     ORDER BY CASE l.confidence WHEN 'high' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END, l.last_seen DESC
+                     LIMIT 500",
+                )?
+                .query_map([id], |r| {
+                    Ok(NeighborRow {
+                        device_id: r.get(0)?,
+                        local_port: r.get(1)?,
+                        remote_port: r.get(2)?,
+                        link: r.get(3)?,
+                        confidence: r.get(4)?,
+                        last_seen: r.get(5)?,
+                        name: r.get(6)?,
+                        kind: r.get(7)?,
+                    })
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            // Both ends report the same physical link; keep one row per neighbor/port.
+            let mut seen = HashSet::new();
+            let neighbors: Vec<NeighborRow> = neighbors
+                .into_iter()
+                .filter(|n| seen.insert((n.device_id, n.link.clone(), n.local_port.clone())))
+                .collect();
+            let traffic_last_hour = c.query_row(
+                "SELECT COALESCE(SUM(bytes),0), COALESCE(SUM(packets),0), COALESCE(SUM(flows),0)
+                 FROM traffic_minutes t WHERE t.bucket_ms >= ?2 AND (
+                    t.src IN (SELECT ip FROM addresses WHERE device_id = ?1) OR
+                    t.dst IN (SELECT ip FROM addresses WHERE device_id = ?1))",
+                params![id, hour_ago],
+                |r| {
+                    Ok(TrafficTotals {
+                        bytes: r.get(0)?,
+                        packets: r.get(1)?,
+                        flows: r.get(2)?,
+                    })
+                },
+            )?;
+            let top_peers = c
+                .prepare_cached(
+                    "WITH mine AS (SELECT ip FROM addresses WHERE device_id = ?1),
+                     t AS (SELECT CASE WHEN src IN mine THEN dst ELSE src END AS peer, bytes, packets, flows
+                           FROM traffic_minutes WHERE bucket_ms >= ?2 AND (src IN mine OR dst IN mine))
+                     SELECT t.peer, SUM(t.bytes) b, SUM(t.packets), SUM(t.flows), a.device_id,
+                        COALESCE(d.label, d.sys_name, d.hostname)
+                     FROM t LEFT JOIN addresses a ON a.ip = t.peer LEFT JOIN devices d ON d.id = a.device_id
+                     GROUP BY t.peer ORDER BY b DESC LIMIT 10",
+                )?
+                .query_map(params![id, hour_ago], |r| {
+                    Ok(TopRow {
+                        key: r.get(0)?,
+                        bytes: r.get(1)?,
+                        packets: r.get(2)?,
+                        flows: r.get(3)?,
+                        device_id: r.get(4)?,
+                        label: r.get(5)?,
+                        peer: None,
+                        peer_label: None,
+                        protocol: None,
+                        port: None,
+                    })
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(Some(DeviceDetail {
+                summary,
+                sys_descr,
+                sys_object_id,
+                location,
+                contact,
+                uptime_s,
+                notes,
+                kind_locked,
+                addresses,
+                macs,
+                interfaces,
+                neighbors,
+                traffic_last_hour,
+                top_peers,
+            }))
+        })
+    }
+
+    /// Update user-editable device fields. Setting `kind` locks it against
+    /// automatic reclassification. Returns false if the device is unknown.
+    pub fn update_device(
+        &self,
+        id: i64,
+        label: Option<&str>,
+        kind: Option<&str>,
+        notes: Option<&str>,
+    ) -> Result<bool> {
+        if let Some(k) = kind
+            && DeviceKind::parse(k).is_none()
+        {
+            return Err(crate::err(format!("unknown device kind {k}")));
+        }
+        self.write_now(|c| {
+            let n = c.execute(
+                "UPDATE devices SET
+                    label = CASE WHEN ?2 IS NULL THEN label WHEN ?2 = '' THEN NULL ELSE ?2 END,
+                    kind = COALESCE(?3, kind),
+                    kind_locked = CASE WHEN ?3 IS NULL THEN kind_locked ELSE 1 END,
+                    notes = CASE WHEN ?4 IS NULL THEN notes WHEN ?4 = '' THEN NULL ELSE ?4 END
+                 WHERE id = ?1",
+                params![id, label, kind, notes],
+            )?;
+            Ok(n > 0)
+        })
+    }
+
+    pub fn delete_device(&self, id: i64) -> Result<bool> {
+        self.write_now(|c| Ok(c.execute("DELETE FROM devices WHERE id = ?1", [id])? > 0))
+    }
+
+    pub fn top(&self, by: TopBy, minutes: i64, limit: i64) -> Result<Vec<TopRow>> {
+        let since = now_ms() - minutes.clamp(1, 60 * 24 * 31) * 60_000;
+        let limit = limit.clamp(1, 1000);
+        let sql = match by {
+            TopBy::Talkers => {
+                "WITH t AS (SELECT src AS ip, bytes, packets, flows FROM traffic_minutes WHERE bucket_ms >= ?1 AND src <> ''
+                            UNION ALL
+                            SELECT dst, bytes, packets, flows FROM traffic_minutes WHERE bucket_ms >= ?1 AND dst <> '')
+                 SELECT t.ip, SUM(bytes) b, SUM(packets), SUM(flows), a.device_id,
+                    COALESCE(d.label, d.sys_name, d.hostname), NULL, NULL, NULL, NULL
+                 FROM t LEFT JOIN addresses a ON a.ip = t.ip LEFT JOIN devices d ON d.id = a.device_id
+                 GROUP BY t.ip ORDER BY b DESC LIMIT ?2"
+            }
+            TopBy::Conversations => {
+                "SELECT t.src, SUM(bytes) b, SUM(packets), SUM(flows), a.device_id,
+                    COALESCE(d.label, d.sys_name, d.hostname), t.dst,
+                    COALESCE(d2.label, d2.sys_name, d2.hostname), t.protocol, t.service_port
+                 FROM traffic_minutes t
+                    LEFT JOIN addresses a ON a.ip = t.src LEFT JOIN devices d ON d.id = a.device_id
+                    LEFT JOIN addresses a2 ON a2.ip = t.dst LEFT JOIN devices d2 ON d2.id = a2.device_id
+                 WHERE bucket_ms >= ?1 GROUP BY t.src, t.dst, t.protocol, t.service_port ORDER BY b DESC LIMIT ?2"
+            }
+            TopBy::Ports => {
+                "SELECT protocol || '/' || service_port, SUM(bytes) b, SUM(packets), SUM(flows), NULL, NULL,
+                    NULL, NULL, protocol, service_port
+                 FROM traffic_minutes WHERE bucket_ms >= ?1 GROUP BY protocol, service_port ORDER BY b DESC LIMIT ?2"
+            }
+            TopBy::Protocols => {
+                "SELECT CAST(protocol AS TEXT), SUM(bytes) b, SUM(packets), SUM(flows), NULL, NULL,
+                    NULL, NULL, protocol, NULL
+                 FROM traffic_minutes WHERE bucket_ms >= ?1 GROUP BY protocol ORDER BY b DESC LIMIT ?2"
+            }
+            TopBy::Exporters => {
+                "SELECT e.ip || ' #' || e.source_id, SUM(t.bytes) b, SUM(t.packets), SUM(t.flows), a.device_id,
+                    COALESCE(d.label, d.sys_name, d.hostname), NULL, NULL, NULL, NULL
+                 FROM traffic_minutes t JOIN exporters e ON e.id = t.exporter_id
+                    LEFT JOIN addresses a ON a.ip = e.ip LEFT JOIN devices d ON d.id = a.device_id
+                 WHERE bucket_ms >= ?1 GROUP BY t.exporter_id ORDER BY b DESC LIMIT ?2"
+            }
+        };
+        self.read(|c| {
+            c.prepare_cached(sql)?
+                .query_map(params![since, limit], |r| {
+                    Ok(TopRow {
+                        key: r.get(0)?,
+                        bytes: r.get(1)?,
+                        packets: r.get(2)?,
+                        flows: r.get(3)?,
+                        device_id: r.get(4)?,
+                        label: r.get(5)?,
+                        peer: r.get(6)?,
+                        peer_label: r.get(7)?,
+                        protocol: r.get(8)?,
+                        port: r.get(9)?,
+                    })
+                })?
+                .collect()
+        })
+    }
+
+    /// Per-minute totals, optionally restricted to one device's addresses.
+    pub fn series(&self, minutes: i64, device: Option<i64>) -> Result<Vec<SeriesPoint>> {
+        let since = now_ms() - minutes.clamp(1, 60 * 24 * 31) * 60_000;
+        self.read(|c| {
+            let map = |r: &Row| {
+                Ok(SeriesPoint {
+                    t: r.get(0)?,
+                    bytes: r.get(1)?,
+                    packets: r.get(2)?,
+                    flows: r.get(3)?,
+                })
+            };
+            match device {
+                None => c
+                    .prepare_cached(
+                        "SELECT bucket_ms, SUM(bytes), SUM(packets), SUM(flows) FROM traffic_minutes
+                         WHERE bucket_ms >= ?1 GROUP BY bucket_ms ORDER BY bucket_ms",
+                    )?
+                    .query_map([since], map)?
+                    .collect(),
+                Some(id) => c
+                    .prepare_cached(
+                        "WITH mine AS (SELECT ip FROM addresses WHERE device_id = ?2)
+                         SELECT bucket_ms, SUM(bytes), SUM(packets), SUM(flows) FROM traffic_minutes
+                         WHERE bucket_ms >= ?1 AND (src IN mine OR dst IN mine)
+                         GROUP BY bucket_ms ORDER BY bucket_ms",
+                    )?
+                    .query_map(params![since, id], map)?
+                    .collect(),
+            }
+        })
+    }
+
+    pub fn flows(
+        &self,
+        minutes: i64,
+        ip: Option<&str>,
+        port: Option<u16>,
+        limit: i64,
+    ) -> Result<Vec<FlowRow>> {
+        let since = now_ms() - minutes.clamp(1, 60 * 24 * 31) * 60_000;
+        self.read(|c| {
+            c.prepare_cached(
+                "SELECT f.received_ms, e.ip, f.src, f.dst, f.src_port, f.dst_port, f.protocol, f.bytes,
+                    f.packets, f.tcp_flags, f.start_ms, f.end_ms, f.sampling_interval
+                 FROM flows f JOIN exporters e ON e.id = f.exporter_id
+                 WHERE f.received_ms >= ?1 AND (?2 IS NULL OR f.src = ?2 OR f.dst = ?2)
+                    AND (?3 IS NULL OR f.src_port = ?3 OR f.dst_port = ?3)
+                 ORDER BY f.id DESC LIMIT ?4",
+            )?
+            .query_map(params![since, ip, port, limit.clamp(1, 5000)], |r| {
+                Ok(FlowRow {
+                    received_ms: r.get(0)?,
+                    exporter: r.get(1)?,
+                    src: r.get(2)?,
+                    dst: r.get(3)?,
+                    src_port: r.get(4)?,
+                    dst_port: r.get(5)?,
+                    protocol: r.get(6)?,
+                    bytes: r.get(7)?,
+                    packets: r.get(8)?,
+                    tcp_flags: r.get(9)?,
+                    start_ms: r.get(10)?,
+                    end_ms: r.get(11)?,
+                    sampling_interval: r.get(12)?,
+                })
+            })?
+            .collect()
+        })
+    }
+
+    pub fn exporters(&self) -> Result<Vec<ExporterRow>> {
+        self.read(|c| {
+            c.prepare_cached(
+                "SELECT e.id, e.ip, e.source_id, COALESCE(d.label, d.sys_name, d.hostname), e.first_seen, e.last_seen,
+                    e.packets, e.flows, e.rejected, e.seq_gaps, e.seq_missing, e.restarts,
+                    e.unknown_template_flowsets, e.sampling_interval
+                 FROM exporters e LEFT JOIN addresses a ON a.ip = e.ip LEFT JOIN devices d ON d.id = a.device_id
+                 ORDER BY e.last_seen DESC",
+            )?
+            .query_map([], |r| {
+                Ok(ExporterRow {
+                    id: r.get(0)?,
+                    ip: r.get(1)?,
+                    source_id: r.get(2)?,
+                    label: r.get(3)?,
+                    first_seen: r.get(4)?,
+                    last_seen: r.get(5)?,
+                    packets: r.get(6)?,
+                    flows: r.get(7)?,
+                    rejected: r.get(8)?,
+                    seq_gaps: r.get(9)?,
+                    seq_missing: r.get(10)?,
+                    restarts: r.get(11)?,
+                    unknown_template_flowsets: r.get(12)?,
+                    sampling_interval: r.get(13)?,
+                })
+            })?
+            .collect()
+        })
+    }
+
+    pub fn discovery_runs(&self, limit: i64) -> Result<Vec<DiscoveryRunRow>> {
+        self.read(|c| {
+            c.prepare_cached(
+                "SELECT started_ms, finished_ms, networks, hosts_probed, hosts_found, snmp_devices, error
+                 FROM discovery_runs ORDER BY id DESC LIMIT ?1",
+            )?
+            .query_map([limit.clamp(1, 100)], |r| {
+                Ok(DiscoveryRunRow {
+                    started_ms: r.get(0)?,
+                    finished_ms: r.get(1)?,
+                    networks: r.get(2)?,
+                    hosts_probed: r.get(3)?,
+                    hosts_found: r.get(4)?,
+                    snmp_devices: r.get(5)?,
+                    error: r.get(6)?,
+                })
+            })?
+            .collect()
+        })
+    }
+
+    /// SNMP-capable devices to poll: (id, address).
+    pub fn snmp_targets(&self) -> Result<Vec<(i64, String)>> {
+        self.read(|c| {
+            c.prepare_cached(
+                "SELECT id, primary_ip FROM devices WHERE snmp = 1 AND primary_ip IS NOT NULL",
+            )?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect()
+        })
+    }
+
+    pub fn overview(&self, online_window_ms: i64) -> Result<Overview> {
+        let online_after = now_ms() - online_window_ms;
+        let hour_ago = now_ms() - 3_600_000;
+        self.read(|c| {
+            let one = |sql: &str, p: &[&dyn rusqlite::ToSql]| -> rusqlite::Result<i64> {
+                c.query_row(sql, p, |r| r.get(0))
+            };
+            let kinds = c
+                .prepare_cached("SELECT kind, COUNT(*) FROM devices GROUP BY kind ORDER BY 2 DESC")?
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(Overview {
+                devices: one("SELECT COUNT(*) FROM devices", &[])?,
+                devices_up: one(
+                    "SELECT COUNT(*) FROM devices WHERE last_seen >= ?1",
+                    &[&online_after],
+                )?,
+                snmp_devices: one("SELECT COUNT(*) FROM devices WHERE snmp = 1", &[])?,
+                links: one("SELECT COUNT(*) FROM links WHERE kind <> 'arp'", &[])?,
+                exporters: one("SELECT COUNT(*) FROM exporters", &[])?,
+                flows_last_hour: one(
+                    "SELECT COALESCE(SUM(flows),0) FROM traffic_minutes WHERE bucket_ms >= ?1",
+                    &[&hour_ago],
+                )?,
+                bytes_last_hour: one(
+                    "SELECT COALESCE(SUM(bytes),0) FROM traffic_minutes WHERE bucket_ms >= ?1",
+                    &[&hour_ago],
+                )?,
+                kinds,
+            })
+        })
+    }
+
+    /// Network map: devices, physical/inferred links, and recent traffic.
+    ///
+    /// ARP adjacency is shown only for devices with no LLDP/CDP/FDB link, so
+    /// well-instrumented networks are drawn from real wiring. Traffic rates
+    /// are averaged over `traffic_minutes`. Addresses outside the inventory
+    /// are folded into one [`EXTERNAL_NODE`].
+    pub fn topology(&self, online_window_ms: i64, traffic_minutes: i64) -> Result<Topology> {
+        let online_after = now_ms() - online_window_ms;
+        let since = now_ms() - traffic_minutes.clamp(1, 1440) * 60_000;
+        let secs = (traffic_minutes.clamp(1, 1440) * 60) as f64;
+        self.read(|c| {
+            let mut nodes: Vec<TopoNode> = c
+                .prepare_cached(
+                    "SELECT id, COALESCE(label, sys_name, hostname, primary_ip, primary_mac, 'device ' || id),
+                        kind, primary_ip, vendor, last_seen FROM devices",
+                )?
+                .query_map([], |r| {
+                    let last_seen: i64 = r.get(5)?;
+                    Ok(TopoNode {
+                        id: r.get(0)?,
+                        label: r.get(1)?,
+                        kind: r.get(2)?,
+                        ip: r.get(3)?,
+                        vendor: r.get(4)?,
+                        status: if last_seen >= online_after { "up" } else { "down" }.into(),
+                        last_seen,
+                        bytes_per_s: 0,
+                    })
+                })?
+                .collect::<rusqlite::Result<_>>()?;
+            let raw: Vec<TopoEdge> = c
+                .prepare_cached("SELECT a_device, a_port, b_device, b_port, kind, confidence FROM links")?
+                .query_map([], |r| {
+                    Ok(TopoEdge {
+                        from: r.get(0)?,
+                        from_port: r.get(1)?,
+                        to: r.get(2)?,
+                        to_port: r.get(3)?,
+                        kind: r.get(4)?,
+                        confidence: r.get(5)?,
+                        bytes_per_s: 0,
+                    })
+                })?
+                .collect::<rusqlite::Result<_>>()?;
+            // Merge both directions of the same physical link.
+            let mut physical: HashSet<i64> = HashSet::new();
+            let mut seen: HashSet<(i64, i64, String)> = HashSet::new();
+            let mut edges = Vec::new();
+            for e in raw.iter().filter(|e| e.kind != "arp") {
+                physical.insert(e.from);
+                physical.insert(e.to);
+                let key = (e.from.min(e.to), e.from.max(e.to), e.kind.clone());
+                if seen.insert(key) {
+                    edges.push(e.clone());
+                }
+            }
+            for e in raw.iter().filter(|e| e.kind == "arp") {
+                if physical.contains(&e.to) {
+                    continue;
+                }
+                if seen.insert((e.from.min(e.to), e.from.max(e.to), "arp".into())) {
+                    physical.insert(e.to);
+                    edges.push(e.clone());
+                }
+            }
+
+            // Traffic: map addresses to devices, then sum per node and per edge.
+            let owner: HashMap<String, i64> = c
+                .prepare_cached("SELECT ip, device_id FROM addresses WHERE device_id IS NOT NULL")?
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()?;
+            let pairs: Vec<(String, String, i64)> = c
+                .prepare_cached(
+                    "SELECT src, dst, SUM(bytes) FROM traffic_minutes WHERE bucket_ms >= ?1 GROUP BY src, dst",
+                )?
+                .query_map([since], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect::<rusqlite::Result<_>>()?;
+            let mut per_node: HashMap<i64, i64> = HashMap::new();
+            let mut per_pair: HashMap<(i64, i64), i64> = HashMap::new();
+            for (src, dst, bytes) in pairs {
+                let a = owner.get(&src).copied().unwrap_or(EXTERNAL_NODE);
+                let b = owner.get(&dst).copied().unwrap_or(EXTERNAL_NODE);
+                *per_node.entry(a).or_default() += bytes;
+                if b != a {
+                    *per_node.entry(b).or_default() += bytes;
+                }
+                *per_pair.entry((a.min(b), a.max(b))).or_default() += bytes;
+            }
+            for n in &mut nodes {
+                n.bytes_per_s = (*per_node.get(&n.id).unwrap_or(&0) as f64 / secs) as i64;
+            }
+            for e in &mut edges {
+                e.bytes_per_s = (*per_pair.get(&(e.from.min(e.to), e.from.max(e.to))).unwrap_or(&0) as f64 / secs) as i64;
+            }
+            // External traffic: the busiest inventory devices talking to unknown addresses.
+            let mut external: Vec<(i64, i64)> = per_pair
+                .iter()
+                .filter(|((a, b), _)| (*a == EXTERNAL_NODE) != (*b == EXTERNAL_NODE))
+                .map(|((a, b), bytes)| (if *a == EXTERNAL_NODE { *b } else { *a }, *bytes))
+                .collect();
+            if !external.is_empty() {
+                external.sort_by_key(|(_, b)| -b);
+                let total: i64 = per_node.get(&EXTERNAL_NODE).copied().unwrap_or(0);
+                nodes.push(TopoNode {
+                    id: EXTERNAL_NODE,
+                    label: "External / unknown".into(),
+                    kind: "external".into(),
+                    ip: None,
+                    vendor: None,
+                    status: "up".into(),
+                    last_seen: now_ms(),
+                    bytes_per_s: (total as f64 / secs) as i64,
+                });
+                for (dev, bytes) in external.into_iter().take(15) {
+                    edges.push(TopoEdge {
+                        from: dev,
+                        to: EXTERNAL_NODE,
+                        kind: "flow".into(),
+                        from_port: String::new(),
+                        to_port: String::new(),
+                        confidence: "low".into(),
+                        bytes_per_s: (bytes as f64 / secs) as i64,
+                    });
+                }
+            }
+            Ok(Topology { nodes, edges })
+        })
+    }
+}

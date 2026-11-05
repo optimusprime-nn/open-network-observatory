@@ -1,0 +1,375 @@
+//! `ono.toml`: every key optional, defaults documented in docs/CONFIG.md.
+
+use serde::{Deserialize, Serialize};
+use std::{
+    net::{IpAddr, SocketAddr},
+    path::{Path, PathBuf},
+};
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default, deny_unknown_fields)]
+pub struct Config {
+    pub server: Server,
+    pub storage: Storage,
+    pub netflow: Netflow,
+    pub discovery: Discovery,
+    pub snmp: Snmp,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Server {
+    pub listen: String,
+    pub token: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Storage {
+    pub path: String,
+    pub raw_retention_hours: u64,
+    pub aggregate_retention_days: u64,
+    pub max_db_mb: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Netflow {
+    pub enabled: bool,
+    pub listen: String,
+    pub allow: Vec<String>,
+    pub queue: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Discovery {
+    pub enabled: bool,
+    pub networks: Vec<String>,
+    pub exclude: Vec<String>,
+    pub interval_minutes: u64,
+    pub max_hosts: usize,
+    pub icmp: bool,
+    pub tcp_ports: Vec<u16>,
+    pub timeout_ms: u64,
+    pub workers: usize,
+    pub reverse_dns: bool,
+    pub arp: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Snmp {
+    pub enabled: bool,
+    pub timeout_ms: u64,
+    pub retries: u32,
+    pub max_repetitions: u32,
+    pub communities: Vec<String>,
+    pub v3: Vec<SnmpV3>,
+    /// Minutes between interface-counter polls of SNMP devices.
+    pub poll_minutes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default, deny_unknown_fields)]
+pub struct SnmpV3 {
+    pub user: String,
+    pub auth_protocol: String,
+    pub auth_password: String,
+    pub priv_protocol: String,
+    pub priv_password: String,
+}
+
+impl Default for Server {
+    fn default() -> Self {
+        Self {
+            listen: "127.0.0.1:8787".into(),
+            token: String::new(),
+        }
+    }
+}
+
+impl Default for Storage {
+    fn default() -> Self {
+        Self {
+            path: String::new(),
+            raw_retention_hours: 48,
+            aggregate_retention_days: 30,
+            max_db_mb: 2048,
+        }
+    }
+}
+
+impl Default for Netflow {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            listen: "0.0.0.0:2055".into(),
+            allow: Vec::new(),
+            queue: 8192,
+        }
+    }
+}
+
+impl Default for Discovery {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            networks: Vec::new(),
+            exclude: Vec::new(),
+            interval_minutes: 30,
+            max_hosts: 4096,
+            icmp: true,
+            tcp_ports: vec![
+                22, 23, 53, 80, 135, 139, 161, 443, 445, 3389, 5900, 8006, 8080, 8443, 9100,
+            ],
+            timeout_ms: 400,
+            workers: 128,
+            reverse_dns: true,
+            arp: true,
+        }
+    }
+}
+
+impl Default for Snmp {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            timeout_ms: 1500,
+            retries: 1,
+            max_repetitions: 20,
+            communities: vec!["public".into()],
+            v3: Vec::new(),
+            poll_minutes: 5,
+        }
+    }
+}
+
+pub const REDACTED: &str = "********";
+
+impl Config {
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let c: Config = toml::from_str(text).map_err(|e| e.to_string())?;
+        c.validate()?;
+        Ok(c)
+    }
+
+    pub fn load(path: &Path) -> Result<Self, String> {
+        match std::fs::read_to_string(path) {
+            Ok(text) => Self::parse(&text).map_err(|e| format!("{}: {e}", path.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(format!("{}: {e}", path.display())),
+        }
+    }
+
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        self.validate()?;
+        let text = toml::to_string_pretty(self).map_err(|e| e.to_string())?;
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let tmp = path.with_extension("toml.tmp");
+        std::fs::write(
+            &tmp,
+            format!("# Written by ono. See docs/CONFIG.md.\n{text}"),
+        )
+        .and_then(|()| std::fs::rename(&tmp, path))
+        .map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        let mut errors = Vec::new();
+        if self.server.listen.parse::<SocketAddr>().is_err() {
+            errors.push(format!(
+                "server.listen: not an address:port: {}",
+                self.server.listen
+            ));
+        } else if let Ok(a) = self.server.listen.parse::<SocketAddr>()
+            && !a.ip().is_loopback()
+            && self.server.token.is_empty()
+        {
+            errors
+                .push("server.token: required when server.listen is not a loopback address".into());
+        }
+        if self.netflow.listen.parse::<SocketAddr>().is_err() {
+            errors.push(format!(
+                "netflow.listen: not an address:port: {}",
+                self.netflow.listen
+            ));
+        }
+        for a in &self.netflow.allow {
+            if a.parse::<IpAddr>().is_err() {
+                errors.push(format!("netflow.allow: not an IP address: {a}"));
+            }
+        }
+        for n in self
+            .discovery
+            .networks
+            .iter()
+            .chain(&self.discovery.exclude)
+        {
+            if crate::net::parse_target(n).is_err() {
+                errors.push(format!("discovery: not an IPv4 address or CIDR: {n}"));
+            }
+        }
+        if self.discovery.workers == 0 || self.discovery.workers > 1024 {
+            errors.push("discovery.workers: must be 1..=1024".into());
+        }
+        if self.netflow.queue == 0 {
+            errors.push("netflow.queue: must be at least 1".into());
+        }
+        for u in &self.snmp.v3 {
+            if u.user.is_empty() {
+                errors.push("snmp.v3.user: must not be empty".into());
+            }
+            if !["", "md5", "sha", "sha256"].contains(&u.auth_protocol.as_str()) {
+                errors.push(format!("snmp.v3.auth_protocol: {}", u.auth_protocol));
+            }
+            if !["", "des", "aes"].contains(&u.priv_protocol.as_str()) {
+                errors.push(format!("snmp.v3.priv_protocol: {}", u.priv_protocol));
+            }
+        }
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors.join("; "))
+        }
+    }
+
+    /// Copy with secrets replaced, for the API.
+    pub fn redacted(&self) -> Self {
+        let mut c = self.clone();
+        let hide = |s: &mut String| {
+            if !s.is_empty() {
+                *s = REDACTED.into();
+            }
+        };
+        hide(&mut c.server.token);
+        c.snmp.communities.iter_mut().for_each(hide);
+        for u in &mut c.snmp.v3 {
+            hide(&mut u.auth_password);
+            hide(&mut u.priv_password);
+        }
+        c
+    }
+
+    /// Apply an edited config from the API, keeping secrets the UI left redacted.
+    pub fn merge_secrets(mut self, current: &Config) -> Self {
+        let keep = |new: &mut String, old: &str| {
+            if new == REDACTED {
+                *new = old.to_string();
+            }
+        };
+        keep(&mut self.server.token, &current.server.token);
+        for (i, c) in self.snmp.communities.iter_mut().enumerate() {
+            if let Some(old) = current.snmp.communities.get(i) {
+                keep(c, old);
+            }
+        }
+        for u in &mut self.snmp.v3 {
+            if let Some(old) = current.snmp.v3.iter().find(|o| o.user == u.user) {
+                keep(&mut u.auth_password, &old.auth_password);
+                keep(&mut u.priv_password, &old.priv_password);
+            }
+        }
+        self
+    }
+
+    pub fn db_path(&self, config_path: &Path) -> PathBuf {
+        if !self.storage.path.is_empty() {
+            return PathBuf::from(&self.storage.path);
+        }
+        config_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map_or_else(|| PathBuf::from("ono.db"), |p| p.join("ono.db"))
+    }
+}
+
+/// Platform default config location (see docs/CONFIG.md).
+pub fn default_path() -> PathBuf {
+    if let Ok(p) = std::env::var("ONO_CONFIG") {
+        return PathBuf::from(p);
+    }
+    let system = if cfg!(windows) {
+        std::env::var("ProgramData")
+            .map(|d| PathBuf::from(d).join("ONO").join("ono.toml"))
+            .ok()
+    } else if cfg!(target_os = "freebsd") {
+        Some(PathBuf::from("/usr/local/etc/ono/ono.toml"))
+    } else {
+        Some(PathBuf::from("/etc/ono/ono.toml"))
+    };
+    match system {
+        Some(p) if p.exists() || writable_dir(p.parent()) => p,
+        _ => PathBuf::from("ono.toml"),
+    }
+}
+
+fn writable_dir(dir: Option<&Path>) -> bool {
+    let Some(dir) = dir else { return false };
+    if std::fs::create_dir_all(dir).is_err() {
+        return false;
+    }
+    let probe = dir.join(".ono-write-test");
+    let ok = std::fs::write(&probe, b"").is_ok();
+    let _ = std::fs::remove_file(probe);
+    ok
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_file_is_defaults() {
+        assert_eq!(Config::parse("").unwrap(), Config::default());
+    }
+
+    #[test]
+    fn docs_example_parses() {
+        let doc = include_str!("../../../docs/CONFIG.md");
+        let start = doc.find("```toml").unwrap() + 7;
+        let end = start + doc[start..].find("```").unwrap();
+        Config::parse(&doc[start..end]).unwrap();
+    }
+
+    #[test]
+    fn rejects_bad_values_and_unknown_keys() {
+        assert!(Config::parse("[server]\nlisten = 'nope'").is_err());
+        assert!(
+            Config::parse("[server]\nlisten = '0.0.0.0:8787'").is_err(),
+            "token required"
+        );
+        assert!(Config::parse("[server]\nlisten = '0.0.0.0:8787'\ntoken = 'x'").is_ok());
+        assert!(Config::parse("[discovery]\nnetworks = ['10.0.0.0/33']").is_err());
+        assert!(Config::parse("[netflow]\nbogus = 1").is_err());
+    }
+
+    #[test]
+    fn redaction_round_trip_keeps_secrets() {
+        let mut c = Config::default();
+        c.server.token = "secret".into();
+        c.snmp.communities = vec!["private".into()];
+        let shown = c.redacted();
+        assert_eq!(shown.server.token, REDACTED);
+        assert_eq!(shown.snmp.communities, vec![REDACTED]);
+        let mut edited = shown.clone();
+        edited.discovery.interval_minutes = 5;
+        let merged = edited.merge_secrets(&c);
+        assert_eq!(merged.server.token, "secret");
+        assert_eq!(merged.snmp.communities, vec!["private"]);
+        assert_eq!(merged.discovery.interval_minutes, 5);
+    }
+
+    #[test]
+    fn save_and_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("ono.toml");
+        let mut c = Config::default();
+        c.discovery.networks = vec!["192.168.1.0/24".into()];
+        c.save(&p).unwrap();
+        assert_eq!(Config::load(&p).unwrap(), c);
+        assert_eq!(c.db_path(&p), dir.path().join("ono.db"));
+    }
+}
