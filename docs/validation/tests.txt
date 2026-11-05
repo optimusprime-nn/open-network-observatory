@@ -1,0 +1,32 @@
+$ cargo test --locked --workspace --all-targets
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 7 tests
+test netflow::tests::rejects_bad_lengths ... ok
+test netflow::tests::unknown_template_is_safe ... ok
+test netflow::tests::roundtrip ... ok
+test netflow::tests::rejects_truncation ... ok
+test tests::host_32 ... ok
+test tests::rejects_large ... ok
+test tests::subnet_24 ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Compiling ono-core v0.1.0 (<PROJECT>\crates\ono-core)
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\<PROJECT>\target\debug\incremental\ono_core-0u7x8lnbxbpju\s-hnvfcklxpg-1j68t54-working`
+
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\<PROJECT>\target\debug\incremental\ono_core-1uw1mfyftfa5r\s-hnvfcklvod-1kym6k5-working`
+
+warning: `ono-core` (lib) generated 1 warning
+   Compiling ono-cli v0.1.0 (<PROJECT>\crates\ono-cli)
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\<PROJECT>\target\debug\incremental\ono_cli-0dzckt48nhs8n\s-hnvfcl04fj-1nrdqfq-working`
+
+warning: `ono-core` (lib test) generated 1 warning
+warning: `ono-cli` (bin "ono-cli" test) generated 1 warning
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.96s
+     Running unittests src\main.rs (target\debug\deps\ono_cli-29e684b7a12cc9b9.exe)
+     Running unittests src\lib.rs (target\debug\deps\ono_core-ae72cc37781bae77.exe)

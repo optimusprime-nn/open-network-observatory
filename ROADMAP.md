@@ -1,0 +1,62 @@
+# Development roadmap
+
+All dates are intentionally unset. Capacity figures are targets until supported by reproducible measurements.
+
+## 0. Establish the imported development baseline
+
+- Retrieve the exact archive; record hash, integrity and safe extraction results.
+- Inspect source, license, dependencies and CLI. Document actual module paths.
+- Commit an intact imported baseline before separately committing fixes and documentation.
+- Run format, Clippy, unit/doc tests and release build. Report failures rather than hiding them.
+- Enable CI and publish only after source and secret review.
+
+Acceptance: identifiable source provenance, reproducible lockfile, honest feature matrix, exact commit and verification results. Source recovery, integrity checks and local baseline import are complete. Documentation/CI are packaged; GitHub publication and hosted CI remain for the Claude handoff.
+
+## 1. Collector correctness and bounded ingestion
+
+- Exercise templates, options, malformed FlowSets, IPv4/IPv6, counters and unknown fields.
+- Implement or verify bounded cache expiry and exporter restart handling.
+- Add sequence diagnostics that distinguish gaps, duplicates, reorder and wraparound.
+- Separate receiver, decoder and consumer; bound memory and record every overload path.
+- Expose received packets, decoded flows, malformed packets, template misses, queue depth and drops.
+
+Acceptance: deterministic synthetic fixtures and soak tests demonstrate isolation, no panics, bounded memory, graceful shutdown and meaningful drop counters.
+
+## 2. SQLite persistence
+
+- Implement versioned schema, single batched writer, safe migrations and restart recovery.
+- Store normalized observations and short-lived raw flow history; add minute aggregates.
+- Implement retention, checkpoint monitoring, backups and disk-full handling.
+- Exercise unsigned counters, unknown fields and sampling without silent conversion errors.
+
+Acceptance: temporary-database tests cover migration rollback, round trips, retention, crash recovery and aggregate reconciliation. Publish sustained ingestion and disk-growth measurements.
+
+## 3. Inventory and correlation
+
+- Persist discovery schedules and service observations, with explicit scan bounds.
+- Model IP reuse, interfaces, NAT visibility, conflicts and identity confidence.
+- Add availability history without claiming silence proves a device is offline.
+
+Acceptance: fixtures demonstrate that address reassignment and multiple addresses do not silently merge unrelated devices.
+
+## 4. API and dashboard
+
+- Introduce bounded, paginated inventory, health and historical traffic endpoints.
+- Decide API versioning, authentication, remote transport protection and query limits.
+- Add device, conversation and collector-health views; show sampling and collection gaps.
+
+Acceptance: API tests cover authorization, range limits and empty data; UI displays measured timestamps, units and data freshness. Target 1â€“5 second updates only where measured ingestion permits.
+
+## 5. FreeBSD and OPNsense
+
+- Test the collector natively on a chosen FreeBSD release and record target/ABI.
+- Package a non-root service, lifecycle management and bounded storage.
+- Prototype an OPNsense plugin on a lab appliance; test backup, upgrade and removal.
+
+Acceptance: supported platform versions, rollback procedure, resource budgets and upgrade smoke tests are documented. No production firewall deployment is implied by this plan.
+
+## 6. Scale and additional protocols
+
+Benchmark approximately 1,000 inventory devices, 100,000 active flows, and 30 days of aggregate history as independent workload dimensions. Report exporter rate, record sizes, sampling, CPU, RAM, storage and loss. Add IPFIX first, then evaluate sFlow v5 and optional legacy NetFlow v5 or packet capture based on actual needs.
+
+Acceptance: reproducible generator configuration and raw benchmark results establish sustainable records/second and failure limits; simulated inventory size alone is insufficient.

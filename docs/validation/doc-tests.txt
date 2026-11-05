@@ -1,0 +1,11 @@
+$ cargo test --locked --workspace --doc
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\<PROJECT>\target\debug\incremental\ono_core-0u7x8lnbxbpju\s-hnvfcklxpg-1j68t54-working`
+
+warning: `ono-core` (lib) generated 1 warning
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.03s
+   Doc-tests ono_core

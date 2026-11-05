@@ -1,46 +1,53 @@
 # Open Network Observatory (ONO)
 
-Apache-2.0 licensed, Rust-only network observability project, initially targeting LAN TCP discovery and eventually passive flow monitoring and OPNsense/FreeBSD integration.
+Rust network discovery and NetFlow v9 collection, intended to grow into a monitoring platform for approximately 1,000 devices. This is a validated development baseline, not a production collector or a benchmarked capacity claim.
 
-## Current scope (v0.2.0 development baseline)
+## What works now
 
-- Cargo workspace and shared IPv4 subnet calculation library
-- CLI TCP-connect scanner for IPv4 CIDR networks
-- Bounded target count (4096), 150ms connection timeout, user-selectable ports
-- Shows hosts with at least one responding TCP port
-- Unit tests for CIDR handling and NetFlow v9 decoding
-- UDP NetFlow v9 collector with exporter/domain-scoped templates, bounded parsing, IPv4/IPv6 fields, ports and counters
-- NetFlow v9 collector prints decoded flow records to stdout (no database persistence yet)
+- Rust 2024 Cargo workspace: `ono-core` and `ono-cli`, standard library only.
+- Sequential IPv4 TCP-connect discovery with at most 4,096 targets and a 150 ms timeout per port. Only addresses with an open selected TCP port are printed.
+- NetFlow v9 UDP collection, bound to `127.0.0.1:2055` by default, printing decoded records to stdout.
+- Templates scoped by exporter IP, source ID and template ID; IPv4/IPv6 endpoints, ports, protocol, byte/packet counters.
+- Checked packet/FlowSet lengths, limits on template fields and record size, plus 30-minute inactivity expiry. There is **no global template-cache limit**.
+- Seven unit tests, passing on Windows with Rust 1.99.1. See [verification](docs/VERIFICATION.md) for the complete results and limits.
 
-**Not yet implemented:** ARP/ICMP discovery, UDP port scanning, host fingerprinting, live packet capture, IPFIX, dashboard, API, persistence, or OPNsense integration. NetFlow v9 options templates and enterprise-specific fields are not decoded. The collector is an initial implementation, not a production-hardened decoder. Hosts with no responding TCP ports are not shown. Scanning is sequential in this initial baseline.
+Not implemented: SQLite persistence, asynchronous ingestion, options-template interpretation, sequence diagnostics, device correlation, ARP/ICMP discovery, IPFIX, sFlow, an integrated API/dashboard, or OPNsense packaging. Unknown-template data is silently skipped. UDP/socket failures can terminate the CLI. Template state can change before a later malformed FlowSet rejects the packet. The decoder is an early implementation and needs hardening before remote deployment.
 
 ## Build and run
 
-Install the stable Rust toolchain with Rust 2024 support, then:
+Install a stable Rust toolchain with Rust 2024 support. This packaged revision uses `as_chunks` and let-chains, requiring Rust 1.88 or later; 1.88 has not been tested, while 1.99.1 has. Use the workspace root containing `Cargo.toml`:
 
 ```sh
-cargo test --workspace
-cargo run -p ono-cli -- scan 192.168.1.0/24 22,80,443
-# Start collector on loopback (default):
-cargo run -p ono-cli -- collect-v9
-# To receive from an authorized remote exporter, explicitly bind an interface:
-cargo run -p ono-cli -- collect-v9 0.0.0.0:2055
+cargo fmt --all -- --check
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked --workspace --all-targets
+cargo test --locked --workspace --doc
+cargo build --locked --release --workspace
+
+# TCP discovery: replace this documentation-only address with an authorized CIDR.
+cargo run --locked -p ono-cli -- scan 192.0.2.1/32 22,80,443
+
+# Flow collector; stop with Ctrl+C (no graceful drain implementation yet).
+cargo run --locked -p ono-cli -- collect-v9
+# Explicit management interface, only after configuring exporter/firewall access:
+cargo run --locked -p ono-cli -- collect-v9 192.0.2.10:2055
 ```
 
-Only scan networks you own or are authorized to assess.
+Default scan ports: 22, 53, 80, 443, 445, 3389, 8006 and 8080, all using TCP. `--help` is not implemented; no arguments prints scan usage and exits with status 2. The CLI recognizes `scan` and `collect-v9`. UDP reception and stdout processing are synchronous. Only scan systems you administer.
 
-## Design direction
+The original archive calls itself v0.2.0, while Cargo metadata says **0.1.0**. That metadata is preserved to avoid pretending a release occurred. A separate root `src/main.rs` contains an older telemetry HTTP prototype but is **not a Cargo target**. It does not establish that the flow collector has an API or UI.
 
-Rust 2024; Tokio/Axum for future API; Leptos/WASM for future UI; SQLite for local persistence; capture backends abstracted for Linux/Windows/FreeBSD. No packet payload retention by default. OPNsense plugin packaging will be a separate integration layer.
+## Development and handoff
 
-## License
+- [Architecture and real file map](ARCHITECTURE.md)
+- [Roadmap and acceptance criteria](ROADMAP.md)
+- [Build/test details](docs/BUILD_TEST.md)
+- [NetFlow v9 notes and known gaps](docs/NETFLOW_V9.md)
+- [SQLite/storage plan](docs/STORAGE.md)
+- [OPNsense/FreeBSD plan](docs/OPNSENSE_FREEBSD.md)
+- [Contributing](CONTRIBUTING.md), [Claude instructions](CLAUDE.md), and [GitHub setup](GITHUB_SETUP.md)
+- [Source provenance](docs/IMPORT.md), [licensing](docs/LICENSING.md), [verification](docs/VERIFICATION.md)
 
-Apache License 2.0. See LICENSE.
+License: [Apache-2.0](LICENSE). Original attribution is retained in [NOTICE](NOTICE). There are no third-party Cargo dependencies in this baseline. Capacity targets of 1,000 devices, 100,000 active flows and 30-day aggregate history remain unmeasured. Flow visibility depends on what exporters deliver; routed traffic does not cover every switched LAN conversation.
 
-## Architecture decisions
-
-Target: approximately 1,000 devices, SQLite first, optional remote storage later. NetFlow v9 first, IPFIX next. The v9 decoder currently uses the Rust standard library without third-party dependencies; it maintains a bounded template cache by expiry but has no global cache-size cap yet. Never expose an unauthenticated UDP collector to the public internet. Future work: SQLite writer, rate limiting, sequence metrics, options templates, asynchronous ingestion, capture adapters, REST API and dashboard.
-
-## Verification
-
-The source was packaged and inspected, but this environment has no `cargo` or `rustc`; compilation, tests and real network ingestion have **not** been executed. Run `cargo test --workspace` before deployment.
+No GitHub repository or remote push has been completed. The intended destination is `Optimusprimeums/open-network-observatory`, private initially. Follow the handoff to publish and verify the exact remote commit and CI results.

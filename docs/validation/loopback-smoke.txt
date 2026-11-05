@@ -1,0 +1,3 @@
+PASS: TCP scan found the selected loopback listener.
+PASS: oversized CIDR rejected with exit 2 before scanning.
+PASS: loopback collector rejected malformed input, then decoded synthetic v9 template/data with 1000 bytes.

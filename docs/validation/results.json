@@ -1,0 +1,9 @@
+{
+  "toolchain": 0,
+  "cargo": 0,
+  "format": 0,
+  "clippy": 0,
+  "tests": 0,
+  "doc-tests": 0,
+  "release": 0
+}

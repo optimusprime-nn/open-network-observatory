@@ -1,0 +1,4 @@
+$ cargo build --locked --release --workspace
+   Compiling ono-core v0.1.0 (<PROJECT>\crates\ono-core)
+   Compiling ono-cli v0.1.0 (<PROJECT>\crates\ono-cli)
+    Finished `release` profile [optimized] target(s) in 0.58s

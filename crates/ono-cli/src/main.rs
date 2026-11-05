@@ -1,6 +1,10 @@
-use std::{env, net::{IpAddr, SocketAddr, TcpStream, UdpSocket}, time::Duration};
 use ono_core::netflow::Decoder;
 use ono_core::{Device, ipv4_hosts};
+use std::{
+    env,
+    net::{IpAddr, SocketAddr, TcpStream, UdpSocket},
+    time::Duration,
+};
 
 fn main() {
     let args: Vec<String> = env::args().collect();
@@ -13,29 +17,47 @@ fn main() {
         loop {
             let (n, exporter) = socket.recv_from(&mut buf).expect("UDP receive failed");
             match decoder.decode(exporter, &buf[..n]) {
-                Ok(flows) => for f in flows { println!("{f:?}"); },
+                Ok(flows) => {
+                    for f in flows {
+                        println!("{f:?}");
+                    }
+                }
                 Err(err) => eprintln!("Rejected packet from {exporter}: {err}"),
             }
         }
     }
     if args.len() < 3 || args[1] != "scan" {
-        eprintln!("Usage: ono-cli scan <IPv4-CIDR> [comma-separated-ports]\nExample: ono-cli scan 192.168.1.0/24 22,80,443");
+        eprintln!(
+            "Usage: ono-cli scan <IPv4-CIDR> [comma-separated-ports]\nExample: ono-cli scan 192.168.1.0/24 22,80,443"
+        );
         std::process::exit(2);
     }
     let hosts = match ipv4_hosts(&args[2], 4096) {
         Ok(hosts) => hosts,
-        Err(err) => { eprintln!("Invalid subnet: {err}"); std::process::exit(2); }
+        Err(err) => {
+            eprintln!("Invalid subnet: {err}");
+            std::process::exit(2);
+        }
     };
     let ports: Vec<u16> = match args.get(3) {
         Some(input) => match input.split(',').map(str::parse::<u16>).collect() {
             Ok(p) => p,
-            Err(_) => { eprintln!("Invalid port list"); std::process::exit(2); }
+            Err(_) => {
+                eprintln!("Invalid port list");
+                std::process::exit(2);
+            }
         },
         None => vec![22, 53, 80, 443, 445, 3389, 8006, 8080],
     };
-    eprintln!("Scanning {} addresses (TCP connect, 150ms timeout per port). Only scan networks you administer.", hosts.len());
+    eprintln!(
+        "Scanning {} addresses (TCP connect, 150ms timeout per port). Only scan networks you administer.",
+        hosts.len()
+    );
     for host in hosts {
-        let mut device = Device { address: IpAddr::V4(host), open_tcp_ports: Vec::new() };
+        let mut device = Device {
+            address: IpAddr::V4(host),
+            open_tcp_ports: Vec::new(),
+        };
         for &port in &ports {
             let target = SocketAddr::new(device.address, port);
             if TcpStream::connect_timeout(&target, Duration::from_millis(150)).is_ok() {

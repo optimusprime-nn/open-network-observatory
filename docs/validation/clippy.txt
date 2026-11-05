@@ -1,0 +1,4 @@
+$ cargo clippy --locked --workspace --all-targets -- -D warnings
+    Checking ono-core v0.1.0 (<PROJECT>\crates\ono-core)
+    Checking ono-cli v0.1.0 (<PROJECT>\crates\ono-cli)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.20s
