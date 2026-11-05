@@ -175,7 +175,9 @@ jobs:
             git clone --depth 1 https://github.com/opnsense/plugins.git "$stubdir/plugins"
             cp -R opnsense/net-mgmt/ono "$stubdir/plugins/net-mgmt/ono"
             rm -rf "$stubdir/plugins/net-mgmt/ono/test"
-            make -C "$stubdir/plugins/net-mgmt/ono" package
+            # The plugins master branch builds "-devel" packages by default;
+            # PLUGIN_DEVEL= produces the regular os-ono package name.
+            make -C "$stubdir/plugins/net-mgmt/ono" package PLUGIN_DEVEL=
             cp "$stubdir"/plugins/net-mgmt/ono/work/pkg/*.pkg dist/
             for p in dist/*.pkg; do
               echo "== $p"

@@ -68,7 +68,9 @@ git clone https://github.com/opnsense/plugins.git
 cp -R open-network-observatory/opnsense/net-mgmt/ono plugins/net-mgmt/ono
 rm -rf plugins/net-mgmt/ono/test          # local test harness, not plugin content
 cd plugins/net-mgmt/ono
-make package                              # -> work/pkg/os-ono-<version>.pkg
+make package PLUGIN_DEVEL=                # -> work/pkg/os-ono-<version>.pkg
+                                          # (without PLUGIN_DEVEL= the master
+                                          #  branch builds os-ono-devel)
 ```
 
 On the appliance itself `make upgrade` installs the result directly. The `ono`
@@ -142,7 +144,31 @@ unverified.
   `docs/CONFIG.md` defaults (except the two documented listen addresses), quotes,
   backslashes, control characters and IPv6 addresses round-trip, and every
   rendered key exists in the `docs/CONFIG.md` contract.
-- CI results are recorded below once a run has completed.
+- CI, `.github/workflows/freebsd.yml`, run
+  [41999724301](https://github.com/Optimusprimeums/open-network-observatory/actions/runs/41999724301)
+  on commit `907a8bb` (FreeBSD 14.3-RELEASE amd64 VM via `vmactions/freebsd-vm`
+  v1.5.9, `pkg install rust` = rust 1.99.1):
+  - `cargo build --locked --release --workspace` and `cargo test --locked
+    --workspace` passed (26 unit tests + 1 doc test). The workspace had no `ono`
+    crate yet, so **no real `ono` package was built** and the real daemon was
+    not run.
+  - With a **stub binary** (C program: `check-config` exits 0, `serve` waits for
+    SIGTERM) in place of `ono`: `build-pkg.sh` produced `ono-0.0.0.stub.pkg`;
+    `pkg add` created user/group `ono` (uid/gid 1001), `/var/db/ono` (ono:ono
+    0750), `/usr/local/etc/ono` (root:ono 0750) and `ono.toml` (root:ono 0640)
+    from the sample; `service ono configtest`, `start` and `status` worked; the
+    child process ran as `ono`; after `kill -KILL` of the child, `daemon(8)`
+    restarted it with a new pid; its stderr reached `/var/log/messages` as
+    `ono[pid]`; `service ono stop` delivered SIGTERM and `status` then reported
+    not running; `pkg delete` kept `/var/db/ono`.
+  - `make package` of the plugin inside a shallow clone of the upstream
+    `opnsense/plugins` tree produced an `os-ono` package (built as
+    `os-ono-devel-0.1.pkg` in that run, because the plugins master branch builds
+    `-devel` packages by default; later runs pass `PLUGIN_DEVEL=`). Only
+    "PLUGIN_PHP/PLUGIN_PYTHON not set" warnings, as expected off-appliance.
+  - Lint job (Ubuntu): `php -l` (PHP 8.5) on all 6 PHP files, `xmllint` on all 8
+    XML files, `shellcheck` on the rc script and plugin scripts, and the template
+    render check above all passed.
 
 ### Not tested
 
