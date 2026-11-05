@@ -391,6 +391,7 @@ pub(crate) fn serve(
         restart_pending: Mutex::new(Vec::new()),
         syslog_received: syslog_rx,
         traps_received: traps_rx,
+        allowed_hosts: web::allowed_hosts(&cfg),
     });
 
     let listen: SocketAddr = cfg

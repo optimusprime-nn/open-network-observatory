@@ -33,6 +33,104 @@ pub struct App {
     pub syslog_received: Option<Arc<std::sync::atomic::AtomicU64>>,
     /// Traps received, when the trap listener is running.
     pub traps_received: Option<Arc<std::sync::atomic::AtomicU64>>,
+    /// Lower-case host names accepted in Host/Origin headers.
+    pub allowed_hosts: Vec<String>,
+}
+
+/// Host names the server answers to: loopback, the listen address (or every
+/// local address when listening on all interfaces), the machine name, and
+/// configured extras.
+pub fn allowed_hosts(cfg: &Config) -> Vec<String> {
+    let mut out: Vec<String> = vec!["localhost".into(), "127.0.0.1".into(), "::1".into()];
+    if let Ok(listen) = cfg.server.listen.parse::<std::net::SocketAddr>() {
+        if listen.ip().is_unspecified() {
+            out.extend(
+                crate::net::local_addresses()
+                    .into_iter()
+                    .map(|a| a.to_string()),
+            );
+        } else {
+            out.push(listen.ip().to_string());
+        }
+    }
+    for var in ["COMPUTERNAME", "HOSTNAME"] {
+        if let Ok(h) = std::env::var(var)
+            && !h.is_empty()
+        {
+            out.push(h.clone());
+            out.push(format!("{h}.local"));
+        }
+    }
+    if let Ok(h) = std::fs::read_to_string("/etc/hostname") {
+        let h = h.trim();
+        if !h.is_empty() {
+            out.push(h.to_string());
+        }
+    }
+    out.extend(cfg.server.allowed_hosts.iter().cloned());
+    let mut out: Vec<String> = out
+        .into_iter()
+        .map(|h| h.trim().trim_end_matches('.').to_ascii_lowercase())
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Host part of a Host header or Origin authority ("[::1]:8787" -> "::1").
+fn host_only(authority: &str) -> String {
+    let a = authority.trim();
+    let host = if let Some(rest) = a.strip_prefix('[') {
+        rest.split(']').next().unwrap_or("")
+    } else {
+        a.rsplit_once(':').map_or(a, |(h, p)| {
+            if p.chars().all(|c| c.is_ascii_digit()) {
+                h
+            } else {
+                a
+            }
+        })
+    };
+    host.trim_end_matches('.').to_ascii_lowercase()
+}
+
+/// Refuse requests addressed to unknown host names (DNS rebinding) and
+/// state-changing requests initiated by other sites (CSRF).
+async fn request_guard(State(app): State<Shared>, req: Request, next: Next) -> Response {
+    let h = req.headers();
+    if let Some(host) = h.get(header::HOST).and_then(|v| v.to_str().ok())
+        && !app.allowed_hosts.contains(&host_only(host))
+    {
+        return ApiError(
+            StatusCode::MISDIRECTED_REQUEST,
+            "unknown host name; add it to [server] allowed_hosts".into(),
+        )
+        .into_response();
+    }
+    let safe = matches!(
+        *req.method(),
+        axum::http::Method::GET | axum::http::Method::HEAD | axum::http::Method::OPTIONS
+    );
+    if !safe {
+        let cross_site = h
+            .get("sec-fetch-site")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v == "cross-site");
+        let bad_origin = h
+            .get(header::ORIGIN)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|o| {
+                o == "null"
+                    || o.split_once("://").is_none_or(|(_, authority)| {
+                        !app.allowed_hosts.contains(&host_only(authority))
+                    })
+            });
+        if cross_site || bad_origin {
+            return ApiError(StatusCode::FORBIDDEN, "cross-site request refused".into())
+                .into_response();
+        }
+    }
+    next.run(req).await
 }
 
 impl App {
@@ -117,6 +215,7 @@ pub fn router(app: Shared) -> Router {
         .route("/app.js", get(app_js))
         .route("/app.css", get(app_css))
         .fallback(get(index))
+        .layer(middleware::from_fn_with_state(app.clone(), request_guard))
         .with_state(app)
         .layer(middleware::from_fn(security_headers))
 }
@@ -638,8 +737,33 @@ async fn discovery_run(
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     let networks = body.and_then(|b| b.0.networks).filter(|n| !n.is_empty());
     if let Some(n) = &networks {
+        // Only addresses inside the configured (or attached) networks: a
+        // pass sends the SNMP credentials to every target.
+        let configured = app
+            .config
+            .read()
+            .map(|c| c.discovery.networks.clone())
+            .unwrap_or_default();
+        let scope = if configured.is_empty() {
+            crate::net::local_subnets()
+        } else {
+            configured
+        };
+        let scope: Vec<(u32, u32)> = scope
+            .iter()
+            .filter_map(|s| crate::net::parse_target(s).ok())
+            .collect();
         for t in n {
-            crate::net::parse_target(t).map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))?;
+            let (a, b) =
+                crate::net::parse_target(t).map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))?;
+            if !scope.iter().any(|&(lo, hi)| lo <= a && b <= hi) {
+                return Err(ApiError(
+                    StatusCode::FORBIDDEN,
+                    format!(
+                        "{t} is outside the discovery networks; add it in Settings > Discovery first"
+                    ),
+                ));
+            }
         }
     }
     if app.discovery.status().running {
@@ -675,6 +799,20 @@ async fn put_config(State(app): State<Shared>, Json(new): Json<Config>) -> ApiRe
     let new = new.merge_secrets(&current);
     new.validate()
         .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))?;
+    // File locations are not editable over the API: they decide where the
+    // service reads and writes with its own privileges.
+    for (key, old, now) in [
+        ("storage.path", &current.storage.path, &new.storage.path),
+        ("server.cert", &current.server.cert, &new.server.cert),
+        ("server.key", &current.server.key, &new.server.key),
+    ] {
+        if old != now {
+            return Err(ApiError(
+                StatusCode::FORBIDDEN,
+                format!("{key} can only be changed in the config file"),
+            ));
+        }
+    }
     new.save(&app.config_path)
         .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     // Discovery and SNMP settings apply on the next pass; listeners and
