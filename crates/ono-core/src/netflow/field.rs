@@ -25,6 +25,7 @@ pub const SAMPLING_ALGORITHM: u16 = 35;
 pub const FLOW_SAMPLER_ID: u16 = 48;
 pub const FLOW_SAMPLER_MODE: u16 = 49;
 pub const FLOW_SAMPLER_RANDOM_INTERVAL: u16 = 50;
+pub const SRC_VLAN: u16 = 58;
 pub const DIRECTION: u16 = 61;
 pub const IPV6_NEXT_HOP: u16 = 62;
 
