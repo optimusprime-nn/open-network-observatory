@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/ono-core", "crates/ono", "crates/ono-snmp", "crates/ono-store", "crates/ono-identify"]
+members = ["crates/ono-core", "crates/ono", "crates/ono-snmp", "crates/ono-store", "crates/ono-identify", "crates/ono-bench"]
 resolver = "3"
 
 [workspace.package]
