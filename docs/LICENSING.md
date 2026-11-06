@@ -15,6 +15,12 @@ BSD-3-Clause, BSL-1.0, Unlicense, Unicode-3.0 and CDLA-Permissive-2.0 (webpki-ro
 data). SQLite itself is public domain. No copyleft-only dependency is present (one crate offers
 LGPL-2.1 only as one of three options).
 
-Recount with `cargo metadata --format-version 1 --locked` when dependencies change. Binary
-releases should ship a generated third-party notice file; that is not automated yet. The
-cargo-audit workflow checks advisories; it does not replace a license review.
+`packaging/third_party_notices.py` writes `THIRD-PARTY-NOTICES.txt` for one target: every crate
+compiled into `ono` (normal dependencies; proc-macros and build-only crates are left out), its
+license expression and repository, and the license and notice files each crate ships, with
+identical texts printed once. The Windows installer and zip, the Linux archive and the FreeBSD
+package include it. The same script fails when any dependency, build-time ones included, has a
+license expression that cannot be met with the allowed set (MIT, Apache-2.0, BSD, ISC, Zlib,
+BSL-1.0, Unicode, CDLA-Permissive-2.0, Unlicense, CC0, 0BSD); CI runs it with `--check` on
+every push. On the lockfile as of this change: 184 crates ship in the Windows binary, all with
+license files. The cargo-audit workflow checks advisories; neither replaces a legal review.

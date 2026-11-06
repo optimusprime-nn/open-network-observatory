@@ -74,7 +74,7 @@ jobs:
         with:
           release: "14.3"
           prepare: |
-            pkg install -y rust git
+            pkg install -y rust git python3
           run: |
             set -eu
             freebsd-version -ku
