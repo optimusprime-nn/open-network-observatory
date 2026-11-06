@@ -11,6 +11,7 @@ mod log;
 mod metrics;
 mod monitor;
 mod net;
+mod oidc;
 mod reports;
 #[cfg(windows)]
 mod service;
@@ -22,6 +23,7 @@ mod traps;
 mod web;
 mod web_auth;
 mod web_inventory;
+mod web_oidc;
 
 use clap::{Parser, Subcommand};
 use config::Config;
@@ -543,6 +545,7 @@ pub(crate) fn serve(
         traps: traps_rx,
         allowed_hosts: web::allowed_hosts(&cfg),
         limiter: auth::Limiter::default(),
+        oidc: oidc::Flows::default(),
         frame_ancestors: if cfg.server.frame_ancestors.is_empty() {
             "'none'".to_string()
         } else {

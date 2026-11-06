@@ -17,6 +17,7 @@ mod monitor;
 mod query;
 mod report;
 mod schema;
+mod sso;
 
 pub use accounts::*;
 pub use groups::*;
@@ -24,6 +25,7 @@ pub use logs::*;
 pub use monitor::*;
 pub use query::*;
 pub use report::*;
+pub use sso::*;
 
 use ono_core::{inventory::HostObservation, netflow::Packet};
 use rusqlite::Connection;

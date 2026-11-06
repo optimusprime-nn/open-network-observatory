@@ -11,3 +11,4 @@ etc/ono/ono.toml.sample
 share/doc/ono/LICENSE
 share/doc/ono/NOTICE
 share/doc/ono/README.FreeBSD.md
+share/doc/ono/THIRD-PARTY-NOTICES.txt
