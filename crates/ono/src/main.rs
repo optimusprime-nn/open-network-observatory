@@ -451,7 +451,7 @@ pub(crate) fn serve(
     let discovery = discovery::Engine::spawn(config.clone(), store.clone(), shutdown.clone());
     monitor::spawn(config.clone(), store.clone(), shutdown.clone());
     let traps_rx = if cfg.traps.enabled {
-        match traps::spawn(&cfg.traps, store.clone(), shutdown.clone()) {
+        match traps::start(&cfg.traps, store.clone(), shutdown.clone()) {
             Ok(r) => Some(r),
             Err(e) => {
                 log::warn(format!(
@@ -491,7 +491,8 @@ pub(crate) fn serve(
         started: Instant::now(),
         restart_pending: Mutex::new(Vec::new()),
         syslog_received: syslog_rx,
-        traps_received: traps_rx,
+        traps_received: traps_rx.as_ref().map(|t| t.received.clone()),
+        traps: traps_rx,
         allowed_hosts: web::allowed_hosts(&cfg),
         limiter: auth::Limiter::default(),
         frame_ancestors: if cfg.server.frame_ancestors.is_empty() {

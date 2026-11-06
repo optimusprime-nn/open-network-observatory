@@ -265,25 +265,14 @@ pub struct TrapReceiver {
     /// Detailed counters.
     pub stats: Arc<Stats>,
     /// Our SNMPv3 engine ID (hex), for informs; random per start.
-    #[allow(dead_code)] // for web.rs; see docs/CONFIG.md [traps]
     pub engine_id: String,
 }
 
 impl TrapReceiver {
     /// Counter snapshot for the API.
-    #[allow(dead_code)] // for web.rs; see docs/CONFIG.md [traps]
     pub fn stats(&self) -> TrapStats {
         self.stats.snapshot().into()
     }
-}
-
-/// Start the listener; returns the accepted-notification counter.
-pub fn spawn(
-    cfg: &Config,
-    store: Arc<Store>,
-    shutdown: Arc<AtomicBool>,
-) -> std::io::Result<Arc<AtomicU64>> {
-    start(cfg, store, shutdown).map(|r| r.received)
 }
 
 /// Start the listener; returns counters and the engine ID.
@@ -544,7 +533,7 @@ mod tests {
             v3: vec![],
         };
         let stop = Arc::new(AtomicBool::new(false));
-        let count = spawn(&cfg, store.clone(), stop.clone()).unwrap();
+        let count = start(&cfg, store.clone(), stop.clone()).unwrap().received;
         let tx = UdpSocket::bind("127.0.0.1:0").unwrap();
         tx.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
         let trap = |kind| Pdu {
