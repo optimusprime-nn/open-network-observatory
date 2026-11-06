@@ -210,6 +210,29 @@ A 125-second run with `--max-db-mib 64` pruned exactly 2,000,000 flows in two ma
 passes, yet the database ended at 414 MiB after close, 6.5 times the budget. That run also had
 p99 latency of 15.5 s and an 11 s drain. See finding 2.
 
+#### After the fix (same machine, same command)
+
+Maintenance was changed to bounded steps (at most 50,000 raw flows and five rollup minutes per
+step) run between write batches: every 250 ms while there is a backlog, otherwise a cheap size
+check every second; housekeeping once a minute and `PRAGMA optimize` once an hour. The rollup
+table now also counts toward the size budget once raw flows are exhausted.
+
+| `--max-db-mib 64`, 70 s at 1,000 pps (≈30k flows/s) | Before | After |
+| --- | --- | --- |
+| Flows pruned | 1,000,000 | 1,000,000 |
+| Longest commit stall | 13.41 s | 3.73 s |
+| p50 / p99 latency | 3,037 / 14,330 ms | 2,515 / 4,938 ms |
+| Drain after sending | 8.79 s | 2.14 s |
+| Peak working set | 100.1 MiB | 50.7 MiB |
+| Sustained | no | yes |
+| DB file after close | — | 203 MiB |
+
+The budget is enforced continuously now, but at ≈30k flows/s deletion (≈17k flows/s with the
+three flow indexes) is still slower than ingestion, so the file exceeds a 64 MiB budget during
+such a run. Size the budget for the expected rate (≈175–245 bytes per flow) or lower
+`raw_retention_hours`; aggregates are unaffected. The daemon (not `ono-bench`) now also binds
+flow sockets with a 4 MiB receive buffer (`[netflow] receive_buffer_kb`), addressing finding 3.
+
 ### Inventory
 
 Command:

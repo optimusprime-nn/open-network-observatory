@@ -43,6 +43,7 @@ allow = []                  # exporter IPs allowed to send; empty = any
 queue = 8192                # datagrams buffered between receiver and decoder
 extra_ports = [4739, 6343]  # also listen here (IPFIX, sFlow); every port accepts NetFlow v5/v9,
                             #   IPFIX and sFlow v5
+receive_buffer_kb = 4096     # UDP receive buffer per socket; the OS default (64 KiB) drops bursts
 
 [discovery]
 enabled = true

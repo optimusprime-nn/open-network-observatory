@@ -226,6 +226,8 @@ pub struct Netflow {
     /// Additional UDP ports on the same address. Any port accepts NetFlow
     /// v5/v9, IPFIX and sFlow; these are the protocols' customary ports.
     pub extra_ports: Vec<u16>,
+    /// UDP receive buffer per socket in KiB (OS limits may cap it).
+    pub receive_buffer_kb: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -304,6 +306,7 @@ impl Default for Netflow {
             allow: Vec::new(),
             queue: 8192,
             extra_ports: vec![4739, 6343],
+            receive_buffer_kb: 4096,
         }
     }
 }
