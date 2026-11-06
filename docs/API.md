@@ -25,6 +25,12 @@ values are Unix milliseconds (UTC). Counters are unsigned; values that were not 
 | GET | `/api/v1/flows` | recent raw flows `?minutes=5&ip=&port=&limit=200` |
 | GET | `/api/v1/exporters` | NetFlow exporters with sequence/template health |
 | GET | `/api/v1/devices/{id}/availability` | `?days=7` state, uptime %, hourly check buckets |
+| GET | `/api/v1/services` | service checks (`?device=` for one device): definition, `options` object, state, last result, response time, certificate expiry, uptime 24 h / 7 d; failing first |
+| POST | `/api/v1/services` | admin: `{name, kind: http\|tcp\|tls\|dns, target, options?, device_id?, interval_s? (60, 30-86400), timeout_ms? (5000, 200-30000), fail_threshold? (2, 1-20), enabled?}` → `{id}`; options per kind below |
+| PUT/DELETE | `/api/v1/services/{id}` | admin: replace (same body; changing kind, target or options resets the state) / delete |
+| POST | `/api/v1/services/{id}/run` | admin: run now and record → `{result, check}` |
+| POST | `/api/v1/services/test` | admin: run a definition without saving → `{ok, detail, rtt_ms, cert_expires_ms}` |
+| GET | `/api/v1/services/{id}/history` | `?days=7` (1-90) hourly `{t, checks, ok, avg_rtt_ms}` |
 | GET | `/api/v1/events` | `?limit=&since=&kind=&device=&open=true&min=warning` → `{events, open_alerts}` |
 | POST | `/api/v1/events/ack` | `{ids:[...]}`; empty list acknowledges all |
 | GET | `/api/v1/events/export` | CSV of events `?since=&min=&limit=` (default 5000) |
@@ -55,6 +61,20 @@ values are Unix milliseconds (UTC). Counters are unsigned; values that were not 
 | GET | `/metrics` | Prometheus exposition (viewer or admin) |
 | GET | `/api/v1/config` | effective config with secrets redacted |
 | PUT | `/api/v1/config` | replace config (same shape); written to `ono.toml`, applied on restart of affected subsystems |
+
+## Service check options
+
+| Kind | Target | Options |
+| --- | --- | --- |
+| `http` | `http://` or `https://` URL (no `user:password@`) | `expect_status` (list; default any 2xx/3xx), `keyword` (must appear in the first 1 MiB), `method` (`GET`/`HEAD`), `insecure` (accept untrusted certificates). Up to 5 redirects |
+| `tcp` | `host:port`, `[v6]:port` | — |
+| `tls` | `host[:port]` (443) | `warn_days` (14; one `cert_expiring` warning when inside, again after a renewal), `insecure` (report expiry of an untrusted certificate without failing) |
+| `dns` | name | `server` (IP[:port]; default the system resolver), `record` (`A`/`AAAA`), `expect` (addresses, one must be answered) |
+
+Events: `service_down` (critical, after `fail_threshold` failures in a row), `service_up` (info),
+`cert_expiring` (warning). They carry the check's device, so device mutes and maintenance windows
+apply. Prometheus: `ono_service_up`, `ono_service_response_milliseconds`,
+`ono_certificate_expiry_seconds`.
 
 ## Topology
 

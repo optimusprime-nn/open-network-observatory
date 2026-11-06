@@ -119,3 +119,19 @@ Windows 11 x86_64 MSVC, Rust 1.99.1, branch `oidc-and-notices` on `main` 6f3eaaf
 | Browser, fake provider and `ono serve` on loopback | Sign-in button, round trip to the provider and back signed in as a viewer, SSO badge and audit entries under Settings → Accounts, Settings → Single sign-on tab, refusal message on the sign-in form |
 | Third-party notices | Generated for x86_64-pc-windows-msvc (184 crates, all with license files), x86_64-unknown-linux-gnu and x86_64-unknown-freebsd; license policy passes for all shipped and build-time crates; SPDX evaluator self-test |
 | Not tested | A live authentik (or any real provider), TLS to a provider, the installer/archives/FreeBSD package containing the notices outside CI, OPNsense appliance |
+
+## Service checks round (November 6, 2026)
+
+Windows 11 x86_64 MSVC, Rust 1.99.1, branch `service-checks` on `main` 4cdc953.
+
+| Check | Result |
+| --- | --- |
+| fmt, strict Clippy (workspace, all targets), `cargo test --workspace` | Passed; 308 tests, 1 ignored (the manual fake identity provider) |
+| Store | Validation of kind, name, interval, timeout, threshold and device; due scheduling; up → down only after `fail_threshold` failures, one `service_down` and one `service_up` event per transition, carrying the device; hourly history and 24 h uptime (40% from 2 of 5); certificate warning once inside the window and again only after a renewal; definition changes reset state, renames do not; device deletion keeps the check unattached; history removed with the check |
+| HTTP, on loopback | 200 with and without required text, missing text, 500 refused and accepted when listed, HEAD, redirect followed, redirect loop, 404, closed port |
+| TCP | Open and closed loopback ports |
+| TLS, generated certificates on loopback | Trusted through a test CA (TLS 1.3, issuer and days reported), untrusted against public roots unless `insecure`, self-signed, expired (down even with `insecure`), name mismatch, plain-HTTP server; expiry warning raised through the store |
+| DNS | Fake UDP server: A answer behind another record, expected/unexpected address, no AAAA, NXDOMAIN, no answer within the timeout; system resolver for localhost; parser: truncation, pointer loop and 20,000 mutated answers without a panic |
+| `ono demo` | Seeded checks (dashboard health, port, localhost DNS, a refused port) and history; list, overview counts and failing list, test without saving, validation errors (400), create, run now, history, Prometheus series, `service_down` event, report text and HTML sections |
+| UI in a browser | Services page fits a 1024 px window, add-check form with Test (HTTP 200 with required text) and Save, overview tile, device drawer section, Reports page section |
+| Not tested | Real services on the LAN or the internet (public CA trust path), IPv6 targets, long-running scheduling under many checks |

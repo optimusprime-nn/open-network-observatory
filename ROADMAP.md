@@ -17,6 +17,7 @@ All dates are intentionally unset. Capacity figures are targets until supported 
 | 8. Accounts and alert rules | Implemented: users/roles/API tokens/audit log; utilization and traffic thresholds; mute and maintenance windows |
 | 9. Operations | Implemented: sites and tags, bulk edit, CSV import/export, summary reports (on demand and scheduled), database backup and restore |
 | 10. Sign-on and release hygiene | Implemented: OpenID Connect single sign-on with group-mapped roles (fake-provider tests; live authentik acceptance open); generated third-party notices in every package and a license policy check in CI |
+| 11. Service monitoring | Implemented: HTTP(S), TCP, TLS certificate and DNS checks with history, alerts, reports and metrics (loopback tests) |
 
 Next candidates: live authentik acceptance, LDAP sign-in, configuration backup of switches and
 routers, multi-collector federation, per-site permissions, soak tests on real exporters and on an

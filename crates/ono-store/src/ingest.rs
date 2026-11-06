@@ -1054,6 +1054,10 @@ pub(crate) fn maintenance(
             [now - 90 * 86_400_000],
         )?;
         conn.execute(
+            "DELETE FROM service_history WHERE bucket_ms < ?1",
+            [now - 90 * 86_400_000],
+        )?;
+        conn.execute(
             "DELETE FROM links WHERE last_seen < ?1",
             [now - 7 * 86_400_000],
         )?;
