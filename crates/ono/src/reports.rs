@@ -166,6 +166,24 @@ pub fn render_text(r: &Report, title: &str) -> String {
             let _ = writeln!(o, "  {:>6.2}%  {}", a.uptime, a.name);
         }
     }
+    let failing: Vec<_> = r
+        .services
+        .iter()
+        .filter(|s| s.state == "down" || s.uptime.is_some_and(|u| u < 99.95))
+        .take(10)
+        .collect();
+    if !failing.is_empty() {
+        let _ = writeln!(o, "\nServices:");
+        for s in failing {
+            let _ = writeln!(
+                o,
+                "  {:>7}  {}{}",
+                s.uptime.map(|u| format!("{u:.2}%")).unwrap_or_default(),
+                s.name,
+                if s.state == "down" { " (down now)" } else { "" }
+            );
+        }
+    }
     if !i.down_devices.is_empty() {
         let _ = writeln!(o, "\nDown now:");
         for d in i.down_devices.iter().take(10) {
@@ -281,6 +299,38 @@ th{{font-weight:600;color:#3f4853;background:#f6f8fa}}.bad{{color:#b42318}}\
             })
             .collect(),
     );
+    if !r.services.is_empty() {
+        o.push_str("<h2>Services</h2>");
+        table(
+            &mut o,
+            &[
+                "Check",
+                "Device",
+                "Now",
+                "Uptime",
+                "Avg response",
+                "Certificate",
+            ],
+            r.services
+                .iter()
+                .take(100)
+                .map(|s| {
+                    vec![
+                        format!("{} ({} {})", s.name, s.kind, s.target),
+                        s.device.clone().unwrap_or_default(),
+                        s.state.clone(),
+                        s.uptime.map(|u| format!("{u:.2}%")).unwrap_or_default(),
+                        s.avg_rtt_ms
+                            .map(|v| format!("{v:.0} ms"))
+                            .unwrap_or_default(),
+                        s.cert_expires_ms
+                            .map(|t| format!("expires {}", local_time(t)))
+                            .unwrap_or_default(),
+                    ]
+                })
+                .collect(),
+        );
+    }
     let dev_rows = |list: &[ono_store::ReportDevice], seen: bool| {
         list.iter()
             .map(|d| {

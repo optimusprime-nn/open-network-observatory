@@ -217,6 +217,57 @@ pub fn render(app: &App) -> Result<String, String> {
             e.last_seen / 1000,
         );
     }
+    let checks = app.store.services(None).map_err(|e| e.to_string())?;
+    let checks: Vec<_> = checks.iter().filter(|c| c.enabled).collect();
+    o.metric(
+        "ono_service_up",
+        "gauge",
+        "1 when the service check passes, 0 when it is down; absent until checked.",
+    );
+    for c in &checks {
+        if c.state != "unknown" {
+            let id = c.id.to_string();
+            o.value(
+                "ono_service_up",
+                &[
+                    ("check", c.name.as_str()),
+                    ("kind", c.kind.as_str()),
+                    ("id", id.as_str()),
+                ],
+                u8::from(c.state == "up"),
+            );
+        }
+    }
+    o.metric(
+        "ono_service_response_milliseconds",
+        "gauge",
+        "Response time of the last successful service check.",
+    );
+    for c in &checks {
+        if let (Some(ms), Some(true)) = (c.last_rtt_ms, c.last_ok) {
+            let id = c.id.to_string();
+            o.value(
+                "ono_service_response_milliseconds",
+                &[("check", c.name.as_str()), ("id", id.as_str())],
+                ms,
+            );
+        }
+    }
+    o.metric(
+        "ono_certificate_expiry_seconds",
+        "gauge",
+        "Unix time when the certificate seen by a TLS check expires.",
+    );
+    for c in &checks {
+        if let Some(exp) = c.cert_expires_ms {
+            let id = c.id.to_string();
+            o.value(
+                "ono_certificate_expiry_seconds",
+                &[("check", c.name.as_str()), ("id", id.as_str())],
+                exp / 1000,
+            );
+        }
+    }
     Ok(o.0)
 }
 

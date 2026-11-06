@@ -17,6 +17,7 @@ mod monitor;
 mod query;
 mod report;
 mod schema;
+mod service_checks;
 mod sso;
 
 pub use accounts::*;
@@ -25,6 +26,7 @@ pub use logs::*;
 pub use monitor::*;
 pub use query::*;
 pub use report::*;
+pub use service_checks::*;
 pub use sso::*;
 
 use ono_core::{inventory::HostObservation, netflow::Packet};

@@ -281,6 +281,44 @@ CREATE TABLE user_identities(
 CREATE INDEX user_identities_user ON user_identities(user_id);
 "#,
     ),
+    (
+        6,
+        r#"
+-- Service checks: HTTP(S), TCP, TLS certificate and DNS probes, optionally
+-- attached to a device, with state and hourly history like availability.
+CREATE TABLE service_checks(
+    id INTEGER PRIMARY KEY,
+    device_id INTEGER REFERENCES devices(id) ON DELETE SET NULL,
+    name TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    target TEXT NOT NULL,
+    options TEXT NOT NULL DEFAULT '{}',
+    interval_s INTEGER NOT NULL,
+    timeout_ms INTEGER NOT NULL,
+    fail_threshold INTEGER NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_ms INTEGER NOT NULL,
+    state TEXT NOT NULL DEFAULT 'unknown',
+    state_since INTEGER,
+    fails INTEGER NOT NULL DEFAULT 0,
+    last_ms INTEGER,
+    last_ok INTEGER,
+    last_rtt_ms INTEGER,
+    last_detail TEXT,
+    cert_expires_ms INTEGER,
+    cert_warned INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX service_checks_device ON service_checks(device_id);
+CREATE TABLE service_history(
+    check_id INTEGER NOT NULL REFERENCES service_checks(id) ON DELETE CASCADE,
+    bucket_ms INTEGER NOT NULL,
+    checks INTEGER NOT NULL,
+    ok INTEGER NOT NULL,
+    rtt_sum INTEGER NOT NULL,
+    PRIMARY KEY(check_id, bucket_ms)
+) WITHOUT ROWID;
+"#,
+    ),
 ];
 
 /// FNV-1a: stable across Rust versions, enough to detect edits.
