@@ -101,6 +101,21 @@ email = true                # to [alerts.email] recipients (HTML with a text par
 webhooks = false            # text summary + full report JSON to [alerts] webhooks
 ntfy = false                # one-line summary to the [alerts] ntfy topic
 
+[oidc]                      # single sign-on; see docs/SSO.md
+enabled = false
+issuer = ""                 # exact issuer, e.g. "https://sso.example.com/application/o/ono/"
+client_id = ""
+client_secret_file = ""     # file holding only the secret (preferred; config file only)
+client_secret = ""          # used when no file is set
+redirect_url = ""           # "https://<ono address>/api/v1/auth/oidc/callback", as registered
+scopes = ["openid", "profile", "email"]
+groups_claim = "groups"     # ID token claim with the user's groups
+admin_groups = []           # members are administrators
+viewer_groups = []          # members are viewers; users in no listed group are refused
+create_users = true         # create an account at a user's first sign-in
+session_hours = 8           # 1-168
+button_label = "Sign in with single sign-on"
+
 [syslog]
 enabled = true
 listen = "0.0.0.0:514"      # needs privileges on Linux/FreeBSD; use e.g. 0.0.0.0:5514 there

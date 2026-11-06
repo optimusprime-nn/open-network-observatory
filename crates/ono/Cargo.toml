@@ -24,6 +24,7 @@ ono-core = { path = "../ono-core" }
 ono-identify = { version = "0.1.0", path = "../ono-identify" }
 ono-snmp = { version = "0.1.0", path = "../ono-snmp" }
 ono-store = { path = "../ono-store" }
+ring = "0.17.14"
 rcgen = { version = "0.14.10", default-features = false, features = ["ring", "pem"] }
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "1.0.229", features = ["derive"] }

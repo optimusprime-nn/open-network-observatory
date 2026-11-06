@@ -154,12 +154,20 @@ pub async fn status(State(app): State<Shared>, headers: HeaderMap) -> ApiResult 
     let a = app.clone();
     let (users, who) =
         blocking(move || Ok((a.store.user_count().map_err(s)?, resolve(&a, &headers)?))).await?;
-    let token = app
+    let (token, sso) = app
         .config
         .read()
-        .map(|c| !c.server.token.is_empty())
-        .unwrap_or(false);
+        .map(|c| {
+            (
+                !c.server.token.is_empty(),
+                c.oidc
+                    .enabled
+                    .then(|| json!({ "label": c.oidc.button_label })),
+            )
+        })
+        .unwrap_or((false, None));
     Ok(Json(json!({
+        "sso": sso,
         "accounts": users > 0,
         "config_token": token,
         "authenticated": who.is_some(),
@@ -354,8 +362,22 @@ pub async fn list_users(
 ) -> ApiResult {
     admin(&p)?;
     let a = app.clone();
-    let users = blocking(move || a.store.users().map_err(s)).await?;
-    Ok(Json(json!(users)))
+    let (users, sso) = blocking(move || {
+        Ok((
+            a.store.users().map_err(s)?,
+            a.store.sso_user_ids().map_err(s)?,
+        ))
+    })
+    .await?;
+    let list: Vec<Value> = users
+        .into_iter()
+        .map(|u| {
+            let mut v = json!(u);
+            v["sso"] = json!(sso.contains(&u.id));
+            v
+        })
+        .collect();
+    Ok(Json(json!(list)))
 }
 
 #[derive(Deserialize)]

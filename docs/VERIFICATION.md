@@ -104,3 +104,18 @@ Windows 11 x86_64 MSVC, Rust 1.99.1, branch `groups-reports` on `main` 3fac566.
 | Permissions | Viewer: 403 on backup, bulk edit, import and report send; 200 on reports, sites and CSV export. Admin backup 200 and audited |
 | UI, `ono demo` in a browser | Device selection and bulk tagging, site filter, Reports page, map site filter and "Group by site", Settings → Reports and Backup tabs; no console errors |
 | Not tested | Scheduled email delivery to a real SMTP server, very large databases (backup time and size), restore on Linux/FreeBSD outside CI, OPNsense appliance |
+
+## Sign-on and notices round (November 6, 2026)
+
+Windows 11 x86_64 MSVC, Rust 1.99.1, branch `oidc-and-notices` on `main` 6f3eaaf.
+
+| Check | Result |
+| --- | --- |
+| fmt, strict Clippy (workspace, all targets), `cargo test --workspace` | Passed; 300 tests, 1 ignored (the manual fake provider) |
+| ID token checks | RS256 vector made with OpenSSL (only the public key is in the tree) and ES256 tokens signed in the test: valid tokens accepted; wrong nonce, issuer, audience or azp, expired, future-issued, not-yet-valid, missing claims, forged payload, foreign key, `none`/HS256/PS256/RS384, `crit` headers and ambiguous keys refused |
+| Flow against a fake provider on loopback | Discovery, PKCE S256 checked by the provider, client secret via HTTP Basic, state single-use, callback from another browser refused, settings changed mid-flow refused, provider errors surfaced, key rotation refetches the JWKS once; a discovery document naming another issuer is refused |
+| Router on loopback | Viewer and admin sign-in through `/api/v1/auth/oidc/*`, cookies (binding SameSite=Lax 5 min, session SameSite=Strict 8 h), role change applied to open sessions, user in no listed group refused and audited, disabled account refused and its sessions ended, `create_users = false`, one-time move to the callback host, `oidc.client_secret_file` refused over PUT /config while other sign-on settings apply without a restart |
+| Store | Identities bound by (issuer, subject); a provider user named like a local admin gets a separate account; deleting the account removes the binding |
+| Browser, fake provider and `ono serve` on loopback | Sign-in button, round trip to the provider and back signed in as a viewer, SSO badge and audit entries under Settings → Accounts, Settings → Single sign-on tab, refusal message on the sign-in form |
+| Third-party notices | Generated for x86_64-pc-windows-msvc (184 crates, all with license files), x86_64-unknown-linux-gnu and x86_64-unknown-freebsd; license policy passes for all shipped and build-time crates; SPDX evaluator self-test |
+| Not tested | A live authentik (or any real provider), TLS to a provider, the installer/archives/FreeBSD package containing the notices outside CI, OPNsense appliance |

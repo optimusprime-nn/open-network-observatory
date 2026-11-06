@@ -19,6 +19,141 @@ pub struct Config {
     pub syslog: Syslog,
     pub traps: Traps,
     pub reports: Reports,
+    pub oidc: Oidc,
+}
+
+/// Single sign-on with an OpenID Connect provider (authentik, Keycloak,
+/// Entra ID, ...). Local accounts keep working as the emergency path.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Oidc {
+    pub enabled: bool,
+    /// Exact issuer, e.g. "https://sso.example/application/o/ono/".
+    pub issuer: String,
+    pub client_id: String,
+    /// File holding the client secret (preferred over `client_secret`).
+    pub client_secret_file: String,
+    pub client_secret: String,
+    /// This server's callback as registered with the provider:
+    /// "https://<ono host>/api/v1/auth/oidc/callback".
+    pub redirect_url: String,
+    pub scopes: Vec<String>,
+    /// ID token claim listing the user's groups.
+    pub groups_claim: String,
+    /// Members of any of these groups sign in as administrators.
+    pub admin_groups: Vec<String>,
+    /// Members of any of these (and no admin group) sign in as viewers.
+    /// Users in none of the groups are refused.
+    pub viewer_groups: Vec<String>,
+    /// Create an account on a user's first sign-in.
+    pub create_users: bool,
+    /// Sign-on session length.
+    pub session_hours: u64,
+    /// Text of the sign-in button.
+    pub button_label: String,
+}
+
+impl Default for Oidc {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            issuer: String::new(),
+            client_id: String::new(),
+            client_secret_file: String::new(),
+            client_secret: String::new(),
+            redirect_url: String::new(),
+            scopes: vec!["openid".into(), "profile".into(), "email".into()],
+            groups_claim: "groups".into(),
+            admin_groups: Vec::new(),
+            viewer_groups: Vec::new(),
+            create_users: true,
+            session_hours: 8,
+            button_label: "Sign in with single sign-on".into(),
+        }
+    }
+}
+
+impl Oidc {
+    /// The client secret, from the file when one is set (at most 4 KiB,
+    /// surrounding whitespace removed).
+    pub fn client_secret(&self) -> Result<String, String> {
+        if self.client_secret_file.is_empty() {
+            if self.client_secret.is_empty() {
+                return Err("set client_secret_file or client_secret".into());
+            }
+            return Ok(self.client_secret.clone());
+        }
+        use std::io::Read;
+        let f = std::fs::File::open(&self.client_secret_file)
+            .map_err(|e| format!("{}: {e}", self.client_secret_file))?;
+        let mut s = String::new();
+        f.take(4097)
+            .read_to_string(&mut s)
+            .map_err(|e| format!("{}: {e}", self.client_secret_file))?;
+        if s.len() > 4096 {
+            return Err(format!("{}: larger than 4 KiB", self.client_secret_file));
+        }
+        let s = s.trim().to_string();
+        if s.is_empty() {
+            return Err(format!("{} is empty", self.client_secret_file));
+        }
+        Ok(s)
+    }
+
+    pub fn session_ms(&self) -> i64 {
+        (self.session_hours.clamp(1, 168) * 3_600_000) as i64
+    }
+
+    fn validate(&self, errors: &mut Vec<String>) {
+        if !self.enabled {
+            return;
+        }
+        let mut e = |m: String| errors.push(format!("oidc.{m}"));
+        match crate::oidc::check_url(&self.issuer) {
+            Err(x) => e(format!("issuer: {x}")),
+            Ok(_) if self.issuer.contains(['?', '#']) => {
+                e("issuer: must not contain a query or fragment".into())
+            }
+            Ok(_) => {}
+        }
+        if self.client_id.is_empty() || self.client_id.len() > 255 {
+            e("client_id: required".into());
+        }
+        if self.client_secret_file.is_empty() && self.client_secret.is_empty() {
+            e("client_secret_file: required (or client_secret)".into());
+        }
+        match crate::oidc::check_url(&self.redirect_url) {
+            Err(x) => e(format!("redirect_url: {x}")),
+            Ok(_) if !self.redirect_url.ends_with(crate::oidc::CALLBACK_PATH) => e(format!(
+                "redirect_url: must end with {}",
+                crate::oidc::CALLBACK_PATH
+            )),
+            Ok(_) => {}
+        }
+        if !self.scopes.iter().any(|s| s == "openid") {
+            e("scopes: must include openid".into());
+        }
+        if self.scopes.iter().any(|s| {
+            s.is_empty()
+                || !s
+                    .chars()
+                    .all(|c| c.is_ascii_graphic() && c != '"' && c != '\\')
+        }) {
+            e("scopes: one word each".into());
+        }
+        if self.groups_claim.is_empty() {
+            e("groups_claim: required".into());
+        }
+        if self.admin_groups.is_empty() && self.viewer_groups.is_empty() {
+            e("admin_groups / viewer_groups: name at least one group; users in no listed group are refused".into());
+        }
+        if !(1..=168).contains(&self.session_hours) {
+            e("session_hours: 1..=168".into());
+        }
+        if self.button_label.chars().count() > 60 {
+            e("button_label: at most 60 characters".into());
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -538,6 +673,7 @@ impl Config {
                 errors.push(format!("reports.schedules: {w}: {e}"));
             }
         }
+        self.oidc.validate(&mut errors);
         if self.reports.schedules.len() > 16 {
             errors.push("reports.schedules: at most 16".into());
         }
@@ -615,6 +751,7 @@ impl Config {
         c.alerts.webhooks.iter_mut().for_each(hide);
         hide(&mut c.alerts.ntfy);
         hide(&mut c.alerts.email.password);
+        hide(&mut c.oidc.client_secret);
         c.snmp.communities.iter_mut().for_each(hide);
         c.traps.communities.iter_mut().for_each(hide);
         for u in &mut c.traps.v3 {
@@ -641,6 +778,7 @@ impl Config {
             &mut self.alerts.email.password,
             &current.alerts.email.password,
         );
+        keep(&mut self.oidc.client_secret, &current.oidc.client_secret);
         for (i, c) in self.traps.communities.iter_mut().enumerate() {
             if let Some(old) = current.traps.communities.get(i) {
                 keep(c, old);

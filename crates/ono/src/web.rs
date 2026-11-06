@@ -41,6 +41,8 @@ pub struct App {
     pub frame_ancestors: String,
     /// Failed sign-in limiter.
     pub limiter: crate::auth::Limiter,
+    /// Single sign-on flows in progress.
+    pub oidc: crate::oidc::Flows,
 }
 
 /// Host names the server answers to: loopback, the listen address (or every
@@ -252,6 +254,8 @@ pub fn router(app: Shared) -> Router {
         .route("/api/v1/auth/login", post(crate::web_auth::login))
         .route("/api/v1/auth/setup", post(crate::web_auth::setup))
         .route("/api/v1/auth/logout", post(crate::web_auth::logout))
+        .route("/api/v1/auth/oidc/start", get(crate::web_oidc::start))
+        .route("/api/v1/auth/oidc/callback", get(crate::web_oidc::callback))
         .nest("/api/v1", api)
         .route("/", get(index))
         .route("/app.js", get(app_js))
@@ -859,6 +863,13 @@ async fn put_config(
         ("storage.path", &current.storage.path, &new.storage.path),
         ("server.cert", &current.server.cert, &new.server.cert),
         ("server.key", &current.server.key, &new.server.key),
+        // Its contents are sent to the token endpoint, so over the API it
+        // could be used to read other files.
+        (
+            "oidc.client_secret_file",
+            &current.oidc.client_secret_file,
+            &new.oidc.client_secret_file,
+        ),
     ] {
         if old != now {
             return Err(ApiError(
