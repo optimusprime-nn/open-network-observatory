@@ -21,7 +21,8 @@ Only scan networks you administer.
 | **Topology** | Links from LLDP/CDP (high confidence), switch port tables (medium), router ARP/flows (low); identity by MAC → SNMP name → address, address reuse tracked | Map prefers physical links; inferred links can be hidden |
 | **Traffic** | NetFlow v5 and v9, IPFIX and sFlow v5 on UDP 2055, 4739 and 6343 (any protocol on any port; templates, options, sampling, sequence diagnostics; sFlow interface counters feed interface rates), bounded receive queue, per-minute rollups, top talkers / conversations / services / protocols / exporters, raw flow search | Counters are stored unextrapolated; sampling interval shown where exporters report it |
 | **Identification** | MAC vendor (built-in table, or the full IEEE `oui.csv` placed next to the database), NetBIOS names, mDNS services, UPnP/SSDP device descriptions, SSH and HTTP banners → type, OS and model guesses | Heuristics; see [crates/ono-identify](crates/ono-identify) |
-| **Monitoring & alerts** | Reachability checks of routers, firewalls, switches, APs and servers (per-device override), hourly availability history, events for device down/up, new devices, interface down/up, silent exporters, syslog errors and SNMP traps; delivery to Slack/Teams/Discord/Mattermost webhooks and ntfy push | Three failed checks mark a device down |
+| **Tools** | Ping, traceroute, deep port scans, Wake-on-LAN from the dashboard; Prometheus `/metrics` | |
+| **Monitoring & alerts** | Reachability checks of routers, firewalls, switches, APs and servers (per-device override), hourly availability history, events for device down/up, new devices, interface down/up, silent exporters, syslog errors and SNMP traps; delivery to Slack/Teams/Discord/Mattermost webhooks, ntfy push and email (SMTP) | Three failed checks mark a device down |
 | **Logs** | Syslog receiver (RFC 5424/3164 and common vendor formats), SNMPv2c trap/inform receiver; searchable, attributed to devices | v1/v3 traps not yet |
 | **Dashboard** | Overview, force-directed network map with animated traffic and PNG export, device inventory with editing and CSV export, traffic, events, logs, exporter health, discovery history, settings editor; optional HTTPS with a generated certificate | Embedded in the binary; works offline; light/dark |
 | **API** | JSON REST API, optional bearer token | [docs/API.md](docs/API.md) |
@@ -89,6 +90,8 @@ CI runs these on Ubuntu and Windows, builds the FreeBSD package and the Windows 
 | `ono-snmp` | SNMP client and MIB walkers |
 | `ono-store` | SQLite schema, ingestion, identity resolution, topology and traffic queries |
 | `ono` | The binary: CLI, discovery engine, HTTP API, embedded dashboard, Windows service |
+
+Security model and audit results: [docs/SECURITY.md](docs/SECURITY.md).
 
 More: [architecture](ARCHITECTURE.md), [roadmap](ROADMAP.md), [NetFlow notes](docs/NETFLOW_V9.md),
 [contributing](CONTRIBUTING.md), [provenance of the original source](docs/IMPORT.md).

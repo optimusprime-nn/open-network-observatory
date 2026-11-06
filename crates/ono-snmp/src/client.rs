@@ -181,18 +181,18 @@ impl fmt::Debug for Client {
     }
 }
 
+/// Unpredictable 64-bit seed. std's `RandomState` keys come from the OS
+/// random source (e.g. BCryptGenRandom, getrandom); mixing in the clock
+/// keeps successive clients distinct.
 fn seed() -> u64 {
+    use std::hash::{BuildHasher, Hasher};
     let t = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos() as u64)
         .unwrap_or(0x5eed);
-    // xorshift-mix the clock with a stack address for per-client variety.
-    let local = 0u8;
-    let mut x = t ^ ((&local as *const u8 as usize as u64).rotate_left(32));
-    x ^= x << 13;
-    x ^= x >> 7;
-    x ^= x << 17;
-    x
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write_u64(t);
+    h.finish()
 }
 
 impl Client {

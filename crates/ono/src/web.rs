@@ -33,6 +33,106 @@ pub struct App {
     pub syslog_received: Option<Arc<std::sync::atomic::AtomicU64>>,
     /// Traps received, when the trap listener is running.
     pub traps_received: Option<Arc<std::sync::atomic::AtomicU64>>,
+    /// Lower-case host names accepted in Host/Origin headers.
+    pub allowed_hosts: Vec<String>,
+    /// CSP frame-ancestors source list ("'none'" by default).
+    pub frame_ancestors: String,
+}
+
+/// Host names the server answers to: loopback, the listen address (or every
+/// local address when listening on all interfaces), the machine name, and
+/// configured extras.
+pub fn allowed_hosts(cfg: &Config) -> Vec<String> {
+    let mut out: Vec<String> = vec!["localhost".into(), "127.0.0.1".into(), "::1".into()];
+    if let Ok(listen) = cfg.server.listen.parse::<std::net::SocketAddr>() {
+        if listen.ip().is_unspecified() {
+            out.extend(
+                crate::net::local_addresses()
+                    .into_iter()
+                    .map(|a| a.to_string()),
+            );
+        } else {
+            out.push(listen.ip().to_string());
+        }
+    }
+    for var in ["COMPUTERNAME", "HOSTNAME"] {
+        if let Ok(h) = std::env::var(var)
+            && !h.is_empty()
+        {
+            out.push(h.clone());
+            out.push(format!("{h}.local"));
+        }
+    }
+    if let Ok(h) = std::fs::read_to_string("/etc/hostname") {
+        let h = h.trim();
+        if !h.is_empty() {
+            out.push(h.to_string());
+        }
+    }
+    out.extend(cfg.server.allowed_hosts.iter().cloned());
+    let mut out: Vec<String> = out
+        .into_iter()
+        .map(|h| h.trim().trim_end_matches('.').to_ascii_lowercase())
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Host part of a Host header or Origin authority ("[::1]:8787" -> "::1").
+fn host_only(authority: &str) -> String {
+    let a = authority.trim();
+    let host = if let Some(rest) = a.strip_prefix('[') {
+        rest.split(']').next().unwrap_or("")
+    } else {
+        a.rsplit_once(':').map_or(a, |(h, p)| {
+            if p.chars().all(|c| c.is_ascii_digit()) {
+                h
+            } else {
+                a
+            }
+        })
+    };
+    host.trim_end_matches('.').to_ascii_lowercase()
+}
+
+/// Refuse requests addressed to unknown host names (DNS rebinding) and
+/// state-changing requests initiated by other sites (CSRF).
+async fn request_guard(State(app): State<Shared>, req: Request, next: Next) -> Response {
+    let h = req.headers();
+    if let Some(host) = h.get(header::HOST).and_then(|v| v.to_str().ok())
+        && !app.allowed_hosts.contains(&host_only(host))
+    {
+        return ApiError(
+            StatusCode::MISDIRECTED_REQUEST,
+            "unknown host name; add it to [server] allowed_hosts".into(),
+        )
+        .into_response();
+    }
+    let safe = matches!(
+        *req.method(),
+        axum::http::Method::GET | axum::http::Method::HEAD | axum::http::Method::OPTIONS
+    );
+    if !safe {
+        let cross_site = h
+            .get("sec-fetch-site")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v == "cross-site");
+        let bad_origin = h
+            .get(header::ORIGIN)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|o| {
+                o == "null"
+                    || o.split_once("://").is_none_or(|(_, authority)| {
+                        !app.allowed_hosts.contains(&host_only(authority))
+                    })
+            });
+        if cross_site || bad_origin {
+            return ApiError(StatusCode::FORBIDDEN, "cross-site request refused".into())
+                .into_response();
+        }
+    }
+    next.run(req).await
 }
 
 impl App {
@@ -80,6 +180,7 @@ fn s<E: std::fmt::Display>(e: E) -> String {
 }
 
 pub fn router(app: Shared) -> Router {
+    let app_for_headers = app.clone();
     let api = Router::new()
         .route("/stats", get(stats))
         .route("/overview", get(overview))
@@ -94,6 +195,10 @@ pub fn router(app: Shared) -> Router {
         .route("/flows", get(flows))
         .route("/exporters", get(exporters))
         .route("/devices/{id}/availability", get(availability))
+        .route("/devices/{id}/wake", post(wake))
+        .route("/devices/{id}/scan", post(scan_device))
+        .route("/tools/ping", post(tool_ping))
+        .route("/tools/traceroute", post(tool_traceroute))
         .route("/events", get(events))
         .route("/logs", get(logs))
         .route("/events/ack", post(ack_events))
@@ -102,18 +207,26 @@ pub fn router(app: Shared) -> Router {
         .route("/discovery/status", get(discovery_status))
         .route("/config", get(get_config).put(put_config))
         .layer(middleware::from_fn_with_state(app.clone(), auth));
+    let metrics_route = Router::new()
+        .route("/metrics", get(prometheus))
+        .layer(middleware::from_fn_with_state(app.clone(), auth));
     Router::new()
+        .merge(metrics_route)
         .route("/api/v1/health", get(health))
         .nest("/api/v1", api)
         .route("/", get(index))
         .route("/app.js", get(app_js))
         .route("/app.css", get(app_css))
         .fallback(get(index))
+        .layer(middleware::from_fn_with_state(app.clone(), request_guard))
         .with_state(app)
-        .layer(middleware::from_fn(security_headers))
+        .layer(middleware::from_fn_with_state(
+            app_for_headers,
+            security_headers,
+        ))
 }
 
-async fn security_headers(req: Request, next: Next) -> Response {
+async fn security_headers(State(app): State<Shared>, req: Request, next: Next) -> Response {
     let mut res = next.run(req).await;
     let h = res.headers_mut();
     h.insert(
@@ -125,17 +238,32 @@ async fn security_headers(req: Request, next: Next) -> Response {
         header::REFERRER_POLICY,
         HeaderValue::from_static("no-referrer"),
     );
-    h.insert(
-        header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static(
-            "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'",
-        ),
+    // Framing is refused unless [server] frame_ancestors names who may embed
+    // the dashboard (the OPNsense plugin does, for its own GUI).
+    let ancestors = app.frame_ancestors.clone();
+    let csp = format!(
+        "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors {ancestors}"
     );
+    if let Ok(v) = HeaderValue::from_str(&csp) {
+        h.insert(header::CONTENT_SECURITY_POLICY, v);
+    }
+    if ancestors == "'none'" {
+        h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    }
     res
 }
 
+/// Compare in time independent of where the inputs differ and of the
+/// secret's length (both sides are folded over the longer length).
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+    let n = a.len().max(b.len());
+    let mut diff = (a.len() ^ b.len()) as u64;
+    for i in 0..n {
+        let x = a.get(i).copied().unwrap_or(0);
+        let y = b.get(i).copied().unwrap_or(0);
+        diff |= u64::from(x ^ y);
+    }
+    diff == 0
 }
 
 async fn auth(State(app): State<Shared>, headers: HeaderMap, req: Request, next: Next) -> Response {
@@ -159,17 +287,31 @@ async fn auth(State(app): State<Shared>, headers: HeaderMap, req: Request, next:
     }
 }
 
+async fn prometheus(State(app): State<Shared>) -> Result<Response, ApiError> {
+    let body = blocking(&app, crate::metrics::render).await?;
+    Ok((
+        [(
+            header::CONTENT_TYPE,
+            "text/plain; version=0.0.4; charset=utf-8",
+        )],
+        body,
+    )
+        .into_response())
+}
+
 async fn health(State(app): State<Shared>) -> Json<Value> {
     let token = app
         .config
         .read()
         .map(|c| !c.server.token.is_empty())
         .unwrap_or(false);
+    let tls = app.config.read().map(|c| c.server.tls).unwrap_or(false);
     Json(json!({
         "status": "ok",
         "version": env!("CARGO_PKG_VERSION"),
         "uptime_s": app.started.elapsed().as_secs(),
         "auth": token,
+        "tls": tls,
     }))
 }
 
@@ -320,6 +462,87 @@ async fn patch_device(
 }
 
 #[derive(Deserialize)]
+struct TargetBody {
+    ip: String,
+    count: Option<u32>,
+}
+
+fn parse_ip(s: &str) -> Result<std::net::IpAddr, ApiError> {
+    s.trim()
+        .parse()
+        .map_err(|_| ApiError(StatusCode::BAD_REQUEST, format!("not an IP address: {s}")))
+}
+
+async fn tool_ping(State(app): State<Shared>, Json(b): Json<TargetBody>) -> ApiResult {
+    let ip = parse_ip(&b.ip)?;
+    let r = blocking(&app, move |_| {
+        Ok(crate::tools::ping(ip, b.count.unwrap_or(4), &[]))
+    })
+    .await?;
+    Ok(Json(json!(r)))
+}
+
+async fn tool_traceroute(State(app): State<Shared>, Json(b): Json<TargetBody>) -> ApiResult {
+    let ip = parse_ip(&b.ip)?;
+    let hops = blocking(&app, move |_| crate::tools::traceroute(ip)).await?;
+    Ok(Json(json!({ "hops": hops })))
+}
+
+async fn wake(State(app): State<Shared>, Path(id): Path<i64>) -> ApiResult {
+    let sent = blocking(&app, move |a| {
+        let d = a.store.device(id, 1).map_err(s)?.ok_or("no such device")?;
+        let mac: ono_core::inventory::Mac = d
+            .summary
+            .mac
+            .as_deref()
+            .ok_or("this device has no known MAC address")?
+            .parse()
+            .map_err(|e: &str| e.to_string())?;
+        crate::tools::wake(mac)
+    })
+    .await
+    .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e.1))?;
+    Ok(Json(json!({ "sent": sent })))
+}
+
+#[derive(Deserialize, Default)]
+struct ScanBody {
+    range: Option<String>,
+}
+
+async fn scan_device(
+    State(app): State<Shared>,
+    Path(id): Path<i64>,
+    body: Option<Json<ScanBody>>,
+) -> ApiResult {
+    let range = body.and_then(|b| b.0.range).unwrap_or_else(|| "top".into());
+    let open = blocking(&app, move |a| {
+        let d = a.store.device(id, 1).map_err(s)?.ok_or("no such device")?;
+        let ip: std::net::IpAddr = d
+            .summary
+            .ip
+            .as_deref()
+            .ok_or("this device has no address")?
+            .parse()
+            .map_err(s)?;
+        let open = crate::tools::deep_scan(ip, &range)?;
+        let mut o = ono_core::inventory::HostObservation::new(
+            ip,
+            ono_core::inventory::ObservationSource::Probe,
+            ono_store::now_ms() as u64,
+        );
+        o.open_tcp_ports = open.clone();
+        if !open.is_empty() {
+            a.store.record_discovery(vec![o], None);
+        }
+        Ok(open)
+    })
+    .await
+    .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e.1))?;
+    Ok(Json(json!({ "open_tcp_ports": open })))
+}
+
+#[derive(Deserialize)]
 struct AvailQ {
     days: Option<i64>,
 }
@@ -417,11 +640,15 @@ async fn test_alert(State(app): State<Shared>) -> ApiResult {
         };
         let mut out = Vec::new();
         for (i, url) in alerts.webhooks.iter().enumerate() {
-            let r = crate::monitor::send_webhook(url, &e);
+            let r = crate::monitor::send_webhook_checked(url, &e, alerts.allow_local_destinations);
             out.push(json!({ "destination": format!("webhook {}", i + 1), "ok": r.is_ok(), "error": r.err() }));
         }
+        if alerts.email.configured() {
+            let r = crate::monitor::send_email(&alerts.email, &e);
+            out.push(json!({ "destination": "email", "ok": r.is_ok(), "error": r.err() }));
+        }
         if !alerts.ntfy.is_empty() {
-            let r = crate::monitor::send_ntfy(&alerts.ntfy, &e);
+            let r = crate::monitor::send_ntfy_checked(&alerts.ntfy, &e, alerts.allow_local_destinations);
             out.push(json!({ "destination": "ntfy", "ok": r.is_ok(), "error": r.err() }));
         }
         a.store.add_event(
@@ -533,8 +760,33 @@ async fn discovery_run(
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     let networks = body.and_then(|b| b.0.networks).filter(|n| !n.is_empty());
     if let Some(n) = &networks {
+        // Only addresses inside the configured (or attached) networks: a
+        // pass sends the SNMP credentials to every target.
+        let configured = app
+            .config
+            .read()
+            .map(|c| c.discovery.networks.clone())
+            .unwrap_or_default();
+        let scope = if configured.is_empty() {
+            crate::net::local_subnets()
+        } else {
+            configured
+        };
+        let scope: Vec<(u32, u32)> = scope
+            .iter()
+            .filter_map(|s| crate::net::parse_target(s).ok())
+            .collect();
         for t in n {
-            crate::net::parse_target(t).map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))?;
+            let (a, b) =
+                crate::net::parse_target(t).map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))?;
+            if !scope.iter().any(|&(lo, hi)| lo <= a && b <= hi) {
+                return Err(ApiError(
+                    StatusCode::FORBIDDEN,
+                    format!(
+                        "{t} is outside the discovery networks; add it in Settings > Discovery first"
+                    ),
+                ));
+            }
         }
     }
     if app.discovery.status().running {
@@ -570,6 +822,20 @@ async fn put_config(State(app): State<Shared>, Json(new): Json<Config>) -> ApiRe
     let new = new.merge_secrets(&current);
     new.validate()
         .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))?;
+    // File locations are not editable over the API: they decide where the
+    // service reads and writes with its own privileges.
+    for (key, old, now) in [
+        ("storage.path", &current.storage.path, &new.storage.path),
+        ("server.cert", &current.server.cert, &new.server.cert),
+        ("server.key", &current.server.key, &new.server.key),
+    ] {
+        if old != now {
+            return Err(ApiError(
+                StatusCode::FORBIDDEN,
+                format!("{key} can only be changed in the config file"),
+            ));
+        }
+    }
     new.save(&app.config_path)
         .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     // Discovery and SNMP settings apply on the next pass; listeners and
@@ -620,4 +886,40 @@ async fn app_js() -> impl IntoResponse {
 
 async fn app_css() -> impl IntoResponse {
     ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], APP_CSS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn host_parsing() {
+        assert_eq!(host_only("127.0.0.1:8787"), "127.0.0.1");
+        assert_eq!(host_only("[::1]:8787"), "::1");
+        assert_eq!(host_only("Example.COM."), "example.com");
+        assert_eq!(
+            host_only("rebind.attacker.example:8787"),
+            "rebind.attacker.example"
+        );
+    }
+
+    #[test]
+    fn token_compare() {
+        assert!(constant_time_eq(b"secret-token", b"secret-token"));
+        assert!(!constant_time_eq(b"secret-token", b"secret-tokeN"));
+        assert!(!constant_time_eq(b"secret", b"secret-token"));
+        assert!(!constant_time_eq(b"", b"x"));
+        assert!(constant_time_eq(b"", b""));
+    }
+
+    #[test]
+    fn allowed_hosts_include_loopback_and_extras() {
+        let mut cfg = Config::default();
+        cfg.server.allowed_hosts = vec!["Ono.Example.".into()];
+        let h = allowed_hosts(&cfg);
+        for want in ["localhost", "127.0.0.1", "::1", "ono.example"] {
+            assert!(h.contains(&want.to_string()), "{want} in {h:?}");
+        }
+        assert!(!h.contains(&"attacker.example".to_string()));
+    }
 }
