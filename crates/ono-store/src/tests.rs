@@ -481,3 +481,95 @@ fn fingerprint_hint_sets_kind_os_and_model() {
     assert_eq!(d.model.as_deref(), Some("HP LaserJet M404"));
     assert_eq!(d.os.as_deref(), Some("embedded"));
 }
+
+#[test]
+fn utilization_alert_with_hysteresis() {
+    let (_d, s) = open();
+    s.set_utilization_alert(80);
+    s.record_discovery(vec![switch_obs("10.0.0.2", "sw1", true)], None);
+    s.flush();
+    let id = s.monitor_targets().unwrap()[0].device_id;
+    let sample = |octets: u64| InterfaceFacts {
+        index: 1,
+        name: "Gi1/0/1".into(),
+        speed_bps: Some(1_000_000), // 1 Mbit/s
+        oper_up: Some(true),
+        in_octets: Some(octets),
+        out_octets: Some(0),
+        ..Default::default()
+    };
+    // Fake elapsed time by rewinding the previous sample's timestamp.
+    let step = |octets: u64| {
+        let c = Connection::open(s.path()).unwrap();
+        c.execute("UPDATE interfaces SET updated_ms = updated_ms - 10000", [])
+            .unwrap();
+        drop(c);
+        s.record_interfaces(id, vec![sample(octets)]);
+        s.flush();
+    };
+    s.record_interfaces(id, vec![sample(0)]);
+    s.flush();
+    step(1_125_000); // 900 kbit/s over 10 s = 90 %
+    step(2_175_000); // 840 kbit/s = 84 %: still high, no new event
+    step(2_250_000); // 60 kbit/s = 6 %: normal again
+    let kinds: Vec<String> = s
+        .events(&EventQuery {
+            limit: 20,
+            ..Default::default()
+        })
+        .unwrap()
+        .into_iter()
+        .map(|e| e.kind)
+        .filter(|k| k.starts_with("interface_"))
+        .collect();
+    assert_eq!(kinds, vec!["interface_normal", "interface_high"]);
+}
+
+#[test]
+fn muted_devices_are_not_notified() {
+    let (_d, s) = open();
+    s.record_discovery(vec![switch_obs("10.0.0.2", "sw1", true)], None);
+    s.flush();
+    let id = s.monitor_targets().unwrap()[0].device_id;
+    s.set_muted(id, Some(now_ms() + 3_600_000)).unwrap();
+    let check = |ok| CheckResult {
+        device_id: id,
+        ok,
+        rtt_ms: None,
+        checked_ms: now_ms(),
+    };
+    s.record_checks(vec![check(false)], 1);
+    s.flush();
+    assert_eq!(s.skip_muted().unwrap(), 1);
+    assert!(
+        s.pending_notifications(Severity::Info, 10)
+            .unwrap()
+            .iter()
+            .all(|e| e.device_id != Some(id))
+    );
+    assert!(s.availability(id, 1).unwrap().muted_until.is_some());
+    // Events are still recorded.
+    assert!(
+        s.events(&EventQuery {
+            limit: 10,
+            ..Default::default()
+        })
+        .unwrap()
+        .iter()
+        .any(|e| e.kind == "device_down")
+    );
+}
+
+#[test]
+fn busy_devices_threshold() {
+    let (_d, s) = open();
+    s.record_discovery(vec![obs("10.0.0.1", Some("00:00:00:00:00:01"))], None);
+    s.submit_packet(
+        SystemTime::now(),
+        packet([10, 0, 0, 1], [10, 0, 0, 2], 30_000_000),
+    );
+    s.flush();
+    // 30 MB over a 5-minute window = 800 kbit/s.
+    assert_eq!(s.busy_devices(5, 500_000).unwrap().len(), 1);
+    assert!(s.busy_devices(5, 1_000_000).unwrap().is_empty());
+}

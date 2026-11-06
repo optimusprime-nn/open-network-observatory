@@ -744,7 +744,10 @@ const FIELDS = {
   alerts: [['min_severity', 'select:info,warning,critical', 'Send alerts at or above'],
     ['webhooks', 'secrets', 'Webhook URLs', 'Slack, Microsoft Teams, Discord, Mattermost or any JSON endpoint; separate several with spaces'],
     ['ntfy', 'secret', 'ntfy topic URL', 'Phone push notifications, e.g. https://ntfy.sh/your-private-topic'],
-    ['exporter_silent_minutes', 'num', 'Report silent exporters after (minutes)', '0 = off']],
+    ['exporter_silent_minutes', 'num', 'Report silent exporters after (minutes)', '0 = off'],
+    ['interface_utilization_percent', 'num', 'Interface busy at (% of speed)', 'Monitored devices; from SNMP polling or sFlow counters. 0 = off'],
+    ['traffic_threshold_mbps', 'num', 'Device traffic above (Mbit/s)', '5-minute average from flow data; 0 = off'],
+    ['maintenance', 'lines', 'Maintenance windows', 'One per line, local time: "sun 02:00-04:00", "daily 23:30-00:30", "mon-fri 12:00-13:00". Events are kept but not sent.']],
   'alerts.email': [['smtp_host', 'text', 'SMTP server', 'Leave empty to turn email alerts off'], ['smtp_port', 'num', 'Port', '587 for STARTTLS, 465 for TLS'],
     ['security', 'select:starttls,tls,none', 'Security', '"none" only for a relay on your own network'], ['username', 'text', 'Username'], ['password', 'secret', 'Password'],
     ['from', 'text', 'From address', 'e.g. ONO <ono@example.com>'], ['to', 'list', 'Recipients', 'separate several with spaces']],
@@ -791,6 +794,7 @@ async function settings() {
       if (type.startsWith('select:')) input = h('select', { onchange: (e) => (sec[key] = typeof v === 'number' ? Number(e.target.value) : e.target.value) }, type.slice(7).split(',').map((o) => h('option', { value: o, selected: o === String(v) }, o)));
       else if (type === 'bool') input = h('input', { type: 'checkbox', checked: v, onchange: (e) => (sec[key] = e.target.checked) });
       else if (type === 'num') input = h('input', { type: 'number', value: v, min: 0, oninput: (e) => (sec[key] = Number(e.target.value)) });
+      else if (type === 'lines') { input = h('textarea', { rows: 3, style: { width: '100%', maxWidth: '520px' }, oninput: (e) => (sec[key] = e.target.value.split('\n').map((l) => l.trim()).filter(Boolean)) }); input.value = (v || []).join('\n'); }
       else if (type === 'list' || type === 'nums' || type === 'secrets') input = h('input', { type: 'text', value: (v || []).join(', '), oninput: (e) => {
         const parts = e.target.value.split(/[\s,]+/).filter(Boolean); sec[key] = type === 'nums' ? parts.map(Number).filter((n) => n > 0 && n < 65536) : parts; } });
       else input = h('input', { type: type === 'secret' ? 'password' : 'text', value: v, oninput: (e) => (sec[key] = e.target.value) });
@@ -826,9 +830,15 @@ function monitorBox(d) {
       cells.push(h('span', { class: cls, title: `${new Date(t).toLocaleString([], { hour: '2-digit', minute: '2-digit', day: 'numeric', month: 'short' })}: ${p ? `${p.ok}/${p.checks} ok${p.avg_rtt_ms != null ? `, ${p.avg_rtt_ms.toFixed(1)} ms` : ''}` : 'no checks'}` }));
     }
     const pct = (v) => v == null ? '–' : v.toFixed(v === 100 ? 0 : 2) + '%';
+    const mute = h('select', { onchange: async (e) => {
+      await api('/devices/' + d.id, { method: 'PATCH', body: JSON.stringify({ mute_minutes: Number(e.target.value) }) });
+      toast(Number(e.target.value) ? 'Alerts muted' : 'Alerts unmuted');
+    } }, [['0', a.muted_until ? 'Unmute' : 'Not muted'], ['60', 'Mute 1 hour'], ['480', 'Mute 8 hours'], ['1440', 'Mute 24 hours'], ['10080', 'Mute 7 days']]
+      .map(([v, t]) => h('option', { value: v }, t)));
     box.replaceChildren(
+      a.muted_until && h('div', { class: 'pill', style: { marginBottom: '6px' } }, '🔕 Alerts muted until ' + when(a.muted_until)),
       h('div', { class: 'row' }, a.state !== 'unknown' ? h('span', { class: 'pill' }, statusDot(a.state), a.state === 'up' ? 'Up' : 'Down', a.state_since ? ' since ' + ago(a.state_since).replace(' ago', '') : '') : h('span', { class: 'muted' }, 'Not checked yet'),
-        a.state === 'up' && a.last_rtt_ms != null && h('span', { class: 'muted' }, `${a.last_rtt_ms} ms`), h('span', { class: 'spacer' }), sel),
+        a.state === 'up' && a.last_rtt_ms != null && h('span', { class: 'muted' }, `${a.last_rtt_ms} ms`), h('span', { class: 'spacer' }), sel, mute),
       h('div', { class: 'avail', title: 'Last 24 hours' }, cells),
       h('div', { class: 'muted' }, `Availability: ${pct(a.uptime_24h)} last 24 h · ${pct(a.uptime_7d)} last 7 days`));
   })().catch((e) => box.replaceChildren(h('span', { class: 'muted' }, e.message)));
@@ -836,7 +846,8 @@ function monitorBox(d) {
 }
 
 const EVENT_LABEL = { device_down: 'Device down', device_up: 'Device up', new_device: 'New device', interface_down: 'Interface down',
-  interface_up: 'Interface up', exporter_silent: 'Exporter silent', exporter_resumed: 'Exporter resumed', inventory: 'Inventory', syslog: 'Syslog', trap: 'SNMP trap', test: 'Test' };
+  interface_up: 'Interface up', exporter_silent: 'Exporter silent', exporter_resumed: 'Exporter resumed', inventory: 'Inventory', syslog: 'Syslog', trap: 'SNMP trap', test: 'Test',
+  interface_high: 'Interface busy', interface_normal: 'Interface normal', traffic_high: 'High traffic', traffic_normal: 'Traffic normal' };
 async function events() {
   const kind = h('select', {}, h('option', { value: '' }, 'All events'), Object.entries(EVENT_LABEL).map(([k, v]) => h('option', { value: k }, v)));
   const sev = h('select', {}, [['', 'Any severity'], ['warning', 'Warning and above'], ['critical', 'Critical only']].map(([v, t]) => h('option', { value: v }, t)));

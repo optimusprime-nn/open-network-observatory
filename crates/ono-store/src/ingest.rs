@@ -88,7 +88,13 @@ impl Writer {
                         )?;
                     }
                     Job::Discovery(obs, run) => discovery(&tx, &obs, run.as_ref())?,
-                    Job::Interfaces(device, ifaces) => interfaces(&tx, device, &ifaces, now_ms())?,
+                    Job::Interfaces(device, ifaces) => interfaces(
+                        &tx,
+                        device,
+                        &ifaces,
+                        now_ms(),
+                        counters.util_alert_pct.load(Ordering::Relaxed),
+                    )?,
                     Job::Checks(results, threshold) => {
                         crate::monitor::apply_checks(&tx, &results, threshold)?
                     }
@@ -241,7 +247,7 @@ impl Writer {
             .flows_written
             .fetch_add(p.flows.len() as u64, Ordering::Relaxed);
         if !p.interface_counters.is_empty() {
-            sflow_counters(tx, p, now)?;
+            sflow_counters(tx, p, now, counters.util_alert_pct.load(Ordering::Relaxed))?;
         }
         Ok(())
     }
@@ -249,7 +255,7 @@ impl Writer {
 
 /// sFlow counter samples update interface counters/rates of the agent's
 /// device (when it is in the inventory) without overwriting SNMP names.
-fn sflow_counters(tx: &Transaction, p: &Packet, now: i64) -> rusqlite::Result<()> {
+fn sflow_counters(tx: &Transaction, p: &Packet, now: i64, util_pct: u64) -> rusqlite::Result<()> {
     let agent = p.agent.unwrap_or(p.exporter.ip()).to_string();
     let device: Option<i64> = tx
         .prepare_cached("SELECT device_id FROM addresses WHERE ip = ?1")?
@@ -280,6 +286,16 @@ fn sflow_counters(tx: &Transaction, p: &Packet, now: i64) -> rusqlite::Result<()
                 updated_ms = excluded.updated_ms",
         )?
         .execute(params![device, c.if_index, opt_i64(c.speed), c.oper_up, opt_i64(c.in_octets), opt_i64(c.out_octets), in_bps, out_bps, now])?;
+        check_utilization(
+            tx,
+            device,
+            i64::from(c.if_index),
+            in_bps,
+            out_bps,
+            opt_i64(c.speed),
+            util_pct,
+            now,
+        )?;
     }
     Ok(())
 }
@@ -591,7 +607,7 @@ fn snmp(
         ],
     )?;
     set_kind(tx, device, s.kind, true)?;
-    interfaces(tx, device, &s.interfaces, now)?;
+    interfaces(tx, device, &s.interfaces, now, 0)?;
     for i in &s.interfaces {
         if let Some(m) = i.mac {
             attach_mac(tx, device, m, now)?;
@@ -791,6 +807,7 @@ pub(crate) fn interfaces(
     device: i64,
     ifaces: &[InterfaceFacts],
     now: i64,
+    util_pct: u64,
 ) -> rusqlite::Result<()> {
     for i in ifaces {
         // (in_octets, out_octets, updated_ms, oper_up)
@@ -869,8 +886,109 @@ pub(crate) fn interfaces(
                 now
             ],
         )?;
+        check_utilization(
+            tx,
+            device,
+            i64::from(i.index),
+            in_bps,
+            out_bps,
+            opt_i64(i.speed_bps),
+            util_pct,
+            now,
+        )?;
     }
     Ok(())
+}
+
+/// Raise `interface_high` when an interface reaches `util_pct` of its speed,
+/// and `interface_normal` once it falls 10 points below (hysteresis).
+#[allow(clippy::too_many_arguments)]
+fn check_utilization(
+    tx: &Transaction,
+    device: i64,
+    if_index: i64,
+    in_bps: Option<i64>,
+    out_bps: Option<i64>,
+    speed: Option<i64>,
+    util_pct: u64,
+    now: i64,
+) -> rusqlite::Result<()> {
+    let (Some(speed), true) = (speed.filter(|&s| s > 0), util_pct > 0) else {
+        return Ok(());
+    };
+    let Some(peak) = in_bps.into_iter().chain(out_bps).max() else {
+        return Ok(());
+    };
+    let pct = peak as f64 / speed as f64 * 100.0;
+    let high: bool = tx.query_row(
+        "SELECT high_util FROM interfaces WHERE device_id = ?1 AND if_index = ?2",
+        params![device, if_index],
+        |r| r.get(0),
+    )?;
+    let threshold = util_pct as f64;
+    let (now_high, changed) = if !high && pct >= threshold {
+        (true, true)
+    } else if high && pct < threshold - 10.0 {
+        (false, true)
+    } else {
+        (high, false)
+    };
+    if !changed || !crate::monitor::is_monitored(tx, device)? {
+        if changed {
+            tx.execute(
+                "UPDATE interfaces SET high_util = ?3 WHERE device_id = ?1 AND if_index = ?2",
+                params![device, if_index, now_high],
+            )?;
+        }
+        return Ok(());
+    }
+    tx.execute(
+        "UPDATE interfaces SET high_util = ?3 WHERE device_id = ?1 AND if_index = ?2",
+        params![device, if_index, now_high],
+    )?;
+    let name: String = tx.query_row(
+        "SELECT CASE WHEN alias <> '' THEN name || ' (' || alias || ')' ELSE name END FROM interfaces WHERE device_id = ?1 AND if_index = ?2",
+        params![device, if_index],
+        |r| r.get(0),
+    )?;
+    let dev = crate::monitor::device_name(tx, device)?;
+    use crate::monitor::{Severity, emit};
+    if now_high {
+        emit(
+            tx,
+            now,
+            "interface_high",
+            Severity::Warning,
+            Some(device),
+            &format!("{name} on {dev} at {pct:.0}%"),
+            &format!(
+                "Utilization reached {pct:.0}% of {} (threshold {util_pct}%).",
+                human_bps(speed)
+            ),
+        )?;
+    } else {
+        emit(
+            tx,
+            now,
+            "interface_normal",
+            Severity::Info,
+            Some(device),
+            &format!("{name} on {dev} back to {pct:.0}%"),
+            "Utilization is below the threshold again.",
+        )?;
+    }
+    Ok(())
+}
+
+fn human_bps(bps: i64) -> String {
+    let units = ["bit/s", "kbit/s", "Mbit/s", "Gbit/s", "Tbit/s"];
+    let mut v = bps as f64;
+    let mut i = 0;
+    while v >= 1000.0 && i < units.len() - 1 {
+        v /= 1000.0;
+        i += 1;
+    }
+    format!("{v:.0} {}", units[i])
 }
 
 /// Retention and size enforcement, in bounded batches.

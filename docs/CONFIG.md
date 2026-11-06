@@ -80,6 +80,9 @@ webhooks = []               # Slack / Teams / Discord / Mattermost incoming-webh
 ntfy = ""                   # phone push via ntfy, e.g. "https://ntfy.sh/my-network"
 exporter_silent_minutes = 15  # 0 = never report silent NetFlow exporters
 allow_local_destinations = false  # permit loopback/link-local webhook or ntfy targets
+interface_utilization_percent = 90  # monitored devices' ports at/above this % of speed; 0 = off
+traffic_threshold_mbps = 0  # device 5-minute average above this (flow data); 0 = off
+maintenance = []            # local-time quiet periods, e.g. ["sun 02:00-04:00", "daily 23:30-00:30"]
 
 [alerts.email]
 smtp_host = ""              # empty = no email

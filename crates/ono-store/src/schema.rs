@@ -243,6 +243,10 @@ CREATE TABLE audit_log(
     source_ip TEXT
 );
 CREATE INDEX audit_log_ts ON audit_log(ts);
+-- Notifications for a device are suppressed until this time (events are still recorded).
+ALTER TABLE devices ADD COLUMN muted_until INTEGER;
+-- Interface currently at or above the utilization alert threshold.
+ALTER TABLE interfaces ADD COLUMN high_util INTEGER NOT NULL DEFAULT 0;
 "#,
     ),
 ];

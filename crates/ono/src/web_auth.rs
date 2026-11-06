@@ -105,9 +105,7 @@ fn viewer_may_write(path: &str) -> bool {
 
 /// Reads that need the admin role (secrets and accounts).
 fn admin_only_read(path: &str) -> bool {
-    path.ends_with("/config")
-        || path.contains("/users")
-        || path.ends_with("/audit")
+    path.ends_with("/config") || path.contains("/users") || path.ends_with("/audit")
 }
 
 pub async fn authenticate(State(app): State<Shared>, mut req: Request, next: Next) -> Response {
