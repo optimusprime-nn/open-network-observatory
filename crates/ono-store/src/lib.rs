@@ -9,12 +9,14 @@
 //! counter above `i64::MAX` is stored as NULL and counted in
 //! [`StoreStats::counters_out_of_range`] rather than being wrapped.
 
+mod accounts;
 mod ingest;
 mod logs;
 mod monitor;
 mod query;
 mod schema;
 
+pub use accounts::*;
 pub use logs::*;
 pub use monitor::*;
 pub use query::*;
@@ -105,6 +107,8 @@ pub(crate) struct Counters {
     pub write_errors: AtomicU64,
     pub counters_out_of_range: AtomicU64,
     pub pruned_flows: AtomicU64,
+    /// Interface utilization alert threshold in percent; 0 = off.
+    pub util_alert_pct: AtomicU64,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -231,6 +235,14 @@ impl Store {
         }
     }
 
+    /// Alert when an interface runs at or above `percent` of its speed
+    /// (0 turns it off). Takes effect for the next counter sample.
+    pub fn set_utilization_alert(&self, percent: u64) {
+        self.counters
+            .util_alert_pct
+            .store(percent.min(100), Ordering::Relaxed);
+    }
+
     pub fn stats(&self) -> StoreStats {
         let c = &self.counters;
         let db_bytes = ["", "-wal"]
@@ -297,7 +309,13 @@ fn writer_loop(
 ) {
     let mut batch: Vec<Job> = Vec::new();
     let mut batch_started = Instant::now();
-    let mut last_maintenance = Instant::now();
+    // Maintenance runs in short bounded steps between write batches: every
+    // 250 ms while retention or the size budget has a backlog, otherwise every
+    // second (a cheap size check); housekeeping each minute, PRAGMA optimize
+    // hourly (docs/BENCHMARKS.md, finding 1).
+    let mut next_maintenance = Instant::now() + Duration::from_secs(5);
+    let mut last_housekeeping = Instant::now();
+    let mut last_optimize = Instant::now();
     let mut writer = ingest::Writer::default();
     let mut disconnected = false;
     while !disconnected {
@@ -340,12 +358,31 @@ fn writer_loop(
                 let _ = w.send(());
             }
         }
-        if last_maintenance.elapsed() >= Duration::from_secs(60) || disconnected {
-            last_maintenance = Instant::now();
-            if let Err(e) = ingest::maintenance(&conn, &config, &counters) {
-                counters.write_errors.fetch_add(1, Ordering::Relaxed);
-                if let Ok(mut l) = last_error.lock() {
-                    *l = Some(e.to_string());
+        if Instant::now() >= next_maintenance || disconnected {
+            let housekeeping =
+                last_housekeeping.elapsed() >= Duration::from_secs(60) || disconnected;
+            let optimize = last_optimize.elapsed() >= Duration::from_secs(3600);
+            if housekeeping {
+                last_housekeeping = Instant::now();
+            }
+            if optimize {
+                last_optimize = Instant::now();
+            }
+            match ingest::maintenance(&conn, &config, &counters, housekeeping, optimize) {
+                Ok(backlog) => {
+                    next_maintenance = Instant::now()
+                        + if backlog {
+                            Duration::from_millis(250)
+                        } else {
+                            Duration::from_secs(1)
+                        };
+                }
+                Err(e) => {
+                    next_maintenance = Instant::now() + Duration::from_secs(60);
+                    counters.write_errors.fetch_add(1, Ordering::Relaxed);
+                    if let Ok(mut l) = last_error.lock() {
+                        *l = Some(e.to_string());
+                    }
                 }
             }
         }

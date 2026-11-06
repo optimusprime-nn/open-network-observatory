@@ -23,13 +23,27 @@ pub struct Config {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Traps {
-    /// Receive SNMPv2c traps and informs.
+    /// Receive SNMPv1/v2c/v3 traps and informs.
     pub enabled: bool,
     /// UDP address; 162 needs privileges on Linux/FreeBSD, and on Windows the
     /// built-in "SNMP Trap" service may already hold it.
     pub listen: String,
-    /// Accepted communities; empty = any.
+    /// Accepted v1/v2c communities; empty = any.
     pub communities: Vec<String>,
+    /// Accepted SNMPv3 users; empty = SNMPv3 notifications are rejected.
+    pub v3: Vec<TrapV3>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default, deny_unknown_fields)]
+pub struct TrapV3 {
+    pub user: String,
+    pub auth_protocol: String,
+    pub auth_password: String,
+    pub priv_protocol: String,
+    pub priv_password: String,
+    /// Hex authoritative engine ID the sender's traps must carry; empty = any.
+    pub engine_id: String,
 }
 
 impl Default for Traps {
@@ -38,6 +52,7 @@ impl Default for Traps {
             enabled: true,
             listen: "0.0.0.0:162".into(),
             communities: Vec::new(),
+            v3: Vec::new(),
         }
     }
 }
@@ -109,6 +124,16 @@ pub struct Alerts {
     /// (refused by default so an edited config cannot reach local services
     /// or cloud metadata endpoints).
     pub allow_local_destinations: bool,
+    /// Alert when a monitored device's interface reaches this percentage of
+    /// its speed (SNMP polling or sFlow counters); 0 = off.
+    pub interface_utilization_percent: u64,
+    /// Alert when a monitored device averages more than this over 5 minutes
+    /// (flow data); 0 = off.
+    pub traffic_threshold_mbps: u64,
+    /// Recurring quiet periods in local time, e.g. "sun 02:00-04:00",
+    /// "daily 23:30-00:30", "mon-fri 12:00-13:00". Events are recorded but
+    /// not sent.
+    pub maintenance: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -154,6 +179,9 @@ impl Default for Alerts {
             exporter_silent_minutes: 15,
             email: Email::default(),
             allow_local_destinations: false,
+            interface_utilization_percent: 90,
+            traffic_threshold_mbps: 0,
+            maintenance: Vec::new(),
         }
     }
 }
@@ -198,6 +226,8 @@ pub struct Netflow {
     /// Additional UDP ports on the same address. Any port accepts NetFlow
     /// v5/v9, IPFIX and sFlow; these are the protocols' customary ports.
     pub extra_ports: Vec<u16>,
+    /// UDP receive buffer per socket in KiB (OS limits may cap it).
+    pub receive_buffer_kb: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -276,6 +306,7 @@ impl Default for Netflow {
             allow: Vec::new(),
             queue: 8192,
             extra_ports: vec![4739, 6343],
+            receive_buffer_kb: 4096,
         }
     }
 }
@@ -414,6 +445,40 @@ impl Config {
                 self.traps.listen
             ));
         }
+        for (i, u) in self.traps.v3.iter().enumerate() {
+            if u.user.is_empty() || u.user.len() > 32 {
+                errors.push("traps.v3.user: 1 to 32 bytes".into());
+            }
+            if !["", "md5", "sha", "sha256"].contains(&u.auth_protocol.as_str()) {
+                errors.push(format!("traps.v3.auth_protocol: {}", u.auth_protocol));
+            }
+            if !["", "des", "aes"].contains(&u.priv_protocol.as_str()) {
+                errors.push(format!("traps.v3.priv_protocol: {}", u.priv_protocol));
+            }
+            if !u.priv_protocol.is_empty() && u.auth_protocol.is_empty() {
+                errors.push(format!("traps.v3 {}: privacy needs auth_protocol", u.user));
+            }
+            for (proto, pw) in [
+                (&u.auth_protocol, &u.auth_password),
+                (&u.priv_protocol, &u.priv_password),
+            ] {
+                if !proto.is_empty() && pw.len() < 8 {
+                    errors.push(format!("traps.v3 {}: passwords need 8+ characters", u.user));
+                }
+            }
+            if !u.engine_id.is_empty() && crate::traps::parse_engine_id(&u.engine_id).is_none() {
+                errors.push(format!(
+                    "traps.v3.engine_id: 5 to 32 bytes of hex: {}",
+                    u.engine_id
+                ));
+            }
+            if self.traps.v3[..i]
+                .iter()
+                .any(|o| o.user == u.user && o.engine_id == u.engine_id)
+            {
+                errors.push(format!("traps.v3: duplicate user {}", u.user));
+            }
+        }
         if self.syslog.event_severity > 7 {
             errors.push("syslog.event_severity: 0..=7".into());
         }
@@ -435,6 +500,14 @@ impl Config {
                     errors.push(format!("alerts.email: not an email address: {a}"));
                 }
             }
+        }
+        for w in &self.alerts.maintenance {
+            if let Err(e) = crate::monitor::Window::parse(w) {
+                errors.push(format!("alerts.maintenance: {w}: {e}"));
+            }
+        }
+        if self.alerts.interface_utilization_percent > 100 {
+            errors.push("alerts.interface_utilization_percent: 0..=100".into());
         }
         if self.monitor.interval_seconds < 10 {
             errors.push("monitor.interval_seconds: must be at least 10".into());
@@ -504,6 +577,10 @@ impl Config {
         hide(&mut c.alerts.email.password);
         c.snmp.communities.iter_mut().for_each(hide);
         c.traps.communities.iter_mut().for_each(hide);
+        for u in &mut c.traps.v3 {
+            hide(&mut u.auth_password);
+            hide(&mut u.priv_password);
+        }
         for u in &mut c.snmp.v3 {
             hide(&mut u.auth_password);
             hide(&mut u.priv_password);
@@ -527,6 +604,17 @@ impl Config {
         for (i, c) in self.traps.communities.iter_mut().enumerate() {
             if let Some(old) = current.traps.communities.get(i) {
                 keep(c, old);
+            }
+        }
+        for u in &mut self.traps.v3 {
+            if let Some(old) = current
+                .traps
+                .v3
+                .iter()
+                .find(|o| o.user == u.user && o.engine_id == u.engine_id)
+            {
+                keep(&mut u.auth_password, &old.auth_password);
+                keep(&mut u.priv_password, &old.priv_password);
             }
         }
         for (i, w) in self.alerts.webhooks.iter_mut().enumerate() {

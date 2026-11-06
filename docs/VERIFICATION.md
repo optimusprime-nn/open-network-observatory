@@ -73,3 +73,19 @@ Windows 11 x86_64 MSVC, Rust 1.99.1, branch `monitoring-alerts`
 | Fingerprinting | Crate tests against loopback fake responders (NetBIOS, mDNS, SSDP, HTTP, SSH); built-in OUI table unverified, IEEE CSV recommended |
 | UI | `ono demo`: overview down card, events, device monitoring panel, alert settings checked in a browser |
 | Not tested | Real exporters of any protocol, real webhooks/ntfy, real syslog/trap senders, fingerprinting on a real LAN (multicast), OPNsense appliance |
+
+## Benchmark round (November 5, 2026)
+
+Windows 11 x86_64 MSVC, Ryzen 9 9900X3D, Rust 1.99.1, release build, branch `bench` on
+`main` 77975fd. Full commands, tables and interpretation: [BENCHMARKS.md](BENCHMARKS.md).
+
+| Check | Result |
+| --- | --- |
+| fmt, strict Clippy (workspace), `cargo test -p ono-bench` | Passed; 11 tests including a 2 s loopback smoke run of the binary |
+| Decoder, single thread | v5 1.35–1.38 M, v9 371–430 k, IPFIX 301–426 k, sFlow 1.61–2.29 M datagrams/s; 0 rejected, 0 sequence anomalies |
+| Pipeline, loopback, v9, 100,000 flow keys | Highest sustained rate in 8 s steps: 1,264 pps (≈38,000 flows/s), 0 loss; above that the SQLite writer falls behind |
+| Pipeline, flat out | 149 k pps received with 0.09% socket loss and 0 collector drops; 95.6% of flows lost at the store queue; peak working set 198 MiB |
+| Maintenance / size budget | Pruning limited to 1,000,000 flows per 60 s; a 64 MiB budget ended at 414 MiB; 13.4 s commit stall during the prune pass (3.5 s without pruning) |
+| Inventory | 1,000 / 5,000 synthetic devices: discovery commit 82 / 427 ms; device list 1.5 / 7.2 ms; topology 1.1 / 5.6 ms |
+| UDP receive buffer | OS default 64 KiB; 0.22% loss on 500-datagram bursts, 0 at 256 KiB (measured on the bench's own socket2 receiver; the collector cannot set SO_RCVBUF) |
+| Not measured | Real exporters or NICs, Linux/FreeBSD/OPNsense hardware, runs longer than 125 s, 30-day aggregates, disk-full, power loss |

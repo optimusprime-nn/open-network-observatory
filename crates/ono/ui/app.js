@@ -65,11 +65,41 @@ async function api(path, opts = {}) {
   const headers = { 'Content-Type': 'application/json' };
   if (token) headers.Authorization = 'Bearer ' + token;
   const res = await fetch('/api/v1' + path, { ...opts, headers });
-  if (res.status === 401) { askToken(); throw new Error('authentication required'); }
+  if (res.status === 401) { signIn(); throw new Error('sign in required'); }
   const body = res.headers.get('content-type')?.includes('json') ? await res.json() : await res.text();
   if (!res.ok) throw new Error(body?.error || res.statusText);
   return body;
 }
+let me = null;
+async function signIn() {
+  let st;
+  try { st = await (await fetch('/api/v1/auth/status', { headers: token ? { Authorization: 'Bearer ' + token } : {} })).json(); } catch (_) { return; }
+  if (st.authenticated) { me = st; return; }
+  if (st.accounts) loginForm(); else askToken();
+}
+function loginForm() {
+  const m = $('#modal');
+  if (!m.hidden) return;
+  const user = h('input', { type: 'text', placeholder: 'User name', autocomplete: 'username', style: { width: '100%', marginBottom: '8px' } });
+  const pw = h('input', { type: 'password', placeholder: 'Password', autocomplete: 'current-password', style: { width: '100%' } });
+  const msg = h('div', { class: 'muted', style: { minHeight: '1.4em', marginTop: '6px' } });
+  const go = async () => {
+    msg.textContent = 'Signing in…';
+    const r = await fetch('/api/v1/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: user.value, password: pw.value }) });
+    const b = await r.json().catch(() => ({}));
+    if (r.ok) { m.hidden = true; token = ''; try { localStorage.removeItem('ono.token'); } catch (_) {} route(); footer(); } else msg.textContent = b.error || r.statusText;
+  };
+  m.replaceChildren(h('div', { class: 'box' }, h('h2', {}, 'Sign in to ONO'), user, pw, msg,
+    h('div', { class: 'row', style: { marginTop: '12px', justifyContent: 'flex-end' } }, h('button', { class: 'primary', onclick: go }, 'Sign in'))));
+  m.hidden = false; user.focus();
+  pw.addEventListener('keydown', (e) => e.key === 'Enter' && go());
+}
+async function signOut() {
+  await fetch('/api/v1/auth/logout', { method: 'POST' });
+  token = ''; try { localStorage.removeItem('ono.token'); } catch (_) {}
+  location.hash = '#/overview'; location.reload();
+}
+
 function askToken() {
   const m = $('#modal');
   if (!m.hidden) return;
@@ -119,15 +149,17 @@ function toast(text) {
 async function footer() {
   try {
     const s = await api('/stats');
+    if (!me) { try { me = await api('/auth/me'); } catch (_) { /* signed out */ } }
     const nf = s.netflow;
     const pend = s.restart_pending?.length ? ' · restart to apply: ' + s.restart_pending.join(', ') : '';
-    $('#nav-foot').replaceChildren(
+    $('#nav-foot').replaceChildren(...[
+      me && me.via !== 'open' && h('div', {}, `${me.user} (${me.role}) · `, h('a', { href: '#', onclick: (e) => { e.preventDefault(); signOut(); } }, 'Sign out')),
       h('div', {}, 'v' + s.version),
       h('div', {}, nf.running ? `NetFlow ${nf.listen}` : nf.enabled ? 'NetFlow: not listening' : 'NetFlow off'),
       h('div', {}, s.discovery.running ? `Scanning ${s.discovery.probed}/${s.discovery.total}` : 'Discovery idle'),
       pend && h('div', { style: { color: 'var(--warn)' } }, pend),
       location.protocol === 'http:' && !['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname) &&
-        h('div', { style: { color: 'var(--warn)' } }, 'Plain HTTP: the token and data are visible on the network. Enable HTTPS in Settings → Server.'));
+        h('div', { style: { color: 'var(--warn)' } }, 'Plain HTTP: the token and data are visible on the network. Enable HTTPS in Settings → Server.')].filter(Boolean));
     $('#scan-now').disabled = s.discovery.running;
     const ev = await api('/events?limit=1&open=true');
     const badge = $('#alert-badge');
@@ -712,7 +744,10 @@ const FIELDS = {
   alerts: [['min_severity', 'select:info,warning,critical', 'Send alerts at or above'],
     ['webhooks', 'secrets', 'Webhook URLs', 'Slack, Microsoft Teams, Discord, Mattermost or any JSON endpoint; separate several with spaces'],
     ['ntfy', 'secret', 'ntfy topic URL', 'Phone push notifications, e.g. https://ntfy.sh/your-private-topic'],
-    ['exporter_silent_minutes', 'num', 'Report silent exporters after (minutes)', '0 = off']],
+    ['exporter_silent_minutes', 'num', 'Report silent exporters after (minutes)', '0 = off'],
+    ['interface_utilization_percent', 'num', 'Interface busy at (% of speed)', 'Monitored devices; from SNMP polling or sFlow counters. 0 = off'],
+    ['traffic_threshold_mbps', 'num', 'Device traffic above (Mbit/s)', '5-minute average from flow data; 0 = off'],
+    ['maintenance', 'lines', 'Maintenance windows', 'One per line, local time: "sun 02:00-04:00", "daily 23:30-00:30", "mon-fri 12:00-13:00". Events are kept but not sent.']],
   'alerts.email': [['smtp_host', 'text', 'SMTP server', 'Leave empty to turn email alerts off'], ['smtp_port', 'num', 'Port', '587 for STARTTLS, 465 for TLS'],
     ['security', 'select:starttls,tls,none', 'Security', '"none" only for a relay on your own network'], ['username', 'text', 'Username'], ['password', 'secret', 'Password'],
     ['from', 'text', 'From address', 'e.g. ONO <ono@example.com>'], ['to', 'list', 'Recipients', 'separate several with spaces']],
@@ -724,6 +759,7 @@ const FIELDS = {
   traps: [['enabled', 'bool', 'SNMP trap receiver', 'SNMPv2c traps and informs from switches and routers (link down/up, restarts, authentication failures)'],
     ['listen', 'text', 'Listen address', 'UDP address:port; 162 needs privileges on Linux/FreeBSD and may be taken by the Windows SNMP Trap service; restart required'],
     ['communities', 'secrets', 'Accepted communities', 'blank = accept any']],
+  accounts: 'custom',
   server: [['listen', 'text', 'Dashboard address', 'Use 0.0.0.0:8787 to allow other machines (a token is then required); restart required'], ['token', 'secret', 'Access token'],
     ['tls', 'bool', 'HTTPS', 'Serve the dashboard over HTTPS; restart required'], ['cert', 'text', 'Certificate file (PEM)', 'blank = generate a self-signed certificate next to the config file'], ['key', 'text', 'Private key file (PEM)']],
 };
@@ -738,7 +774,7 @@ async function settings() {
       h('label', { class: 'pill' }, 'Theme ', h('select', { onchange: (e) => { store.set('ono.theme', e.target.value); applyTheme(); } },
         ['auto', 'light', 'dark'].map((t) => h('option', { value: t, selected: (store.get('ono.theme') || 'auto') === t }, t)))))));
   function render() {
-    tabBar.replaceChildren(...Object.keys(FIELDS).map((t) => h('button', { class: t === tab ? 'on' : '', onclick: () => { tab = t; render(); } }, ({ snmp: 'SNMP', netflow: 'NetFlow', 'alerts.email': 'Email' })[t] || t[0].toUpperCase() + t.slice(1))));
+    tabBar.replaceChildren(...Object.keys(FIELDS).map((t) => h('button', { class: t === tab ? 'on' : '', onclick: () => { tab = t; render(); } }, ({ snmp: 'SNMP', netflow: 'NetFlow', 'alerts.email': 'Email', accounts: 'Accounts' })[t] || t[0].toUpperCase() + t.slice(1))));
     if (tab === 'alerts' || tab === 'alerts.email') {
       const out = h('div', { class: 'help', style: { gridColumn: '1 / -1' } });
       queueMicrotask(() => form.append(h('div', { style: { gridColumn: '1 / -1' }, class: 'row' },
@@ -750,12 +786,15 @@ async function settings() {
           } catch (e) { out.textContent = e.message; }
         } }, 'Send test notification'), out)));
     }
+    form.style.display = '';
+    if (FIELDS[tab] === 'custom') { form.replaceChildren(); accountsPanel(form); return; }
     form.replaceChildren(...FIELDS[tab].flatMap(([key, type, label, help]) => {
       const sec = tab.split('.').reduce((o, k) => o[k], config); const v = sec[key];
       let input;
       if (type.startsWith('select:')) input = h('select', { onchange: (e) => (sec[key] = typeof v === 'number' ? Number(e.target.value) : e.target.value) }, type.slice(7).split(',').map((o) => h('option', { value: o, selected: o === String(v) }, o)));
       else if (type === 'bool') input = h('input', { type: 'checkbox', checked: v, onchange: (e) => (sec[key] = e.target.checked) });
       else if (type === 'num') input = h('input', { type: 'number', value: v, min: 0, oninput: (e) => (sec[key] = Number(e.target.value)) });
+      else if (type === 'lines') { input = h('textarea', { rows: 3, style: { width: '100%', maxWidth: '520px' }, oninput: (e) => (sec[key] = e.target.value.split('\n').map((l) => l.trim()).filter(Boolean)) }); input.value = (v || []).join('\n'); }
       else if (type === 'list' || type === 'nums' || type === 'secrets') input = h('input', { type: 'text', value: (v || []).join(', '), oninput: (e) => {
         const parts = e.target.value.split(/[\s,]+/).filter(Boolean); sec[key] = type === 'nums' ? parts.map(Number).filter((n) => n > 0 && n < 65536) : parts; } });
       else input = h('input', { type: type === 'secret' ? 'password' : 'text', value: v, oninput: (e) => (sec[key] = e.target.value) });
@@ -791,9 +830,15 @@ function monitorBox(d) {
       cells.push(h('span', { class: cls, title: `${new Date(t).toLocaleString([], { hour: '2-digit', minute: '2-digit', day: 'numeric', month: 'short' })}: ${p ? `${p.ok}/${p.checks} ok${p.avg_rtt_ms != null ? `, ${p.avg_rtt_ms.toFixed(1)} ms` : ''}` : 'no checks'}` }));
     }
     const pct = (v) => v == null ? '–' : v.toFixed(v === 100 ? 0 : 2) + '%';
+    const mute = h('select', { onchange: async (e) => {
+      await api('/devices/' + d.id, { method: 'PATCH', body: JSON.stringify({ mute_minutes: Number(e.target.value) }) });
+      toast(Number(e.target.value) ? 'Alerts muted' : 'Alerts unmuted');
+    } }, [['0', a.muted_until ? 'Unmute' : 'Not muted'], ['60', 'Mute 1 hour'], ['480', 'Mute 8 hours'], ['1440', 'Mute 24 hours'], ['10080', 'Mute 7 days']]
+      .map(([v, t]) => h('option', { value: v }, t)));
     box.replaceChildren(
+      a.muted_until && h('div', { class: 'pill', style: { marginBottom: '6px' } }, '🔕 Alerts muted until ' + when(a.muted_until)),
       h('div', { class: 'row' }, a.state !== 'unknown' ? h('span', { class: 'pill' }, statusDot(a.state), a.state === 'up' ? 'Up' : 'Down', a.state_since ? ' since ' + ago(a.state_since).replace(' ago', '') : '') : h('span', { class: 'muted' }, 'Not checked yet'),
-        a.state === 'up' && a.last_rtt_ms != null && h('span', { class: 'muted' }, `${a.last_rtt_ms} ms`), h('span', { class: 'spacer' }), sel),
+        a.state === 'up' && a.last_rtt_ms != null && h('span', { class: 'muted' }, `${a.last_rtt_ms} ms`), h('span', { class: 'spacer' }), sel, mute),
       h('div', { class: 'avail', title: 'Last 24 hours' }, cells),
       h('div', { class: 'muted' }, `Availability: ${pct(a.uptime_24h)} last 24 h · ${pct(a.uptime_7d)} last 7 days`));
   })().catch((e) => box.replaceChildren(h('span', { class: 'muted' }, e.message)));
@@ -801,7 +846,8 @@ function monitorBox(d) {
 }
 
 const EVENT_LABEL = { device_down: 'Device down', device_up: 'Device up', new_device: 'New device', interface_down: 'Interface down',
-  interface_up: 'Interface up', exporter_silent: 'Exporter silent', exporter_resumed: 'Exporter resumed', inventory: 'Inventory', syslog: 'Syslog', trap: 'SNMP trap', test: 'Test' };
+  interface_up: 'Interface up', exporter_silent: 'Exporter silent', exporter_resumed: 'Exporter resumed', inventory: 'Inventory', syslog: 'Syslog', trap: 'SNMP trap', test: 'Test',
+  interface_high: 'Interface busy', interface_normal: 'Interface normal', traffic_high: 'High traffic', traffic_normal: 'Traffic normal' };
 async function events() {
   const kind = h('select', {}, h('option', { value: '' }, 'All events'), Object.entries(EVENT_LABEL).map(([k, v]) => h('option', { value: k }, v)));
   const sev = h('select', {}, [['', 'Any severity'], ['warning', 'Warning and above'], ['critical', 'Critical only']].map(([v, t]) => h('option', { value: v }, t)));
@@ -914,6 +960,54 @@ async function tools() {
     h('div', { class: 'card' }, h('h2', {}, 'Integrations'),
       h('p', {}, 'Prometheus: scrape ', h('span', { class: 'mono' }, location.origin + '/metrics'), ' (send the API token as a bearer token if one is set).'),
       h('p', {}, 'REST API: ', h('span', { class: 'mono' }, location.origin + '/api/v1/…'), ' — see docs/API.md.')));
+}
+
+// ---------- accounts ----------
+async function accountsPanel(box) {
+  box.style.display = 'block';
+  const st = await (await fetch('/api/v1/auth/status')).json();
+  const post = (path, body, method = 'POST') => api(path, { method, body: JSON.stringify(body || {}) });
+  if (!st.accounts) {
+    const u = h('input', { type: 'text', placeholder: 'admin', value: 'admin' }), p1 = h('input', { type: 'password', placeholder: 'Password (10+ characters)' });
+    const msg = h('div', { class: 'muted' });
+    box.append(h('h3', {}, 'Create the first administrator'),
+      h('p', { class: 'muted' }, 'Without accounts, anyone who can reach this dashboard can use it (on this machine only, unless a token is set). After the first account exists, everyone signs in; you can add read-only viewers.'),
+      h('div', { class: 'row' }, u, p1, h('button', { class: 'primary', onclick: async () => {
+        const r = await fetch('/api/v1/auth/setup', { method: 'POST', headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) }, body: JSON.stringify({ username: u.value, password: p1.value }) });
+        const b = await r.json().catch(() => ({}));
+        if (r.ok) { me = null; toast('Administrator created; you are signed in.'); route(); } else msg.textContent = b.error || r.statusText;
+      } }, 'Create')), msg);
+    return;
+  }
+  const users = h('div'), tokens = h('div'), audit = h('div'), newTok = h('div');
+  box.append(h('h3', {}, 'Users'), users, h('h3', {}, 'API tokens'), h('p', { class: 'muted' }, 'For scripts and Prometheus: send "Authorization: Bearer <token>". A token has its owner\'s role.'), newTok, tokens, h('h3', {}, 'Audit log'), audit);
+  async function load() {
+    try {
+      const list = await api('/users');
+      const nu = h('input', { type: 'text', placeholder: 'new user' }), np = h('input', { type: 'password', placeholder: 'password' });
+      const nr = h('select', {}, h('option', { value: 'viewer' }, 'viewer'), h('option', { value: 'admin' }, 'admin'));
+      users.replaceChildren(h('table', {}, h('thead', {}, h('tr', {}, ['User', 'Role', 'Last sign-in', ''].map((t) => h('th', {}, t)))),
+        h('tbody', {}, list.map((u) => h('tr', { class: u.disabled ? 'acked' : '' }, h('td', {}, u.username, u.disabled ? ' (disabled)' : ''),
+          h('td', {}, h('select', { onchange: async (e) => { try { await post('/users/' + u.id, { role: e.target.value }, 'PATCH'); toast('Role changed'); } catch (x) { toast(x.message); load(); } } },
+            ['admin', 'viewer'].map((r) => h('option', { value: r, selected: r === u.role }, r)))),
+          h('td', { class: 'muted' }, ago(u.last_login_ms)),
+          h('td', {}, h('button', { onclick: async () => { const pw = prompt(`New password for ${u.username} (10+ characters)`); if (pw) { try { await post('/users/' + u.id, { password: pw }, 'PATCH'); toast('Password set'); } catch (x) { toast(x.message); } } } }, 'Reset password'), ' ',
+            h('button', { onclick: async () => { try { await post('/users/' + u.id, { disabled: !u.disabled }, 'PATCH'); load(); } catch (x) { toast(x.message); } } }, u.disabled ? 'Enable' : 'Disable'), ' ',
+            h('button', { class: 'danger', onclick: async () => { if (confirm(`Delete ${u.username}?`)) { try { await api('/users/' + u.id, { method: 'DELETE' }); load(); } catch (x) { toast(x.message); } } } }, 'Delete')))))),
+        h('div', { class: 'row', style: { marginTop: '8px' } }, nu, np, nr, h('button', { onclick: async () => { try { await post('/users', { username: nu.value, password: np.value, role: nr.value }); load(); } catch (x) { toast(x.message); } } }, 'Add user')));
+      const log = await api('/audit?limit=100');
+      audit.replaceChildren(log.length ? h('table', {}, h('tbody', {}, log.map((a) => h('tr', {}, h('td', { class: 'muted', title: when(a.ts) }, ago(a.ts)), h('td', {}, a.actor), h('td', {}, a.action), h('td', { class: 'muted' }, a.detail, a.source_ip ? ` (${a.source_ip})` : '')))))
+        : h('div', { class: 'muted' }, 'Nothing recorded yet.'));
+    } catch (x) { users.replaceChildren(h('div', { class: 'muted' }, x.message)); }
+    const toks = await api('/auth/tokens?all=true').catch(() => []);
+    const tn = h('input', { type: 'text', placeholder: 'token name, e.g. prometheus' });
+    tokens.replaceChildren(h('div', { class: 'row' }, tn, h('button', { onclick: async () => {
+      try { const t = await post('/auth/tokens', { name: tn.value }); newTok.replaceChildren(h('div', { class: 'card', style: { borderColor: 'var(--warn)' } }, 'Copy this token now; it is not shown again: ', h('span', { class: 'mono' }, t.token))); load(); } catch (x) { toast(x.message); }
+    } }, 'Create token')),
+      toks.length ? h('table', {}, h('tbody', {}, toks.map((t) => h('tr', {}, h('td', {}, t.name), h('td', { class: 'mono muted' }, t.prefix + '…'), h('td', {}, t.username), h('td', { class: 'muted' }, 'used ' + ago(t.last_used_ms)),
+        h('td', {}, h('button', { class: 'danger', onclick: async () => { await api('/auth/tokens/' + t.id, { method: 'DELETE' }); load(); } }, 'Revoke')))))) : h('div', { class: 'muted' }, 'No API tokens.'));
+  }
+  load();
 }
 
 // ---------- prefs ----------

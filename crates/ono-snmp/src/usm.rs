@@ -3,8 +3,10 @@
 //! Implemented: password-to-key and key localization, HMAC-MD5-96,
 //! HMAC-SHA-96, HMAC-SHA-256-192 (usmHMAC192SHA256AuthProtocol), CBC-DES and
 //! CFB128-AES-128 privacy. Not implemented: 3DES, AES-192/256 and the key
-//! extension algorithms they need, and receiver-side time-window enforcement
-//! (the client trusts the time it learned from the agent's own reports).
+//! extension algorithms they need. The client trusts the time it learned
+//! from the agent's own reports; the time window is enforced by the
+//! notification receiver ([`crate::notify`]) for informs, where ONO is
+//! authoritative, plus a replay high-water mark for traps.
 
 use std::ops::Range;
 

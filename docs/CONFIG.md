@@ -43,6 +43,7 @@ allow = []                  # exporter IPs allowed to send; empty = any
 queue = 8192                # datagrams buffered between receiver and decoder
 extra_ports = [4739, 6343]  # also listen here (IPFIX, sFlow); every port accepts NetFlow v5/v9,
                             #   IPFIX and sFlow v5
+receive_buffer_kb = 4096     # UDP receive buffer per socket; the OS default (64 KiB) drops bursts
 
 [discovery]
 enabled = true
@@ -80,6 +81,9 @@ webhooks = []               # Slack / Teams / Discord / Mattermost incoming-webh
 ntfy = ""                   # phone push via ntfy, e.g. "https://ntfy.sh/my-network"
 exporter_silent_minutes = 15  # 0 = never report silent NetFlow exporters
 allow_local_destinations = false  # permit loopback/link-local webhook or ntfy targets
+interface_utilization_percent = 90  # monitored devices' ports at/above this % of speed; 0 = off
+traffic_threshold_mbps = 0  # device 5-minute average above this (flow data); 0 = off
+maintenance = []            # local-time quiet periods, e.g. ["sun 02:00-04:00", "daily 23:30-00:30"]
 
 [alerts.email]
 smtp_host = ""              # empty = no email
@@ -98,9 +102,20 @@ event_severity = 3          # messages at error (3) or worse also become events
 event_cooldown_minutes = 10 # at most one syslog event per sender per window
 
 [traps]
-enabled = true              # SNMPv2c traps/informs -> events and log lines
+enabled = true              # SNMPv1/v2c/v3 traps and v2c/v3 informs -> events and log lines
 listen = "0.0.0.0:162"      # privileged on Linux/FreeBSD; Windows' SNMP Trap service may hold it
-communities = []            # accepted communities; empty = any
+communities = []            # accepted v1/v2c communities; empty = any
+
+# SNMPv3 users for traps/informs; none = every SNMPv3 notification is rejected.
+# [[traps.v3]]
+# user = "ono"
+# auth_protocol = "sha"     # md5 | sha | sha256 | "" (noAuthNoPriv)
+# auth_password = "..."     # 8+ characters
+# priv_protocol = "aes"     # des | aes | "" (needs auth_protocol)
+# priv_password = "..."     # 8+ characters
+# engine_id = ""            # optional hex (5-32 bytes, "0x"/":" allowed): traps from this
+#                           #   user must come from that engine; same user may repeat
+#                           #   with different engine_ids (and passwords)
 
 # SNMPv3 users (authPriv). Tried after communities.
 # [[snmp.v3]]
@@ -110,6 +125,28 @@ communities = []            # accepted communities; empty = any
 # priv_protocol = "aes"     # des | aes
 # priv_password = "..."
 ```
+
+Trap reception (`[traps]`):
+
+- SNMPv1 Trap-PDUs are translated to the SNMPv2 form (RFC 3584 3.1), so they are interpreted
+  like v2c/v3 traps. The v1 agent-addr field is set by the sender and not authenticated: it
+  shows in the log line as `agent-addr=...`, but events and log lines belong to the UDP
+  source address.
+- SNMPv3 traps are authenticated with keys localized to the sender's engine ID (taken from
+  the message, or pinned with `engine_id`). The message's security level must match the
+  user's (authPriv user: authPriv only). Traps older than the newest one seen from that
+  engine by more than 150 s are rejected as replays.
+- SNMPv3 informs: ONO is the authoritative engine. Its engine ID is random at every start
+  (logged at startup) and boots is 1; senders discover it with the usual unknownEngineID
+  Report exchange, and a sender that cached it from before a restart re-discovers it the
+  same way. Informs outside the 150 s time window get a notInTimeWindow Report so the sender
+  resynchronises; accepted ones get an authenticated Response.
+- Unknown users, wrong passwords, decryption failures and security-level mismatches are
+  counted and dropped silently. A source with 20 such failures (or Reports) in a minute is
+  ignored for SNMPv3 for the rest of the minute. Datagrams over 16 KiB are dropped.
+- Counters (received per version, informs acknowledged, Reports sent, rejections by reason)
+  are kept by the receiver (`traps::TrapReceiver::stats`); `/api/status` currently shows only
+  the total `traps.received`.
 
 Over the API, `storage.path`, `server.cert` and `server.key` cannot be changed (edit the file);
 UNC/network paths are refused. On Windows the service restricts `%ProgramData%\ONO` to SYSTEM and

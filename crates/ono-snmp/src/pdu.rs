@@ -3,8 +3,8 @@
 use std::ops::Range;
 
 use crate::ber::{
-    DecodeError, Oid, Reader, Value, tag, write_constructed, write_int, write_octets, write_oid,
-    write_value,
+    DecodeError, Oid, Reader, Value, decode_value, tag, write_constructed, write_int, write_octets,
+    write_oid, write_tlv, write_value,
 };
 
 /// Upper bound on varbinds decoded from one PDU.
@@ -95,25 +95,23 @@ pub fn encode_pdu(out: &mut Vec<u8>, pdu: &Pdu) {
         write_int(o, i64::from(pdu.request_id));
         write_int(o, i64::from(pdu.error_status));
         write_int(o, i64::from(pdu.error_index));
-        write_constructed(o, tag::SEQUENCE, |l| {
-            for (oid, v) in &pdu.varbinds {
-                write_constructed(l, tag::SEQUENCE, |vb| {
-                    write_oid(vb, oid);
-                    write_value(vb, v);
-                });
-            }
-        });
+        encode_varbinds(o, &pdu.varbinds);
     });
 }
 
-pub(crate) fn decode_pdu(r: &mut Reader<'_>) -> Result<Pdu, DecodeError> {
-    let t = r.peek_tag()?;
-    let kind = PduType::from_tag(t)?;
-    let mut p = r.enter(t)?;
-    let request_id = p.int_i32()?;
-    let error_status = p.int_i32()?;
-    let error_index = p.int_i32()?;
-    let mut list = p.enter(tag::SEQUENCE)?;
+fn encode_varbinds(out: &mut Vec<u8>, varbinds: &[(Oid, Value)]) {
+    write_constructed(out, tag::SEQUENCE, |l| {
+        for (oid, v) in varbinds {
+            write_constructed(l, tag::SEQUENCE, |vb| {
+                write_oid(vb, oid);
+                write_value(vb, v);
+            });
+        }
+    });
+}
+
+fn decode_varbinds(r: &mut Reader<'_>) -> Result<Vec<(Oid, Value)>, DecodeError> {
+    let mut list = r.enter(tag::SEQUENCE)?;
     let mut varbinds = Vec::new();
     while !list.is_empty() {
         if varbinds.len() >= MAX_VARBINDS {
@@ -125,6 +123,17 @@ pub(crate) fn decode_pdu(r: &mut Reader<'_>) -> Result<Pdu, DecodeError> {
         vb.finish()?;
         varbinds.push((oid, value));
     }
+    Ok(varbinds)
+}
+
+pub(crate) fn decode_pdu(r: &mut Reader<'_>) -> Result<Pdu, DecodeError> {
+    let t = r.peek_tag()?;
+    let kind = PduType::from_tag(t)?;
+    let mut p = r.enter(t)?;
+    let request_id = p.int_i32()?;
+    let error_status = p.int_i32()?;
+    let error_index = p.int_i32()?;
+    let varbinds = decode_varbinds(&mut p)?;
     p.finish()?;
     Ok(Pdu {
         kind,
@@ -180,6 +189,153 @@ pub fn decode_community(buf: &[u8]) -> Result<CommunityMessage, DecodeError> {
         version,
         community,
         pdu,
+    })
+}
+
+// ------------------------------------------------------- SNMPv1 Trap-PDU
+
+/// Context-specific tag of the SNMPv1 Trap-PDU (RFC 1157 section 4.1.6).
+pub const TRAP_V1_TAG: u8 = 0xa4;
+
+/// `snmpTraps` (RFC 3418): generic trap N is `snmpTraps.(N + 1)`.
+const SNMP_TRAPS: [u32; 9] = [1, 3, 6, 1, 6, 3, 1, 1, 5];
+/// `sysUpTime.0`
+pub const SYS_UP_TIME_0: [u32; 9] = [1, 3, 6, 1, 2, 1, 1, 3, 0];
+/// `snmpTrapOID.0`
+pub const SNMP_TRAP_OID_0: [u32; 11] = [1, 3, 6, 1, 6, 3, 1, 1, 4, 1, 0];
+/// `snmpTrapEnterprise.0`
+pub const SNMP_TRAP_ENTERPRISE_0: [u32; 11] = [1, 3, 6, 1, 6, 3, 1, 1, 4, 3, 0];
+/// `snmpTrapAddress.0` (SNMP-COMMUNITY-MIB, RFC 3584)
+pub const SNMP_TRAP_ADDRESS_0: [u32; 10] = [1, 3, 6, 1, 6, 3, 18, 1, 3, 0];
+
+/// An SNMPv1 Trap-PDU (RFC 1157 section 4.1.6).
+///
+/// `agent_addr` is whatever the sender wrote; it is not authenticated and
+/// says nothing about where the datagram came from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrapV1 {
+    /// enterprise: sysObjectID of the sender (or the trap's MIB module).
+    pub enterprise: Oid,
+    /// agent-addr (NetworkAddress, i.e. IpAddress).
+    pub agent_addr: [u8; 4],
+    /// generic-trap, 0 (coldStart) ..= 6 (enterpriseSpecific).
+    pub generic_trap: u8,
+    /// specific-trap (non-negative; meaningful when `generic_trap` is 6).
+    pub specific_trap: u32,
+    /// time-stamp: the sender's sysUpTime, in hundredths of a second.
+    pub time_stamp: u32,
+    /// Variable bindings.
+    pub varbinds: Vec<(Oid, Value)>,
+}
+
+/// A decoded SNMPv1 message carrying a Trap-PDU.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrapV1Message {
+    /// Community string.
+    pub community: Vec<u8>,
+    /// The Trap-PDU.
+    pub trap: TrapV1,
+}
+
+impl TrapV1 {
+    /// The SNMPv2 `snmpTrapOID.0` value per RFC 3584 section 3.1 (2):
+    /// `snmpTraps.(generic-trap + 1)` for generic traps 0..=5, otherwise
+    /// `enterprise.0.specific-trap`.
+    pub fn trap_oid(&self) -> Result<Oid, DecodeError> {
+        if self.generic_trap < 6 {
+            let mut arcs = SNMP_TRAPS.to_vec();
+            arcs.push(u32::from(self.generic_trap) + 1);
+            Oid::new(&arcs)
+        } else {
+            self.enterprise.extend(&[0, self.specific_trap])
+        }
+    }
+
+    /// Translate to SNMPv2 notification varbinds (RFC 3584 section 3.1):
+    /// `sysUpTime.0` = time-stamp, `snmpTrapOID.0` as [`Self::trap_oid`],
+    /// the original varbinds, then `snmpTrapAddress.0` = agent-addr and
+    /// `snmpTrapEnterprise.0` = enterprise unless already present. The
+    /// community (`snmpTrapCommunity.0`) is deliberately not added: it is a
+    /// secret and these varbinds end up in logs.
+    pub fn to_v2_varbinds(&self) -> Result<Vec<(Oid, Value)>, DecodeError> {
+        let up = Oid::new(&SYS_UP_TIME_0)?;
+        let trap_oid = Oid::new(&SNMP_TRAP_OID_0)?;
+        let addr = Oid::new(&SNMP_TRAP_ADDRESS_0)?;
+        let ent = Oid::new(&SNMP_TRAP_ENTERPRISE_0)?;
+        let mut out = Vec::with_capacity(self.varbinds.len() + 4);
+        out.push((up, Value::TimeTicks(self.time_stamp)));
+        out.push((trap_oid, Value::ObjectId(self.trap_oid()?)));
+        out.extend(self.varbinds.iter().cloned());
+        if !self.varbinds.iter().any(|(o, _)| *o == addr) {
+            out.push((addr, Value::IpAddress(self.agent_addr)));
+        }
+        if !self.varbinds.iter().any(|(o, _)| *o == ent) {
+            out.push((ent, Value::ObjectId(self.enterprise.clone())));
+        }
+        Ok(out)
+    }
+}
+
+/// Encode an SNMPv1 Trap message (RFC 1157 sections 4 and 4.1.6).
+pub fn encode_v1_trap(community: &[u8], trap: &TrapV1) -> Vec<u8> {
+    let mut out = Vec::new();
+    write_constructed(&mut out, tag::SEQUENCE, |m| {
+        write_int(m, version::V1);
+        write_octets(m, community);
+        write_constructed(m, TRAP_V1_TAG, |p| {
+            write_oid(p, &trap.enterprise);
+            write_tlv(p, tag::IP_ADDRESS, &trap.agent_addr);
+            write_int(p, i64::from(trap.generic_trap));
+            write_int(p, i64::from(trap.specific_trap));
+            write_value(p, &Value::TimeTicks(trap.time_stamp));
+            encode_varbinds(p, &trap.varbinds);
+        });
+    });
+    out
+}
+
+/// Decode an SNMPv1 message carrying a Trap-PDU. Other PDU types give
+/// [`DecodeError::UnknownPduType`]; use [`decode_community`] for those.
+pub fn decode_v1_trap(buf: &[u8]) -> Result<TrapV1Message, DecodeError> {
+    let mut r = Reader::new(buf);
+    let mut m = r.enter(tag::SEQUENCE)?;
+    r.finish()?;
+    let v = m.int()?;
+    if v != version::V1 {
+        return Err(DecodeError::UnsupportedVersion(v));
+    }
+    let community = m.octets()?.to_vec();
+    let t = m.peek_tag()?;
+    if t != TRAP_V1_TAG {
+        return Err(DecodeError::UnknownPduType(t));
+    }
+    let mut p = m.enter(TRAP_V1_TAG)?;
+    m.finish()?;
+    let enterprise = p.oid()?;
+    let agent_addr =
+        <[u8; 4]>::try_from(p.expect(tag::IP_ADDRESS)?).map_err(|_| DecodeError::BadIpAddress)?;
+    let generic_trap = u8::try_from(p.int()?)
+        .ok()
+        .filter(|g| *g <= 6)
+        .ok_or(DecodeError::Malformed("generic-trap outside 0..=6"))?;
+    let specific_trap = u32::try_from(p.int()?)
+        .map_err(|_| DecodeError::Malformed("specific-trap out of range"))?;
+    let time_stamp = match decode_value(tag::TIMETICKS, p.expect(tag::TIMETICKS)?)? {
+        Value::TimeTicks(t) => t,
+        _ => return Err(DecodeError::Malformed("time-stamp")),
+    };
+    let varbinds = decode_varbinds(&mut p)?;
+    p.finish()?;
+    Ok(TrapV1Message {
+        community,
+        trap: TrapV1 {
+            enterprise,
+            agent_addr,
+            generic_trap,
+            specific_trap,
+            time_stamp,
+            varbinds,
+        },
     })
 }
 
