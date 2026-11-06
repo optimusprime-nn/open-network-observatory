@@ -23,13 +23,27 @@ pub struct Config {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Traps {
-    /// Receive SNMPv2c traps and informs.
+    /// Receive SNMPv1/v2c/v3 traps and informs.
     pub enabled: bool,
     /// UDP address; 162 needs privileges on Linux/FreeBSD, and on Windows the
     /// built-in "SNMP Trap" service may already hold it.
     pub listen: String,
-    /// Accepted communities; empty = any.
+    /// Accepted v1/v2c communities; empty = any.
     pub communities: Vec<String>,
+    /// Accepted SNMPv3 users; empty = SNMPv3 notifications are rejected.
+    pub v3: Vec<TrapV3>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default, deny_unknown_fields)]
+pub struct TrapV3 {
+    pub user: String,
+    pub auth_protocol: String,
+    pub auth_password: String,
+    pub priv_protocol: String,
+    pub priv_password: String,
+    /// Hex authoritative engine ID the sender's traps must carry; empty = any.
+    pub engine_id: String,
 }
 
 impl Default for Traps {
@@ -38,6 +52,7 @@ impl Default for Traps {
             enabled: true,
             listen: "0.0.0.0:162".into(),
             communities: Vec::new(),
+            v3: Vec::new(),
         }
     }
 }
@@ -427,6 +442,40 @@ impl Config {
                 self.traps.listen
             ));
         }
+        for (i, u) in self.traps.v3.iter().enumerate() {
+            if u.user.is_empty() || u.user.len() > 32 {
+                errors.push("traps.v3.user: 1 to 32 bytes".into());
+            }
+            if !["", "md5", "sha", "sha256"].contains(&u.auth_protocol.as_str()) {
+                errors.push(format!("traps.v3.auth_protocol: {}", u.auth_protocol));
+            }
+            if !["", "des", "aes"].contains(&u.priv_protocol.as_str()) {
+                errors.push(format!("traps.v3.priv_protocol: {}", u.priv_protocol));
+            }
+            if !u.priv_protocol.is_empty() && u.auth_protocol.is_empty() {
+                errors.push(format!("traps.v3 {}: privacy needs auth_protocol", u.user));
+            }
+            for (proto, pw) in [
+                (&u.auth_protocol, &u.auth_password),
+                (&u.priv_protocol, &u.priv_password),
+            ] {
+                if !proto.is_empty() && pw.len() < 8 {
+                    errors.push(format!("traps.v3 {}: passwords need 8+ characters", u.user));
+                }
+            }
+            if !u.engine_id.is_empty() && crate::traps::parse_engine_id(&u.engine_id).is_none() {
+                errors.push(format!(
+                    "traps.v3.engine_id: 5 to 32 bytes of hex: {}",
+                    u.engine_id
+                ));
+            }
+            if self.traps.v3[..i]
+                .iter()
+                .any(|o| o.user == u.user && o.engine_id == u.engine_id)
+            {
+                errors.push(format!("traps.v3: duplicate user {}", u.user));
+            }
+        }
         if self.syslog.event_severity > 7 {
             errors.push("syslog.event_severity: 0..=7".into());
         }
@@ -525,6 +574,10 @@ impl Config {
         hide(&mut c.alerts.email.password);
         c.snmp.communities.iter_mut().for_each(hide);
         c.traps.communities.iter_mut().for_each(hide);
+        for u in &mut c.traps.v3 {
+            hide(&mut u.auth_password);
+            hide(&mut u.priv_password);
+        }
         for u in &mut c.snmp.v3 {
             hide(&mut u.auth_password);
             hide(&mut u.priv_password);
@@ -548,6 +601,17 @@ impl Config {
         for (i, c) in self.traps.communities.iter_mut().enumerate() {
             if let Some(old) = current.traps.communities.get(i) {
                 keep(c, old);
+            }
+        }
+        for u in &mut self.traps.v3 {
+            if let Some(old) = current
+                .traps
+                .v3
+                .iter()
+                .find(|o| o.user == u.user && o.engine_id == u.engine_id)
+            {
+                keep(&mut u.auth_password, &old.auth_password);
+                keep(&mut u.priv_password, &old.priv_password);
             }
         }
         for (i, w) in self.alerts.webhooks.iter_mut().enumerate() {

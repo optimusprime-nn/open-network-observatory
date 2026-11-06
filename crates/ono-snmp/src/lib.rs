@@ -6,6 +6,8 @@
 //! * [`mib`]: typed walkers (system, interfaces, addresses, ARP, LLDP, CDP,
 //!   FDB) and a device-kind heuristic.
 //! * [`probe`]: try a list of credentials against one host.
+//! * [`notify`]: socket-independent trap/inform receiver (SNMPv1 Trap-PDU,
+//!   SNMPv2c, SNMPv3 USM with engine discovery for informs).
 //!
 //! See the crate README for what has and has not been tested against real
 //! devices.
@@ -14,6 +16,7 @@ pub mod ber;
 mod client;
 mod error;
 pub mod mib;
+pub mod notify;
 pub mod pdu;
 pub mod usm;
 
