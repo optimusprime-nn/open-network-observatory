@@ -184,7 +184,7 @@ impl fmt::Debug for Client {
 /// Unpredictable 64-bit seed. std's `RandomState` keys come from the OS
 /// random source (e.g. BCryptGenRandom, getrandom); mixing in the clock
 /// keeps successive clients distinct.
-fn seed() -> u64 {
+pub(crate) fn seed() -> u64 {
     use std::hash::{BuildHasher, Hasher};
     let t = SystemTime::now()
         .duration_since(UNIX_EPOCH)
