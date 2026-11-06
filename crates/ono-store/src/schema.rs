@@ -265,6 +265,22 @@ CREATE TABLE report_runs(
 ) WITHOUT ROWID;
 "#,
     ),
+    (
+        5,
+        r#"
+-- Single sign-on: an identity provider's (issuer, subject) pair owns one
+-- account. Accounts are never linked by user name or email.
+CREATE TABLE user_identities(
+    issuer TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_ms INTEGER NOT NULL,
+    last_login_ms INTEGER,
+    PRIMARY KEY(issuer, subject)
+) WITHOUT ROWID;
+CREATE INDEX user_identities_user ON user_identities(user_id);
+"#,
+    ),
 ];
 
 /// FNV-1a: stable across Rust versions, enough to detect edits.

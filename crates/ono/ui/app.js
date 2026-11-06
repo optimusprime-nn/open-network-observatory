@@ -75,9 +75,27 @@ async function signIn() {
   let st;
   try { st = await (await fetch('/api/v1/auth/status', { headers: token ? { Authorization: 'Bearer ' + token } : {} })).json(); } catch (_) { return; }
   if (st.authenticated) { me = st; return; }
-  if (st.accounts) loginForm(); else askToken();
+  if (st.accounts || st.sso) loginForm(st); else askToken();
 }
-function loginForm() {
+const SSO_ERRORS = {
+  off: 'Single sign-on is not turned on.',
+  provider: 'The identity provider could not be reached or refused the request. The ONO log has details.',
+  expired: 'That sign-in took too long or was already used. Try again.',
+  browser: 'The sign-in finished in a different browser session than it started. Try again.',
+  token: "The identity provider's answer could not be verified. The ONO log has details.",
+  nogroup: 'Your account is not in a group that may use ONO. Ask an administrator.',
+  noaccount: 'There is no ONO account for you yet. Ask an administrator.',
+  disabled: 'Your ONO account is disabled.',
+  denied: 'The identity provider did not allow the sign-in.',
+  config: 'Single sign-on is not completely set up (client secret). The ONO log has details.',
+};
+function ssoError() {
+  const code = new URLSearchParams(location.search).get('sso');
+  if (!code) return '';
+  try { history.replaceState(null, '', location.pathname + location.hash); } catch (_) { /* ignore */ }
+  return SSO_ERRORS[code] || 'Single sign-on failed. Try again.';
+}
+function loginForm(st = {}) {
   const m = $('#modal');
   if (!m.hidden) return;
   const user = h('input', { type: 'text', placeholder: 'User name', autocomplete: 'username', style: { width: '100%', marginBottom: '8px' } });
@@ -89,9 +107,13 @@ function loginForm() {
     const b = await r.json().catch(() => ({}));
     if (r.ok) { m.hidden = true; token = ''; try { localStorage.removeItem('ono.token'); } catch (_) {} route(); footer(); } else msg.textContent = b.error || r.statusText;
   };
-  m.replaceChildren(h('div', { class: 'box' }, h('h2', {}, 'Sign in to ONO'), user, pw, msg,
-    h('div', { class: 'row', style: { marginTop: '12px', justifyContent: 'flex-end' } }, h('button', { class: 'primary', onclick: go }, 'Sign in'))));
-  m.hidden = false; user.focus();
+  const failed = ssoError();
+  if (failed) { msg.textContent = failed; msg.style.color = 'var(--bad)'; }
+  const sso = st.sso && h('div', {}, h('button', { class: 'primary', style: { width: '100%', marginBottom: '12px' }, onclick: () => { location.href = '/api/v1/auth/oidc/start'; } }, st.sso.label),
+    h('div', { class: 'muted', style: { textAlign: 'center', marginBottom: '8px' } }, 'or with an ONO account'));
+  m.replaceChildren(h('div', { class: 'box' }, h('h2', {}, 'Sign in to ONO'), sso, user, pw, msg,
+    h('div', { class: 'row', style: { marginTop: '12px', justifyContent: 'flex-end' } }, h('button', { class: st.sso ? '' : 'primary', onclick: go }, 'Sign in'))));
+  m.hidden = false; if (!st.sso) user.focus();
   pw.addEventListener('keydown', (e) => e.key === 'Enter' && go());
 }
 async function signOut() {
@@ -874,6 +896,16 @@ const FIELDS = {
   reports: [['schedules', 'lines', 'Send a summary report', 'One per line, local time: "daily 08:00", "mon 07:30", "weekdays 18:00". Each report covers the time since the previous one.'],
     ['email', 'bool', 'By email', 'To the recipients under Email'], ['webhooks', 'bool', 'To the webhooks', 'A text summary plus the full report as JSON'], ['ntfy', 'bool', 'To ntfy', 'A one-line summary']],
   accounts: 'custom',
+  oidc: [['enabled', 'bool', 'Single sign-on', 'OpenID Connect: authentik, Keycloak, Microsoft Entra ID, Okta, Google and others. Local accounts keep working as the emergency way in.'],
+    ['issuer', 'text', 'Issuer URL', 'Exactly as the provider shows it, e.g. https://sso.example.com/application/o/ono/ (authentik)'],
+    ['client_id', 'text', 'Client ID'], ['client_secret_file', 'text', 'Client secret file', 'Path of a file that holds only the secret (preferred). Set it in the config file; it cannot be changed here.'],
+    ['client_secret', 'secret', 'Client secret', 'Used only when no file is set'],
+    ['redirect_url', 'text', 'Redirect URL', 'Register exactly this with the provider: ' + location.origin + '/api/v1/auth/oidc/callback (use the address people open ONO at)'],
+    ['scopes', 'list', 'Scopes', 'openid is required; the groups must be in the ID token'], ['groups_claim', 'text', 'Groups claim'],
+    ['admin_groups', 'list', 'Administrator groups', 'Exact group names; members are administrators'],
+    ['viewer_groups', 'list', 'Viewer groups', 'Members are read-only viewers. Users in none of the groups are refused.'],
+    ['create_users', 'bool', 'Create accounts on first sign-in', 'Off = only users who have signed in before'],
+    ['session_hours', 'num', 'Session length (hours)'], ['button_label', 'text', 'Button text']],
   backup: 'custom',
   server: [['listen', 'text', 'Dashboard address', 'Use 0.0.0.0:8787 to allow other machines (a token is then required); restart required'], ['token', 'secret', 'Access token'],
     ['tls', 'bool', 'HTTPS', 'Serve the dashboard over HTTPS; restart required'], ['cert', 'text', 'Certificate file (PEM)', 'blank = generate a self-signed certificate next to the config file'], ['key', 'text', 'Private key file (PEM)']],
@@ -889,7 +921,7 @@ async function settings() {
       h('label', { class: 'pill' }, 'Theme ', h('select', { onchange: (e) => { store.set('ono.theme', e.target.value); applyTheme(); } },
         ['auto', 'light', 'dark'].map((t) => h('option', { value: t, selected: (store.get('ono.theme') || 'auto') === t }, t)))))));
   function render() {
-    tabBar.replaceChildren(...Object.keys(FIELDS).map((t) => h('button', { class: t === tab ? 'on' : '', onclick: () => { tab = t; render(); } }, ({ snmp: 'SNMP', netflow: 'NetFlow', 'alerts.email': 'Email', accounts: 'Accounts', backup: 'Backup' })[t] || t[0].toUpperCase() + t.slice(1))));
+    tabBar.replaceChildren(...Object.keys(FIELDS).map((t) => h('button', { class: t === tab ? 'on' : '', onclick: () => { tab = t; render(); } }, ({ snmp: 'SNMP', netflow: 'NetFlow', 'alerts.email': 'Email', accounts: 'Accounts', oidc: 'Single sign-on', backup: 'Backup' })[t] || t[0].toUpperCase() + t.slice(1))));
     if (tab === 'alerts' || tab === 'alerts.email') {
       const out = h('div', { class: 'help', style: { gridColumn: '1 / -1' } });
       queueMicrotask(() => form.append(h('div', { style: { gridColumn: '1 / -1' }, class: 'row' },
@@ -1165,7 +1197,7 @@ async function accountsPanel(box) {
       const nu = h('input', { type: 'text', placeholder: 'new user' }), np = h('input', { type: 'password', placeholder: 'password' });
       const nr = h('select', {}, h('option', { value: 'viewer' }, 'viewer'), h('option', { value: 'admin' }, 'admin'));
       users.replaceChildren(h('table', {}, h('thead', {}, h('tr', {}, ['User', 'Role', 'Last sign-in', ''].map((t) => h('th', {}, t)))),
-        h('tbody', {}, list.map((u) => h('tr', { class: u.disabled ? 'acked' : '' }, h('td', {}, u.username, u.disabled ? ' (disabled)' : ''),
+        h('tbody', {}, list.map((u) => h('tr', { class: u.disabled ? 'acked' : '' }, h('td', {}, u.username, u.disabled ? ' (disabled)' : '', u.sso ? h('span', { class: 'pill tag', title: "Signs in with single sign-on; the role is set from the provider's groups at each sign-in", style: { marginLeft: '6px' } }, 'SSO') : ''),
           h('td', {}, h('select', { onchange: async (e) => { try { await post('/users/' + u.id, { role: e.target.value }, 'PATCH'); toast('Role changed'); } catch (x) { toast(x.message); load(); } } },
             ['admin', 'viewer'].map((r) => h('option', { value: r, selected: r === u.role }, r)))),
           h('td', { class: 'muted' }, ago(u.last_login_ms)),

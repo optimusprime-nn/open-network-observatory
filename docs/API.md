@@ -36,7 +36,9 @@ values are Unix milliseconds (UTC). Counters are unsigned; values that were not 
 | GET | `/api/v1/overview` | inventory, traffic and alert counts, monitored devices that are down |
 | POST | `/api/v1/discovery/run` | start a discovery pass now (`{networks?:[...]}`); 202 |
 | GET | `/api/v1/discovery/status` | running/idle, progress, last run |
-| GET | `/api/v1/auth/status` | `{accounts, authenticated, user, role, via}` — no auth required |
+| GET | `/api/v1/auth/status` | `{accounts, authenticated, user, role, via, sso}` — no auth required; `sso` is `{label}` when single sign-on is on, else null |
+| GET | `/api/v1/auth/oidc/start` | browser: redirect to the identity provider (sets a 5-minute browser-binding cookie) |
+| GET | `/api/v1/auth/oidc/callback` | browser: the provider returns here; on success sets the session cookie and redirects to `/#/overview`, otherwise to `/?sso=<reason>` (`nogroup`, `noaccount`, `disabled`, `denied`, `expired`, `browser`, `token`, `provider`, `config`) |
 | POST | `/api/v1/auth/setup` | `{username, password}` first administrator; only while no account exists, from this machine or with the config token |
 | POST | `/api/v1/auth/login` | `{username, password}` → session cookie (HttpOnly, SameSite=Strict); 5 failures per 5 min per IP/user → 429 |
 | POST | `/api/v1/auth/logout` | end the session |
@@ -44,7 +46,7 @@ values are Unix milliseconds (UTC). Counters are unsigned; values that were not 
 | POST | `/api/v1/auth/password` | `{current, new}`; ends all of the user's sessions |
 | GET/POST | `/api/v1/auth/tokens` | list (`?all=true` for admins) / create `{name}` → token shown once |
 | DELETE | `/api/v1/auth/tokens/{id}` | revoke |
-| GET/POST | `/api/v1/users` | admin: list / create `{username, password, role}` |
+| GET/POST | `/api/v1/users` | admin: list (each with `sso: true` when bound to a sign-on identity) / create `{username, password, role}` |
 | PATCH/DELETE | `/api/v1/users/{id}` | admin: `{role, disabled, password}` / delete (not the last admin, not yourself) |
 | GET | `/api/v1/audit` | admin: sign-ins, account, token, config and device changes, bulk edits, imports, backup downloads |
 | POST | `/api/v1/devices/{id}/scan` | `{range: "top" \| "1-1024"}` TCP scan; records services |

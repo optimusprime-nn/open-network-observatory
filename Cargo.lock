@@ -1233,6 +1233,7 @@ dependencies = [
  "ono-snmp",
  "ono-store",
  "rcgen",
+ "ring",
  "rustls",
  "serde",
  "serde_json",

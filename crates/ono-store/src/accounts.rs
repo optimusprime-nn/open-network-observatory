@@ -41,9 +41,10 @@ pub struct AuditRow {
     pub source_ip: Option<String>,
 }
 
-const USER_COLS: &str = "id, username, password_hash, role, disabled, created_ms, last_login_ms";
+pub(crate) const USER_COLS: &str =
+    "id, username, password_hash, role, disabled, created_ms, last_login_ms";
 
-fn user(r: &rusqlite::Row) -> rusqlite::Result<UserRow> {
+pub(crate) fn user(r: &rusqlite::Row) -> rusqlite::Result<UserRow> {
     Ok(UserRow {
         id: r.get(0)?,
         username: r.get(1)?,
