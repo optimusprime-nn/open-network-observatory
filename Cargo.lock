@@ -1246,6 +1246,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "ono-bench"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "libc",
+ "ono-core",
+ "ono-store",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "socket2",
+ "tempfile",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "ono-core"
 version = "0.1.0"
 
