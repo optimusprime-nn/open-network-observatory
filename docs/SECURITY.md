@@ -18,6 +18,8 @@ What protects what:
 | Untrusted input | Parsers use checked offsets and bounded caches; every decoder is mutation-fuzzed in the unit tests; syslog/trap receivers survive a parser panic. |
 | Local users | Windows: `%ProgramData%\ONO` is restricted to SYSTEM and Administrators at install and at each service start. Unix: config and TLS key are written mode 0600; FreeBSD package uses root:ono 0640/0750. |
 | Storage | All SQL values are bound parameters; formatted SQL fragments are compile-time constants. Tables are bounded by retention and size limits. |
+| Backups | The database (password hashes, inventory, flows, audit log) is downloadable by administrators only; each download is audited. The snapshot is written next to the database inside the protected state directory, streamed, then deleted. `ono restore` verifies integrity and schema version, refuses while the database is open, and keeps the previous file. |
+| Exports and reports | CSV cells a spreadsheet would run as a formula (leading `=`, `+`, `-`, `@`) are prefixed with `'`. HTML reports escape all network-supplied text and contain no script or external resources. Imports are validated completely before anything is written. |
 
 Not provided: single sign-on (LDAP/OIDC), per-device permissions, HTTPS by default (enable `[server] tls`;
 the UI warns on plain HTTP from another machine), SNMPv3 USM receive-side time-window checks

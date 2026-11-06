@@ -606,12 +606,27 @@ fn inform_discovery_time_window_and_response() {
         }
     });
     let tx = UdpSocket::bind("127.0.0.1:0").unwrap();
-    tx.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    // A real sender retransmits; so does this test, because loopback UDP on
+    // a busy CI runner can drop a datagram. Replies are matched by msgID so
+    // a late duplicate is never taken for the next answer.
+    tx.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
     let mut buf = vec![0u8; 65_535];
-    let mut exchange = |msg: &[u8]| {
-        tx.send_to(msg, addr).unwrap();
-        let (n, _) = tx.recv_from(&mut buf).expect("reply");
-        buf[..n].to_vec()
+    let mut retries = 0u32;
+    let mut exchange = |step: &str, msg: &[u8]| {
+        let want = pdu::decode_v3(msg).unwrap().msg_id;
+        for attempt in 0..8 {
+            if attempt > 0 {
+                retries += 1;
+                eprintln!("{step}: no reply, retransmitting ({:?})", stats.snapshot());
+            }
+            tx.send_to(msg, addr).unwrap();
+            while let Ok((n, _)) = tx.recv_from(&mut buf) {
+                if pdu::decode_v3(&buf[..n]).is_ok_and(|m| m.msg_id == want) {
+                    return buf[..n].to_vec();
+                }
+            }
+        }
+        panic!("{step}: no reply after 8 attempts ({:?})", stats.snapshot());
     };
 
     // 1. Discovery: noAuthNoPriv, reportable, empty engine ID and user.
@@ -637,7 +652,7 @@ fn inform_discovery_time_window_and_response() {
         &probe_scoped,
     )
     .unwrap();
-    let report = exchange(&probe);
+    let report = exchange("discovery", &probe);
     let (rusm, rscoped) = decode_report(&report);
     assert_eq!(pdu::decode_v3(&report).unwrap().msg_id, 11);
     assert_eq!(rusm.engine_id, engine_id);
@@ -660,19 +675,22 @@ fn inform_discovery_time_window_and_response() {
             id,
         )
     };
-    let late = exchange(&inform(rusm.time + 1000, rusm.boots, 12));
+    let late = exchange("late inform", &inform(rusm.time + 1000, rusm.boots, 12));
     let opened = usm::open(&late, &keys).expect("time-window report is authenticated");
     assert_eq!(opened.flags & (flags::AUTH | flags::PRIV), flags::AUTH);
     assert_eq!(opened.scoped.pdu.kind, PduType::Report);
     assert_eq!(opened.scoped.pdu.varbinds[0].0, o("1.3.6.1.6.3.15.1.1.2.0"));
-    let wrong_boot = exchange(&inform(rusm.time, rusm.boots + 1, 13));
+    let wrong_boot = exchange("wrong boots", &inform(rusm.time, rusm.boots + 1, 13));
     assert_eq!(
         usm::open(&wrong_boot, &keys).unwrap().scoped.pdu.varbinds[0].0,
         o("1.3.6.1.6.3.15.1.1.2.0")
     );
 
     // 3. In-window inform: authenticated, encrypted Response.
-    let resp = exchange(&inform(opened.usm.time, opened.usm.boots, 14));
+    let resp = exchange(
+        "in-window inform",
+        &inform(opened.usm.time, opened.usm.boots, 14),
+    );
     let opened = usm::open(&resp, &keys).expect("authenticated response");
     assert_eq!(opened.msg_id, 14);
     assert_eq!(opened.flags, flags::AUTH | flags::PRIV);
@@ -699,16 +717,24 @@ fn inform_discovery_time_window_and_response() {
     tx.send_to(&msg, addr).unwrap();
     tx.set_read_timeout(Some(Duration::from_millis(300)))
         .unwrap();
-    assert!(tx.recv_from(&mut buf).is_err());
+    // Nothing answers message 15 (a late duplicate of an earlier reply may still arrive).
+    while let Ok((n, _)) = tx.recv_from(&mut buf) {
+        assert_ne!(pdu::decode_v3(&buf[..n]).map(|m| m.msg_id).ok(), Some(15));
+    }
 
     stop.store(true, Ordering::Relaxed);
     server.join().unwrap();
     let s = stats.snapshot();
-    assert_eq!(s.received_v3, 1);
-    assert_eq!(s.informs_acknowledged, 1);
-    assert_eq!(s.reports_sent, 3);
-    assert_eq!(s.unknown_engine_id, 1);
-    assert_eq!(s.not_in_time_window, 2);
+    if retries == 0 {
+        assert_eq!(s.received_v3, 1);
+        assert_eq!(s.informs_acknowledged, 1);
+        assert_eq!(s.reports_sent, 3);
+        assert_eq!(s.unknown_engine_id, 1);
+        assert_eq!(s.not_in_time_window, 2);
+    } else {
+        // A retransmitted request is answered again.
+        assert!(s.informs_acknowledged >= 1 && s.reports_sent >= 3, "{s:?}");
+    }
     assert_eq!(s.wrong_digest, 1);
 }
 

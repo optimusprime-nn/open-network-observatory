@@ -122,3 +122,6 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
   #global-search { width: 140px; } .two { grid-template-columns: 1fr; } .form { grid-template-columns: 1fr; } .form .help { grid-column: 1; }
   .map-tools { max-width: calc(100% - 28px); }
 }
+.pill.tag { background: transparent; border: 1px solid var(--line); color: var(--muted); margin-left: 4px; }
+.bulk { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 10px; margin-bottom: 10px; border: 1px solid var(--accent); border-radius: 10px; background: var(--panel-2); }
+tr.picked td { background: var(--panel-2); }

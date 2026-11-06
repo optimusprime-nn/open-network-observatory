@@ -3,6 +3,7 @@
 
 mod auth;
 mod config;
+mod csv;
 mod demo;
 mod discovery;
 mod identify;
@@ -10,6 +11,7 @@ mod log;
 mod metrics;
 mod monitor;
 mod net;
+mod reports;
 #[cfg(windows)]
 mod service;
 mod snmp;
@@ -19,6 +21,7 @@ mod tools;
 mod traps;
 mod web;
 mod web_auth;
+mod web_inventory;
 
 use clap::{Parser, Subcommand};
 use config::Config;
@@ -136,6 +139,17 @@ enum Cmd {
         #[command(subcommand)]
         action: UserAction,
     },
+    /// Write a consistent copy of the database (safe while the service runs)
+    Backup {
+        /// Output file; must not exist. Default: ono-backup-<date>.db here.
+        out: Option<PathBuf>,
+    },
+    /// Replace the database with a backup (stop the service first). The
+    /// current database is kept as <name>.before-restore.
+    Restore {
+        /// Backup file written by `ono backup` or downloaded from Settings
+        file: PathBuf,
+    },
     /// Validate the config file and print the effective settings
     CheckConfig,
     /// Write a config file with all defaults (does not overwrite)
@@ -225,6 +239,31 @@ fn main() -> ExitCode {
         ),
         Some(Cmd::Demo { listen, no_open }) => run_demo(listen, !no_open),
         Some(Cmd::User { action }) => user_cmd(&config_path, action),
+        Some(Cmd::Backup { out }) => Config::load(&config_path).and_then(|cfg| {
+            let out = out.unwrap_or_else(|| {
+                PathBuf::from(format!(
+                    "ono-backup-{}.db",
+                    chrono::Local::now().format("%Y%m%d-%H%M")
+                ))
+            });
+            ono_store::backup_database(&cfg.db_path(&config_path), &out)
+                .and_then(|()| ono_store::verify_backup(&out))
+                .map(|v| println!("wrote {} (schema {v})", out.display()))
+                .map_err(|e| e.to_string())
+        }),
+        Some(Cmd::Restore { file }) => Config::load(&config_path).and_then(|cfg| {
+            let db = cfg.db_path(&config_path);
+            ono_store::restore_database(&file, &db)
+                .map(|v| {
+                    println!(
+                        "restored {} into {} (schema {v}); the previous database is {}",
+                        file.display(),
+                        db.display(),
+                        db.with_extension("before-restore").display()
+                    );
+                })
+                .map_err(|e| e.to_string())
+        }),
         Some(Cmd::CheckConfig) => Config::load(&config_path).map(|c| {
             println!("# {} is valid", config_path.display());
             println!(
@@ -458,6 +497,7 @@ pub(crate) fn serve(
     let config = Arc::new(RwLock::new(cfg.clone()));
     let discovery = discovery::Engine::spawn(config.clone(), store.clone(), shutdown.clone());
     monitor::spawn(config.clone(), store.clone(), shutdown.clone());
+    reports::spawn(config.clone(), store.clone(), shutdown.clone());
     let traps_rx = if cfg.traps.enabled {
         match traps::start(&cfg.traps, store.clone(), shutdown.clone()) {
             Ok(r) => Some(r),

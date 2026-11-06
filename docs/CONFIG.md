@@ -94,6 +94,13 @@ password = ""
 from = ""                   # e.g. "ONO <ono@example.com>"
 to = []
 
+[reports]
+schedules = []              # local-time summary reports, e.g. ["daily 08:00", "mon 07:30"];
+                            #   each covers the time since the previous scheduled day
+email = true                # to [alerts.email] recipients (HTML with a text part)
+webhooks = false            # text summary + full report JSON to [alerts] webhooks
+ntfy = false                # one-line summary to the [alerts] ntfy topic
+
 [syslog]
 enabled = true
 listen = "0.0.0.0:514"      # needs privileges on Linux/FreeBSD; use e.g. 0.0.0.0:5514 there

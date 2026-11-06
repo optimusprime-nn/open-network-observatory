@@ -10,15 +10,16 @@ All dates are intentionally unset. Capacity figures are targets until supported 
 | 1. Collector correctness and bounded ingestion | Implemented with synthetic fixtures, mutation fuzzing and loopback tests; soak/load tests not yet run |
 | 2. SQLite persistence | Implemented (schema v1, batched writer, rollups, retention, size budget); crash-recovery and disk-full tests open |
 | 3. Inventory and correlation | Implemented: MAC/name/address identity, address history, LLDP/CDP/FDB/ARP links, SNMP polling |
-| 4. API and dashboard | Implemented: REST API with optional token, embedded dashboard and network map; TLS and user accounts open |
+| 4. API and dashboard | Implemented: REST API, embedded dashboard and network map, HTTPS, user accounts |
 | 5. FreeBSD and OPNsense | rc.d, pkg and OPNsense plugin written and built in CI; appliance testing open |
-| 6. Scale and more protocols | NetFlow v5, IPFIX and sFlow v5 implemented (see docs/PROTOCOLS.md); benchmarks open |
+| 6. Scale and more protocols | NetFlow v5, IPFIX and sFlow v5 implemented (see docs/PROTOCOLS.md); loopback benchmarks in docs/BENCHMARKS.md; real-hardware soak open |
+| 7. Monitoring, alerts, logs | Implemented: availability checks, events, webhook/ntfy/email delivery, syslog and SNMP v1/v2c/v3 traps, device fingerprinting, dashboard HTTPS |
 | 8. Accounts and alert rules | Implemented: users/roles/API tokens/audit log; utilization and traffic thresholds; mute and maintenance windows |
-| 7. Monitoring, alerts, logs | Implemented: availability checks, events, webhook/ntfy delivery, syslog and SNMPv2c traps, device fingerprinting, dashboard HTTPS |
+| 9. Operations | Implemented: sites and tags, bulk edit, CSV import/export, summary reports (on demand and scheduled), database backup and restore |
 
-Next candidates: LDAP/OIDC sign-in, per-site/group views, scheduled reports, config backup
-of switches, multi-collector federation, user accounts, generated third-party notices in
-releases, a measured load test with `ono generate`.
+Next candidates: LDAP/OIDC sign-in, configuration backup of switches and routers,
+multi-collector federation, per-site permissions, generated third-party notices in releases,
+soak tests on real exporters and on an OPNsense appliance.
 
 ## 0. Establish the imported development baseline
 
@@ -63,7 +64,7 @@ Acceptance: fixtures demonstrate that address reassignment and multiple addresse
 - Decide API versioning, authentication, remote transport protection and query limits.
 - Add device, conversation and collector-health views; show sampling and collection gaps.
 
-Acceptance: API tests cover authorization, range limits and empty data; UI displays measured timestamps, units and data freshness. Target 1â€“5 second updates only where measured ingestion permits.
+Acceptance: API tests cover authorization, range limits and empty data; UI displays measured timestamps, units and data freshness. Target 1–5 second updates only where measured ingestion permits.
 
 ## 5. FreeBSD and OPNsense
 
