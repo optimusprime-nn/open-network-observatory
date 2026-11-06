@@ -33,6 +33,8 @@ pub struct App {
     pub syslog_received: Option<Arc<std::sync::atomic::AtomicU64>>,
     /// Traps received, when the trap listener is running.
     pub traps_received: Option<Arc<std::sync::atomic::AtomicU64>>,
+    /// The trap receiver, for detailed counters and its SNMPv3 engine ID.
+    pub traps: Option<crate::traps::TrapReceiver>,
     /// Lower-case host names accepted in Host/Origin headers.
     pub allowed_hosts: Vec<String>,
     /// CSP frame-ancestors source list ("'none'" by default).
@@ -367,6 +369,8 @@ async fn stats(State(app): State<Shared>) -> ApiResult {
         "traps": {
             "running": app.traps_received.is_some(),
             "received": app.traps_received.as_ref().map(|c| c.load(std::sync::atomic::Ordering::Relaxed)),
+            "stats": app.traps.as_ref().map(|t| t.stats()),
+            "engine_id": app.traps.as_ref().map(|t| t.engine_id.clone()),
         },
         "restart_pending": app.restart_pending.lock().map(|v| v.clone()).unwrap_or_default(),
         "uptime_s": app.started.elapsed().as_secs(),

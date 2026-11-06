@@ -21,7 +21,7 @@ What protects what:
 
 Not provided: single sign-on (LDAP/OIDC), per-device permissions, HTTPS by default (enable `[server] tls`;
 the UI warns on plain HTTP from another machine), SNMPv3 USM receive-side time-window checks
-(ONO is only an SNMP client), authenticated syslog/traps (use `allow` lists).
+for requests ONO sends (it is the client there), authenticated syslog (use `allow` lists). SNMP traps: v1/v2c are filtered by community; v3 traps/informs are authenticated (and decrypted) per configured USM user, with a 150 s window, bounded key cache and per-source failure budget.
 
 ## Audit, November 5, 2026
 
