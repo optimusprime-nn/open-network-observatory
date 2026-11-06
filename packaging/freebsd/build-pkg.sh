@@ -73,6 +73,11 @@ install -m 0555 "${here}/ono" "${stage}${prefix}/etc/rc.d/ono"
 install -m 0640 "${here}/ono.toml.sample" "${stage}${prefix}/etc/ono/ono.toml.sample"
 install -m 0444 "${root}/LICENSE" "${root}/NOTICE" "${stage}${prefix}/share/doc/ono/"
 install -m 0444 "${here}/README.md" "${stage}${prefix}/share/doc/ono/README.FreeBSD.md"
+# Licenses of the crates compiled into the binary (needs python3 and cargo).
+host=$(rustc -vV | sed -n 's/^host: //p')
+python3 "${root}/packaging/third_party_notices.py" --target "$host" \
+	--out "${stage}${prefix}/share/doc/ono/THIRD-PARTY-NOTICES.txt"
+chmod 0444 "${stage}${prefix}/share/doc/ono/THIRD-PARTY-NOTICES.txt"
 
 # pkg-plist is the canonical file list (relative to the prefix).
 plist="${work}/plist"
