@@ -991,63 +991,76 @@ fn human_bps(bps: i64) -> String {
     format!("{v:.0} {}", units[i])
 }
 
-/// Retention and size enforcement, in bounded batches.
+/// One bounded maintenance step. Returns true while retention or the size
+/// budget still has a backlog, so the writer calls again soon. Each step
+/// deletes at most `STEP_FLOWS` raw flows and a few rollup buckets, keeping
+/// the writer's pause short.
 pub(crate) fn maintenance(
     conn: &Connection,
     config: &StoreConfig,
     counters: &Counters,
-) -> rusqlite::Result<()> {
+    housekeeping: bool,
+    optimize: bool,
+) -> rusqlite::Result<bool> {
+    const STEP_FLOWS: i64 = 50_000;
+    const STEP_BUCKETS: i64 = 5;
     let now = now_ms();
     let raw_cut = now - config.raw_retention.as_millis() as i64;
     let agg_cut = now - config.aggregate_retention.as_millis() as i64;
-    loop {
+    let mut backlog = false;
+
+    let n = conn.execute(
+        "DELETE FROM flows WHERE id IN (SELECT id FROM flows WHERE received_ms < ?1 ORDER BY id LIMIT ?2)",
+        params![raw_cut, STEP_FLOWS],
+    )?;
+    counters.pruned_flows.fetch_add(n as u64, Ordering::Relaxed);
+    backlog |= n as i64 == STEP_FLOWS;
+    // WITHOUT ROWID table: delete whole minute buckets.
+    let n = conn.execute(
+        "DELETE FROM traffic_minutes WHERE bucket_ms IN
+            (SELECT DISTINCT bucket_ms FROM traffic_minutes WHERE bucket_ms < ?1 ORDER BY bucket_ms LIMIT ?2)",
+        params![agg_cut, STEP_BUCKETS],
+    )?;
+    backlog |= n > 0;
+
+    // Size budget: oldest raw flows first; once none are left, the oldest
+    // rollup minutes.
+    let pages: i64 = conn.query_row("PRAGMA page_count", [], |r| r.get(0))?;
+    let free: i64 = conn.query_row("PRAGMA freelist_count", [], |r| r.get(0))?;
+    let size: i64 = conn.query_row("PRAGMA page_size", [], |r| r.get(0))?;
+    if ((pages - free) * size) as u64 > config.max_db_bytes {
         let n = conn.execute(
-            "DELETE FROM flows WHERE id IN (SELECT id FROM flows WHERE received_ms < ?1 LIMIT 5000)",
-            [raw_cut],
+            "DELETE FROM flows WHERE id IN (SELECT id FROM flows ORDER BY id LIMIT ?1)",
+            [STEP_FLOWS],
         )?;
         counters.pruned_flows.fetch_add(n as u64, Ordering::Relaxed);
-        if n < 5000 {
-            break;
-        }
+        let m = if n == 0 {
+            conn.execute(
+                "DELETE FROM traffic_minutes WHERE bucket_ms IN
+                    (SELECT DISTINCT bucket_ms FROM traffic_minutes ORDER BY bucket_ms LIMIT ?1)",
+                [STEP_BUCKETS],
+            )?
+        } else {
+            0
+        };
+        backlog |= n > 0 || m > 0;
     }
-    loop {
-        // WITHOUT ROWID table: delete a few whole minute buckets at a time.
-        let n = conn.execute(
-            "DELETE FROM traffic_minutes WHERE bucket_ms IN
-                (SELECT DISTINCT bucket_ms FROM traffic_minutes WHERE bucket_ms < ?1 ORDER BY bucket_ms LIMIT 5)",
-            [agg_cut],
+
+    if housekeeping {
+        conn.execute("DELETE FROM events WHERE ts < ?1", [now - 90 * 86_400_000])?;
+        crate::logs::prune(conn, now)?;
+        conn.execute(
+            "DELETE FROM availability WHERE bucket_ms < ?1",
+            [now - 90 * 86_400_000],
         )?;
-        if n == 0 {
-            break;
-        }
-    }
-    conn.execute("DELETE FROM events WHERE ts < ?1", [now - 90 * 86_400_000])?;
-    crate::logs::prune(conn, now)?;
-    conn.execute(
-        "DELETE FROM availability WHERE bucket_ms < ?1",
-        [now - 90 * 86_400_000],
-    )?;
-    conn.execute(
-        "DELETE FROM links WHERE last_seen < ?1",
-        [now - 7 * 86_400_000],
-    )?;
-    // Size budget: prune the oldest raw flows while over budget.
-    for _ in 0..50 {
-        let pages: i64 = conn.query_row("PRAGMA page_count", [], |r| r.get(0))?;
-        let free: i64 = conn.query_row("PRAGMA freelist_count", [], |r| r.get(0))?;
-        let size: i64 = conn.query_row("PRAGMA page_size", [], |r| r.get(0))?;
-        if ((pages - free) * size) as u64 <= config.max_db_bytes {
-            break;
-        }
-        let n = conn.execute(
-            "DELETE FROM flows WHERE id IN (SELECT id FROM flows ORDER BY id LIMIT 20000)",
-            [],
+        conn.execute(
+            "DELETE FROM links WHERE last_seen < ?1",
+            [now - 7 * 86_400_000],
         )?;
-        counters.pruned_flows.fetch_add(n as u64, Ordering::Relaxed);
-        if n == 0 {
-            break;
-        }
+        conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE);")?;
     }
-    conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE); PRAGMA optimize;")?;
-    Ok(())
+    if optimize {
+        conn.execute_batch("PRAGMA optimize;")?;
+    }
+    Ok(backlog)
 }

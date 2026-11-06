@@ -421,16 +421,24 @@ pub(crate) fn serve(
             .filter(|&&p| p != 0 && p != bind.port())
             .map(|&p| SocketAddr::new(bind.ip(), p))
             .collect();
-        match Collector::start_multi(c, &extra, move |event| match event {
-            Event::Packet { received, packet } => {
-                sink_store.submit_packet(received, packet);
-            }
-            Event::Rejected {
-                received, exporter, ..
-            } => {
-                sink_store.submit_rejected(received, exporter);
-            }
-        }) {
+        let rcvbuf = (cfg.netflow.receive_buffer_kb.clamp(64, 262_144) * 1024) as usize;
+        let sockets: std::io::Result<Vec<UdpSocket>> = std::iter::once(bind)
+            .chain(extra.iter().copied())
+            .map(|addr| bind_udp(addr, rcvbuf))
+            .collect();
+        let started = sockets.and_then(|sockets| {
+            Collector::start_with_sockets(c, sockets, move |event| match event {
+                Event::Packet { received, packet } => {
+                    sink_store.submit_packet(received, packet);
+                }
+                Event::Rejected {
+                    received, exporter, ..
+                } => {
+                    sink_store.submit_rejected(received, exporter);
+                }
+            })
+        });
+        match started {
             Ok(c) => {
                 let ports: Vec<String> = c.local_addrs().iter().map(|a| a.to_string()).collect();
                 log::info(format!(
@@ -572,6 +580,29 @@ pub(crate) fn serve(
     }
     store.flush();
     result
+}
+
+/// Bind a UDP socket with a large receive buffer: the OS default (64 KiB on
+/// Windows) drops bursts from busy exporters (docs/BENCHMARKS.md).
+fn bind_udp(addr: SocketAddr, rcvbuf: usize) -> std::io::Result<UdpSocket> {
+    use socket2::{Domain, Protocol, Socket, Type};
+    let socket = Socket::new(Domain::for_address(addr), Type::DGRAM, Some(Protocol::UDP))?;
+    if let Err(e) = socket.set_recv_buffer_size(rcvbuf) {
+        log::warn(format!(
+            "udp/{addr}: could not set a {} KiB receive buffer: {e}",
+            rcvbuf / 1024
+        ));
+    }
+    socket.bind(&addr.into())?;
+    let got = socket.recv_buffer_size().unwrap_or(0);
+    if got < rcvbuf / 2 {
+        log::warn(format!(
+            "udp/{addr}: receive buffer is {} KiB (asked {} KiB); raise the OS limit (e.g. kern.ipc.maxsockbuf / net.core.rmem_max)",
+            got / 1024,
+            rcvbuf / 1024
+        ));
+    }
+    Ok(socket.into())
 }
 
 fn browser_addr(listen: SocketAddr) -> SocketAddr {
