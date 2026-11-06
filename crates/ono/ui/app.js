@@ -152,14 +152,14 @@ async function footer() {
     if (!me) { try { me = await api('/auth/me'); } catch (_) { /* signed out */ } }
     const nf = s.netflow;
     const pend = s.restart_pending?.length ? ' · restart to apply: ' + s.restart_pending.join(', ') : '';
-    $('#nav-foot').replaceChildren(
+    $('#nav-foot').replaceChildren(...[
       me && me.via !== 'open' && h('div', {}, `${me.user} (${me.role}) · `, h('a', { href: '#', onclick: (e) => { e.preventDefault(); signOut(); } }, 'Sign out')),
       h('div', {}, 'v' + s.version),
       h('div', {}, nf.running ? `NetFlow ${nf.listen}` : nf.enabled ? 'NetFlow: not listening' : 'NetFlow off'),
       h('div', {}, s.discovery.running ? `Scanning ${s.discovery.probed}/${s.discovery.total}` : 'Discovery idle'),
       pend && h('div', { style: { color: 'var(--warn)' } }, pend),
       location.protocol === 'http:' && !['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname) &&
-        h('div', { style: { color: 'var(--warn)' } }, 'Plain HTTP: the token and data are visible on the network. Enable HTTPS in Settings → Server.'));
+        h('div', { style: { color: 'var(--warn)' } }, 'Plain HTTP: the token and data are visible on the network. Enable HTTPS in Settings → Server.')].filter(Boolean));
     $('#scan-now').disabled = s.discovery.running;
     const ev = await api('/events?limit=1&open=true');
     const badge = $('#alert-badge');
