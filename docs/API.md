@@ -1,9 +1,13 @@
 # HTTP API (v1)
 
 Served by `ono serve` (and the Windows service / OPNsense daemon) at the `[server] listen`
-address. All responses are JSON. When `[server] token` is set every `/api/` request needs
-`Authorization: Bearer <token>`. Time values are Unix milliseconds (UTC). Counters are
-unsigned; values that were not observed are `null`, never `0`.
+address. All responses are JSON. Authentication: once a user account exists, every `/api/`
+request (except health, auth/status, auth/login, auth/setup) needs a session cookie, a per-user
+API token (`Authorization: Bearer ono_…`) or the config `[server] token` (admin). Viewers may only
+read, and may not read config, users or the audit log. Without accounts and without a config
+token the API is open to clients that pass the Host/Origin checks (loopback by default). Time
+values are Unix milliseconds (UTC). Counters are unsigned; values that were not observed are
+`null`, never `0`.
 
 | Method | Path | Purpose |
 | --- | --- | --- |
@@ -11,7 +15,7 @@ unsigned; values that were not observed are `null`, never `0`.
 | GET | `/api/v1/stats` | collector, decoder, discovery and storage counters |
 | GET | `/api/v1/devices` | inventory list (`?q=` filter, `?limit=`, `?offset=`) |
 | GET | `/api/v1/devices/{id}` | one device: addresses, MACs, services, interfaces, neighbors, traffic summary |
-| PATCH | `/api/v1/devices/{id}` | set `label`, `kind`, `notes`, `monitored` (`true`, `false` or `"auto"`) |
+| PATCH | `/api/v1/devices/{id}` | set `label`, `kind`, `notes`, `monitored` (`true`, `false` or `"auto"`), `mute_minutes` (0 unmutes) |
 | GET | `/api/v1/topology` | `{nodes:[...], edges:[...]}` for the network map |
 | GET | `/api/v1/traffic/top` | `?minutes=60&by=talkers\|conversations\|ports\|protocols\|exporters&limit=20` |
 | GET | `/api/v1/traffic/series` | `?minutes=60&device={id}` per-minute bytes/packets |
@@ -25,6 +29,21 @@ unsigned; values that were not observed are `null`, never `0`.
 | GET | `/api/v1/overview` | inventory, traffic and alert counts, monitored devices that are down |
 | POST | `/api/v1/discovery/run` | start a discovery pass now (`{networks?:[...]}`); 202 |
 | GET | `/api/v1/discovery/status` | running/idle, progress, last run |
+| GET | `/api/v1/auth/status` | `{accounts, authenticated, user, role, via}` — no auth required |
+| POST | `/api/v1/auth/setup` | `{username, password}` first administrator; only while no account exists, from this machine or with the config token |
+| POST | `/api/v1/auth/login` | `{username, password}` → session cookie (HttpOnly, SameSite=Strict); 5 failures per 5 min per IP/user → 429 |
+| POST | `/api/v1/auth/logout` | end the session |
+| GET | `/api/v1/auth/me` | current principal |
+| POST | `/api/v1/auth/password` | `{current, new}`; ends all of the user's sessions |
+| GET/POST | `/api/v1/auth/tokens` | list (`?all=true` for admins) / create `{name}` → token shown once |
+| DELETE | `/api/v1/auth/tokens/{id}` | revoke |
+| GET/POST | `/api/v1/users` | admin: list / create `{username, password, role}` |
+| PATCH/DELETE | `/api/v1/users/{id}` | admin: `{role, disabled, password}` / delete (not the last admin, not yourself) |
+| GET | `/api/v1/audit` | admin: sign-ins, account, token, config and device changes |
+| POST | `/api/v1/devices/{id}/scan` | `{range: "top" \| "1-1024"}` TCP scan; records services |
+| POST | `/api/v1/devices/{id}/wake` | Wake-on-LAN magic packet |
+| POST | `/api/v1/tools/ping`, `/api/v1/tools/traceroute` | `{ip, count?}` |
+| GET | `/metrics` | Prometheus exposition (viewer or admin) |
 | GET | `/api/v1/config` | effective config with secrets redacted |
 | PUT | `/api/v1/config` | replace config (same shape); written to `ono.toml`, applied on restart of affected subsystems |
 

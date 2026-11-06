@@ -13,9 +13,10 @@ All dates are intentionally unset. Capacity figures are targets until supported 
 | 4. API and dashboard | Implemented: REST API with optional token, embedded dashboard and network map; TLS and user accounts open |
 | 5. FreeBSD and OPNsense | rc.d, pkg and OPNsense plugin written and built in CI; appliance testing open |
 | 6. Scale and more protocols | NetFlow v5, IPFIX and sFlow v5 implemented (see docs/PROTOCOLS.md); benchmarks open |
+| 8. Accounts and alert rules | Implemented: users/roles/API tokens/audit log; utilization and traffic thresholds; mute and maintenance windows |
 | 7. Monitoring, alerts, logs | Implemented: availability checks, events, webhook/ntfy delivery, syslog and SNMPv2c traps, device fingerprinting, dashboard HTTPS |
 
-Next candidates: IPv6 neighbor discovery, email (SMTP) alerts, SNMPv1/v3 traps, config backup
+Next candidates: LDAP/OIDC sign-in, per-site/group views, scheduled reports, config backup
 of switches, multi-collector federation, user accounts, generated third-party notices in
 releases, a measured load test with `ono generate`.
 
