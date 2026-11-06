@@ -161,7 +161,7 @@ function siteOptions(list, { all = 'All sites', none = 'No site' } = {}) {
 let timers = [];
 let cleanup = [];
 function every(ms, fn) { fn(); timers.push(setInterval(fn, ms)); }
-const pages = { overview, map, devices, device: deviceDetail, traffic, events, logs, tools, exporters, discovery, reports, settings };
+const pages = { overview, map, devices, device: deviceDetail, traffic, events, services, logs, tools, exporters, discovery, reports, settings };
 function route() {
   timers.forEach(clearInterval); timers = [];
   cleanup.forEach((f) => f()); cleanup = [];
@@ -172,7 +172,7 @@ function route() {
   view.className = page === 'map' ? 'full' : '';
   view.replaceChildren();
   $('#title').textContent = { overview: 'Overview', map: 'Network map', devices: 'Devices', device: 'Device', traffic: 'Traffic',
-    events: 'Events and alerts', logs: 'Syslog', tools: 'Tools', exporters: 'NetFlow exporters', discovery: 'Discovery', reports: 'Reports', settings: 'Settings' }[page] || 'Overview';
+    events: 'Events and alerts', services: 'Service checks', logs: 'Syslog', tools: 'Tools', exporters: 'NetFlow exporters', discovery: 'Discovery', reports: 'Reports', settings: 'Settings' }[page] || 'Overview';
   fn(arg).catch((e) => view.replaceChildren(empty('Could not load this page', e.message)));
 }
 window.addEventListener('hashchange', route);
@@ -296,6 +296,11 @@ async function overview() {
         h('div', { class: 'v', style: { color: o.down.length ? 'var(--bad)' : o.open_alerts ? 'var(--warn)' : '' } }, o.down.length ? `${o.down.length} down` : num(o.open_alerts)),
         h('div', { class: 'l' }, o.down.length ? 'Monitored devices down' : 'Open alerts'),
         o.down.length ? h('div', { class: 's down-list' }, o.down.slice(0, 4).map((d) => h('span', { class: 'pill' }, h('span', { class: 'dot down' }), d.name))) : h('div', { class: 's' }, o.open_alerts ? 'Unacknowledged warnings' : 'All quiet')),
+      o.services.total > 0 ? h('a', { href: '#/services', class: 'card stat', style: { color: 'inherit', borderColor: o.services.down ? 'var(--bad)' : '' } },
+        h('div', { class: 'v', style: { color: o.services.down ? 'var(--bad)' : '' } }, o.services.down ? `${o.services.down} failing` : `${num(o.services.total)} ok`),
+        h('div', { class: 'l' }, 'Service checks'),
+        o.services_down.length ? h('div', { class: 's down-list' }, o.services_down.slice(0, 4).map((c) => h('span', { class: 'pill', title: c.detail || '' }, h('span', { class: 'dot down' }), c.name)))
+          : h('div', { class: 's' }, o.services.certs_expiring ? `${o.services.certs_expiring} certificate(s) expiring soon` : `${num(o.services.total)} checks passing`)) : '',
       stat(num(o.devices), 'Devices', `${num(o.devices_up)} up`),
       stat(num(o.snmp_devices), 'Managed (SNMP)', `${num(o.links)} links mapped`),
       stat(bytes(o.bytes_last_hour), 'Traffic, last hour', `${num(o.flows_last_hour)} flows`),
@@ -639,6 +644,7 @@ function deviceBody(d, { full = false } = {}) {
         h('td', {}, i.oper_up == null ? '' : statusDot(i.oper_up ? 'up' : 'down')), h('td', { class: 'num' }, i.speed_bps ? rate(i.speed_bps) : '–'),
         h('td', { class: 'num' }, rate(i.in_bps)), h('td', { class: 'num' }, rate(i.out_bps))))))],
     h('h3', {}, 'Monitoring'), monitorBox(d),
+    h('h3', {}, 'Service checks'), deviceChecks(d),
     h('h3', {}, 'Recent logs'), deviceLogs(d),
     h('h3', {}, 'Tools'), deviceTools(d),
     h('h3', {}, 'Edit'),
@@ -1000,7 +1006,8 @@ function monitorBox(d) {
 
 const EVENT_LABEL = { device_down: 'Device down', device_up: 'Device up', new_device: 'New device', interface_down: 'Interface down',
   interface_up: 'Interface up', exporter_silent: 'Exporter silent', exporter_resumed: 'Exporter resumed', inventory: 'Inventory', syslog: 'Syslog', trap: 'SNMP trap', test: 'Test',
-  interface_high: 'Interface busy', interface_normal: 'Interface normal', traffic_high: 'High traffic', traffic_normal: 'Traffic normal' };
+  interface_high: 'Interface busy', interface_normal: 'Interface normal', traffic_high: 'High traffic', traffic_normal: 'Traffic normal',
+  service_down: 'Service failing', service_up: 'Service working', cert_expiring: 'Certificate expiring' };
 async function events() {
   const kind = h('select', {}, h('option', { value: '' }, 'All events'), Object.entries(EVENT_LABEL).map(([k, v]) => h('option', { value: k }, v)));
   const sev = h('select', {}, [['', 'Any severity'], ['warning', 'Warning and above'], ['critical', 'Critical only']].map(([v, t]) => h('option', { value: v }, t)));
@@ -1143,6 +1150,10 @@ async function reports() {
         h('div', {}, h('h3', {}, 'Availability'), table(['Device', 'Site', 'Uptime', 'Avg RTT'], r.availability.slice(0, 25).map((a) => h('tr', { class: 'click', onclick: () => showDevice(a.id) },
           h('td', {}, a.name), h('td', {}, a.site || ''), h('td', { class: 'num', style: { color: a.uptime < 99 ? 'var(--bad)' : '' } }, a.uptime.toFixed(2) + '%'),
           h('td', { class: 'num' }, a.avg_rtt_ms == null ? '–' : a.avg_rtt_ms.toFixed(1) + ' ms'))))),
+        r.services.length > 0 && h('div', {}, h('h3', {}, 'Service checks'), table(['Check', 'Now', 'Uptime', 'Avg response'], r.services.slice(0, 25).map((x) => h('tr', {},
+          h('td', {}, x.name, h('div', { class: 'muted' }, x.device || x.target)), h('td', {}, x.state === 'unknown' ? '–' : statusDot(x.state)),
+          h('td', { class: 'num', style: { color: x.uptime != null && x.uptime < 99 ? 'var(--bad)' : '' } }, pct(x.uptime)),
+          h('td', { class: 'num' }, x.avg_rtt_ms == null ? '–' : x.avg_rtt_ms.toFixed(0) + ' ms'))))),
         h('div', {}, h('h3', {}, 'Down now'), table(['Device', 'Address', 'Last seen'], i.down_devices.slice(0, 25).map((d) => h('tr', { class: 'click', onclick: () => showDevice(d.id) },
           h('td', {}, d.name), h('td', { class: 'mono' }, d.ip || ''), h('td', { class: 'muted' }, ago(d.last_seen)))))),
         h('div', {}, h('h3', {}, 'New devices'), table(['Device', 'Address', 'Type', 'First seen'], i.new_devices.slice(0, 25).map((d) => h('tr', { class: 'click', onclick: () => showDevice(d.id) },
@@ -1218,6 +1229,145 @@ async function accountsPanel(box) {
         h('td', {}, h('button', { class: 'danger', onclick: async () => { await api('/auth/tokens/' + t.id, { method: 'DELETE' }); load(); } }, 'Revoke')))))) : h('div', { class: 'muted' }, 'No API tokens.'));
   }
   load();
+}
+
+// ---------- Service checks ----------
+const CHECK_KINDS = { http: 'Web page (HTTP/HTTPS)', tcp: 'TCP port', tls: 'TLS certificate', dns: 'DNS name' };
+const pct = (v) => v == null ? '–' : v.toFixed(v === 100 ? 0 : 2) + '%';
+const canEdit = () => !me || me.role !== 'viewer';
+function certDays(ms) {
+  if (!ms) return '';
+  const d = Math.floor((ms - Date.now()) / 86400000);
+  return d < 0 ? `certificate expired ${-d} days ago` : `certificate: ${d} days left`;
+}
+function checkState(c) {
+  if (c.state === 'unknown') return h('span', { class: 'muted' }, c.enabled ? 'Not checked yet' : 'Paused');
+  return h('span', { class: 'pill' }, statusDot(c.state), c.state === 'up' ? 'Up' : 'Down');
+}
+function checkActions(c, reload) {
+  return canEdit() && [
+    h('button', { onclick: async () => {
+      try { const r = await api(`/services/${c.id}/run`, { method: 'POST', body: '{}' }); toast((r.result.ok ? '✓ ' : '✗ ') + r.result.detail); reload(); } catch (e) { toast(e.message); }
+    }, title: 'Run now' }, '▶'), ' ',
+    h('button', { onclick: () => checkForm(c, reload), title: 'Edit' }, '✎')];
+}
+function checkResult(c) {
+  return [h('div', { style: { color: c.last_ok === false ? 'var(--bad)' : '' } }, c.last_detail || '–'),
+    c.last_ms && h('div', { class: 'muted' }, ago(c.last_ms)),
+    c.cert_expires_ms && h('div', { class: 'muted', style: { color: c.cert_expires_ms - Date.now() < 14 * 86400000 ? 'var(--warn)' : '' } }, '🔒 ' + certDays(c.cert_expires_ms))];
+}
+// `compact`: for the device drawer (no device column, fewer cells).
+function checkTable(list, reload, compact = false) {
+  if (!list.length) return empty('No service checks yet', 'Add one to watch a web page, a port, a certificate or a DNS name.');
+  if (compact) {
+    return h('table', {}, h('tbody', {}, list.map((c) => h('tr', { class: c.enabled ? '' : 'acked' },
+      h('td', {}, checkState(c)),
+      h('td', {}, h('div', {}, c.name), h('div', { class: 'muted' }, `${CHECK_KINDS[c.kind] || c.kind} · uptime ${pct(c.uptime_24h)} (24 h)`)),
+      h('td', { style: { wordBreak: 'break-word' } }, ...checkResult(c)),
+      h('td', { style: { whiteSpace: 'nowrap' } }, checkActions(c, reload))))));
+  }
+  return h('div', { style: { overflowX: 'auto' } }, h('table', {}, h('thead', {}, h('tr', {}, ['', 'Check', 'Last result', 'Response', 'Uptime', ''].map((t) => h('th', {}, t)))),
+    h('tbody', {}, list.map((c) => h('tr', { class: c.enabled ? '' : 'acked' },
+      h('td', {}, checkState(c)),
+      h('td', {}, h('div', {}, c.name, c.device_id && [h('span', { class: 'muted' }, ' on '),
+          h('a', { href: '#', onclick: (e) => { e.preventDefault(); showDevice(c.device_id); } }, c.device_name || 'device')]),
+        h('div', { class: 'muted mono', style: { wordBreak: 'break-all' } }, `${CHECK_KINDS[c.kind] || c.kind} · ${c.target}`)),
+      h('td', {}, ...checkResult(c)),
+      h('td', { class: 'num' }, c.last_ok && c.last_rtt_ms != null ? c.last_rtt_ms + ' ms' : '–'),
+      h('td', { class: 'num', style: { whiteSpace: 'nowrap' }, title: 'last 24 hours · last 7 days' }, pct(c.uptime_24h), h('div', { class: 'muted' }, pct(c.uptime_7d) + ' (7 d)')),
+      h('td', { style: { whiteSpace: 'nowrap' } }, checkActions(c, reload)))))));
+}
+async function services() {
+  const body = h('div');
+  const filter = h('select', {}, [['', 'All checks'], ['down', 'Failing'], ...Object.entries(CHECK_KINDS)].map(([v, t]) => h('option', { value: v }, t)));
+  view.append(h('div', { class: 'card' }, h('div', { class: 'row', style: { marginBottom: '12px' } }, filter,
+    h('span', { class: 'muted' }, 'Checks run from this computer. Failures become events and alerts like a device going down.'),
+    h('span', { class: 'spacer' }), canEdit() && h('button', { class: 'primary', onclick: () => checkForm(null, load) }, 'Add check')), body));
+  async function load() {
+    const list = await api('/services');
+    const f = filter.value;
+    body.replaceChildren(checkTable(list.filter((c) => !f || (f === 'down' ? c.state === 'down' : c.kind === f)), load));
+  }
+  filter.addEventListener('change', load);
+  every(15000, load);
+}
+function checkForm(c, done, preset = {}) {
+  const v = c ? { ...c, options: { ...c.options } }
+    : { name: '', kind: 'http', target: '', interval_s: 60, timeout_ms: 5000, fail_threshold: 2, enabled: true, device_id: null, options: {}, ...preset };
+  const m = $('#modal');
+  const fields = h('div', { class: 'form' });
+  const out = h('div', { class: 'muted', style: { minHeight: '1.4em', marginTop: '8px' } });
+  const input = (key, attrs = {}, obj = v) => h('input', { type: 'text', value: obj[key] ?? '', ...attrs,
+    oninput: (e) => { obj[key] = attrs.type === 'number' ? Number(e.target.value) : e.target.value; } });
+  const check = (key, obj = v.options) => h('input', { type: 'checkbox', checked: !!obj[key], onchange: (e) => (obj[key] = e.target.checked) });
+  const list = (key, obj = v.options, nums = false) => h('input', { type: 'text', value: (obj[key] || []).join(', '),
+    oninput: (e) => { const p = e.target.value.split(/[\s,]+/).filter(Boolean); obj[key] = nums ? p.map(Number) : p; } });
+  const select = (key, choices, obj = v.options) => h('select', { onchange: (e) => (obj[key] = e.target.value) },
+    choices.map((x) => h('option', { value: x, selected: (obj[key] || choices[0]) === x }, x)));
+  const row = (label, el, help) => [h('label', {}, label), el, help ? h('div', { class: 'help' }, help) : null].filter(Boolean);
+  const kind = h('select', { onchange: (e) => { v.kind = e.target.value; v.options = {}; draw(); } },
+    Object.entries(CHECK_KINDS).map(([k, t]) => h('option', { value: k, selected: k === v.kind }, t)));
+  const placeholder = { http: 'https://nas.lan/ or http://192.168.1.10:8080/health', tcp: '192.168.1.10:22', tls: 'mail.example.com or 192.168.1.10:8443', dns: 'www.example.com' };
+  const targetHelp = { http: 'The page to load; redirects are followed (up to 5)', tcp: 'host:port that must accept a connection',
+    tls: 'host[:port]; port 443 if omitted', dns: 'The name that must resolve' };
+  function draw() {
+    const o = v.options;
+    const specific = {
+      http: [row('Expected status', list('expect_status', o, true), 'Blank = any 2xx or 3xx'),
+        row('Page must contain', input('keyword', { placeholder: 'text that appears when the service works' }, o)),
+        row('Method', select('method', ['GET', 'HEAD'])),
+        row('Accept untrusted certificate', check('insecure'), 'For self-signed or private-CA HTTPS')],
+      tcp: [],
+      tls: [row('Warn before expiry (days)', input('warn_days', { type: 'number', min: 0, max: 365, placeholder: '14' }, o)),
+        row('Accept untrusted certificate', check('insecure'), 'Still checks and warns before it expires')],
+      dns: [row('DNS server', input('server', { placeholder: "blank = this computer's resolver" }, o), 'e.g. 192.168.1.1 to check your router or Pi-hole'),
+        row('Record', select('record', ['A', 'AAAA'])),
+        row('Expected addresses', list('expect'), 'Blank = any answer')],
+    }[v.kind];
+    fields.replaceChildren(...row('Type', kind), ...row('Name', input('name', { placeholder: 'e.g. NAS web interface' })),
+      ...row('Target', input('target', { placeholder: placeholder[v.kind] }), targetHelp[v.kind]), ...specific.flat(),
+      ...row('Check every (seconds)', input('interval_s', { type: 'number', min: 30 })),
+      ...row('Timeout (ms)', input('timeout_ms', { type: 'number', min: 200 })),
+      ...row('Failures before alerting', input('fail_threshold', { type: 'number', min: 1, max: 20 })),
+      ...row('Enabled', check('enabled', v)));
+  }
+  draw();
+  const body = () => {
+    const opts = Object.fromEntries(Object.entries(v.options).filter(([, x]) => x !== '' && x != null && !(Array.isArray(x) && !x.length)));
+    if (opts.warn_days !== undefined) opts.warn_days = Number(opts.warn_days);
+    return JSON.stringify({ name: (v.name || '').trim() || v.target, kind: v.kind, target: v.target, interval_s: v.interval_s, timeout_ms: v.timeout_ms,
+      fail_threshold: v.fail_threshold, enabled: v.enabled, device_id: v.device_id, options: opts });
+  };
+  const say = (text, ok) => { out.textContent = text; out.style.color = ok == null ? '' : ok ? 'var(--accent-2)' : 'var(--bad)'; };
+  const close = () => { m.hidden = true; if (done) done(); };
+  m.replaceChildren(h('div', { class: 'box', style: { width: 'min(660px, 94vw)' } }, h('h2', {}, c ? 'Edit service check' : 'Add a service check'), fields, out,
+    h('div', { class: 'row', style: { marginTop: '12px' } },
+      c && h('button', { class: 'danger', onclick: async () => { if (confirm(`Delete the check "${c.name}"?`)) { try { await api('/services/' + c.id, { method: 'DELETE' }); close(); } catch (e) { say(e.message, false); } } } }, 'Delete'),
+      h('span', { class: 'spacer' }),
+      h('button', { onclick: async () => {
+        say('Testing…');
+        try { const r = await api('/services/test', { method: 'POST', body: body() }); say((r.ok ? '✓ ' : '✗ ') + r.detail + (r.rtt_ms != null ? ` (${r.rtt_ms} ms)` : ''), r.ok); }
+        catch (e) { say(e.message, false); }
+      } }, 'Test'),
+      h('button', { onclick: () => { m.hidden = true; } }, 'Cancel'),
+      h('button', { class: 'primary', onclick: async () => {
+        try { await api(c ? '/services/' + c.id : '/services', { method: c ? 'PUT' : 'POST', body: body() }); toast('Saved'); close(); }
+        catch (e) { say(e.message, false); }
+      } }, 'Save'))));
+  m.hidden = false;
+}
+function deviceChecks(d) {
+  const box = h('div', {}, h('span', { class: 'muted' }, 'Loading…'));
+  const load = async () => {
+    const list = await api('/services?device=' + d.id).catch(() => []);
+    const ip = d.ip || (d.addresses || [])[0]?.ip || '';
+    const guess = ip ? ((d.open_ports || []).includes(443) ? `https://${ip}/` : (d.open_ports || []).includes(80) ? `http://${ip}/` : '') : '';
+    box.replaceChildren(list.length ? checkTable(list, load, true) : h('div', { class: 'muted' }, 'No service checks for this device.'),
+      canEdit() && h('div', { class: 'row', style: { marginTop: '6px' } },
+        h('button', { onclick: () => checkForm(null, load, { device_id: d.id, target: guess }) }, 'Add a check')));
+  };
+  load();
+  return box;
 }
 
 // ---------- prefs ----------

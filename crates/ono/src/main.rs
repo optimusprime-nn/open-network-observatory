@@ -2,6 +2,7 @@
 //! dashboard. Run it with no arguments to start everything and open the UI.
 
 mod auth;
+mod checks;
 mod config;
 mod csv;
 mod demo;
@@ -24,6 +25,7 @@ mod web;
 mod web_auth;
 mod web_inventory;
 mod web_oidc;
+mod web_services;
 
 use clap::{Parser, Subcommand};
 use config::Config;
@@ -310,6 +312,7 @@ fn run_demo(listen: SocketAddr, open: bool) -> Result<(), String> {
         Store::open(cfg.db_path(&config_path), store_config(&cfg)).map_err(|e| e.to_string())?;
     demo::seed(&store);
     demo::seed_monitoring(&store);
+    demo::seed_services(&store, listen);
     store.close();
     eprintln!(
         "demo: invented network in {} (deleted on exit)",
@@ -500,6 +503,7 @@ pub(crate) fn serve(
     let discovery = discovery::Engine::spawn(config.clone(), store.clone(), shutdown.clone());
     monitor::spawn(config.clone(), store.clone(), shutdown.clone());
     reports::spawn(config.clone(), store.clone(), shutdown.clone());
+    checks::spawn(store.clone(), shutdown.clone());
     let traps_rx = if cfg.traps.enabled {
         match traps::start(&cfg.traps, store.clone(), shutdown.clone()) {
             Ok(r) => Some(r),

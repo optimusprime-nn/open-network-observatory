@@ -13,6 +13,8 @@ pub struct Report {
     pub inventory: ReportInventory,
     /// Monitored devices, least available first.
     pub availability: Vec<ReportAvailability>,
+    /// Service checks, least available first.
+    pub services: Vec<ReportService>,
     pub events: ReportEvents,
     pub traffic: ReportTraffic,
 }
@@ -47,6 +49,21 @@ pub struct ReportAvailability {
     /// Percent of checks that succeeded in the period.
     pub uptime: f64,
     pub avg_rtt_ms: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct ReportService {
+    pub id: i64,
+    pub name: String,
+    pub kind: String,
+    pub target: String,
+    pub device: Option<String>,
+    pub state: String,
+    pub checks: i64,
+    /// Percent of checks in the period that passed (None: not checked).
+    pub uptime: Option<f64>,
+    pub avg_rtt_ms: Option<f64>,
+    pub cert_expires_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -166,6 +183,42 @@ impl Store {
             .take(100)
             .map(|(d, _)| d.clone())
             .collect();
+        let mut services: Vec<ReportService> = self.read(|c| {
+            c.prepare(
+                "SELECT s.id, s.name, s.kind, s.target,
+                    (SELECT COALESCE(d.label, d.sys_name, d.hostname, d.primary_ip) FROM devices d WHERE d.id = s.device_id),
+                    s.state, COALESCE(SUM(h.checks), 0), SUM(h.ok), SUM(h.rtt_sum), s.cert_expires_ms
+                 FROM service_checks s LEFT JOIN service_history h ON h.check_id = s.id AND h.bucket_ms >= ?1
+                 WHERE s.enabled = 1 GROUP BY s.id",
+            )?
+            .query_map([from], |r| {
+                let checks: i64 = r.get(6)?;
+                let ok: Option<i64> = r.get(7)?;
+                let sum: Option<i64> = r.get(8)?;
+                Ok(ReportService {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    kind: r.get(2)?,
+                    target: r.get(3)?,
+                    device: r.get(4)?,
+                    state: r.get(5)?,
+                    checks,
+                    uptime: (checks > 0).then(|| 100.0 * ok.unwrap_or(0) as f64 / checks as f64),
+                    avg_rtt_ms: match (ok, sum) {
+                        (Some(ok), Some(sum)) if ok > 0 => Some(sum as f64 / ok as f64),
+                        _ => None,
+                    },
+                    cert_expires_ms: r.get(9)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()
+        })?;
+        services.sort_by(|a, b| {
+            a.uptime
+                .unwrap_or(101.0)
+                .total_cmp(&b.uptime.unwrap_or(101.0))
+                .then_with(|| a.name.cmp(&b.name))
+        });
         let notable = self.events(&crate::EventQuery {
             since_ms: Some(from),
             min_severity: Some(crate::Severity::Warning),
@@ -187,6 +240,7 @@ impl Store {
                 sites,
             },
             availability,
+            services,
             events: ReportEvents {
                 total: events_counts.0,
                 critical: events_counts.1,
