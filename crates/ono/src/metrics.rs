@@ -1,0 +1,229 @@
+//! Prometheus text exposition (`GET /metrics`).
+
+use crate::web::App;
+use ono_core::netflow::FlowProtocol;
+use std::fmt::Write;
+
+/// Escape a label value per the exposition format.
+fn esc(s: &str) -> String {
+    s.replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n")
+}
+
+struct Out(String);
+
+impl Out {
+    fn metric(&mut self, name: &str, kind: &str, help: &str) {
+        let _ = writeln!(self.0, "# HELP {name} {help}\n# TYPE {name} {kind}");
+    }
+    fn value(&mut self, name: &str, labels: &[(&str, &str)], v: impl std::fmt::Display) {
+        if labels.is_empty() {
+            let _ = writeln!(self.0, "{name} {v}");
+        } else {
+            let l: Vec<String> = labels
+                .iter()
+                .map(|(k, v)| format!("{k}=\"{}\"", esc(v)))
+                .collect();
+            let _ = writeln!(self.0, "{name}{{{}}} {v}", l.join(","));
+        }
+    }
+    fn one(&mut self, name: &str, kind: &str, help: &str, v: impl std::fmt::Display) {
+        self.metric(name, kind, help);
+        self.value(name, &[], v);
+    }
+}
+
+pub fn render(app: &App) -> Result<String, String> {
+    let mut o = Out(String::new());
+    o.one("ono_up", "gauge", "The ONO daemon is running.", 1);
+    o.one(
+        "ono_uptime_seconds",
+        "gauge",
+        "Seconds since the daemon started.",
+        app.started.elapsed().as_secs(),
+    );
+    if let Some(c) = app
+        .collector
+        .lock()
+        .ok()
+        .and_then(|c| c.as_ref().map(|c| c.stats()))
+    {
+        o.one(
+            "ono_flow_datagrams_received_total",
+            "counter",
+            "Flow datagrams received.",
+            c.datagrams_received,
+        );
+        o.one(
+            "ono_flow_bytes_received_total",
+            "counter",
+            "Flow datagram bytes received.",
+            c.bytes_received,
+        );
+        o.one(
+            "ono_flow_queue_drops_total",
+            "counter",
+            "Datagrams dropped because the decode queue was full.",
+            c.queue_drops,
+        );
+        o.one(
+            "ono_flow_not_allowed_total",
+            "counter",
+            "Datagrams from exporters not on the allow list.",
+            c.not_allowed,
+        );
+        o.one(
+            "ono_flow_queue_depth",
+            "gauge",
+            "Datagrams waiting to be decoded.",
+            c.queue_depth,
+        );
+        o.one(
+            "ono_flow_templates_cached",
+            "gauge",
+            "Cached NetFlow v9/IPFIX templates.",
+            c.decoder.templates_cached,
+        );
+        for (name, help) in [
+            ("packets", "Datagrams decoded."),
+            ("malformed", "Datagrams rejected as malformed."),
+            ("flows", "Flow records decoded."),
+            (
+                "sequence_missing",
+                "Units reported missing by sequence gaps (upper bound).",
+            ),
+            ("exporter_restarts", "Exporter restarts detected."),
+        ] {
+            let metric = format!("ono_flow_{name}_total");
+            o.metric(&metric, "counter", help);
+            for p in FlowProtocol::ALL {
+                let s = c.decoder.protocol(p);
+                let v = match name {
+                    "packets" => s.packets,
+                    "malformed" => s.malformed,
+                    "flows" => s.flows,
+                    "sequence_missing" => s.sequence_missing,
+                    _ => s.exporter_restarts,
+                };
+                o.value(&metric, &[("protocol", p.name())], v);
+            }
+        }
+    }
+    let st = app.store.stats();
+    o.one(
+        "ono_store_bytes",
+        "gauge",
+        "Database size including WAL.",
+        st.db_bytes,
+    );
+    o.one(
+        "ono_store_queue_drops_total",
+        "counter",
+        "Writes dropped because the storage queue was full.",
+        st.queue_drops,
+    );
+    o.one(
+        "ono_store_flows_written_total",
+        "counter",
+        "Flow records written.",
+        st.flows_written,
+    );
+    o.one(
+        "ono_store_write_errors_total",
+        "counter",
+        "Failed storage batches.",
+        st.write_errors,
+    );
+    let window = 3_600_000;
+    let ov = app.store.overview(window).map_err(|e| e.to_string())?;
+    o.one(
+        "ono_devices",
+        "gauge",
+        "Devices in the inventory.",
+        ov.devices,
+    );
+    o.one(
+        "ono_devices_up",
+        "gauge",
+        "Devices seen recently or checked up.",
+        ov.devices_up,
+    );
+    o.one(
+        "ono_devices_snmp",
+        "gauge",
+        "Devices managed over SNMP.",
+        ov.snmp_devices,
+    );
+    o.one("ono_links", "gauge", "Mapped physical links.", ov.links);
+    o.one(
+        "ono_traffic_bytes_last_hour",
+        "gauge",
+        "Bytes in flow records received in the last hour (unsampled counts).",
+        ov.bytes_last_hour,
+    );
+    o.one(
+        "ono_open_alerts",
+        "gauge",
+        "Unacknowledged warning and critical events.",
+        app.store.open_alerts().map_err(|e| e.to_string())?,
+    );
+    o.metric(
+        "ono_device_up",
+        "gauge",
+        "Monitored device reachability (1 up, 0 down, -1 not checked yet).",
+    );
+    for t in app.store.monitor_targets().map_err(|e| e.to_string())? {
+        let v = match t.state.as_str() {
+            "up" => 1,
+            "down" => 0,
+            _ => -1,
+        };
+        o.value(
+            "ono_device_up",
+            &[
+                ("device", &t.name),
+                ("ip", &t.ip),
+                ("id", &t.device_id.to_string()),
+            ],
+            v,
+        );
+    }
+    o.metric(
+        "ono_exporter_flows_total",
+        "counter",
+        "Flow records received per exporter.",
+    );
+    let exporters = app.store.exporters().map_err(|e| e.to_string())?;
+    for e in &exporters {
+        let sid = e.source_id.to_string();
+        let labels = [
+            ("exporter", e.ip.as_str()),
+            ("source_id", sid.as_str()),
+            ("protocol", e.protocol.as_deref().unwrap_or("unknown")),
+        ];
+        o.value("ono_exporter_flows_total", &labels, e.flows);
+    }
+    o.metric(
+        "ono_exporter_last_seen_seconds",
+        "gauge",
+        "Unix time of the last packet per exporter.",
+    );
+    for e in &exporters {
+        let sid = e.source_id.to_string();
+        o.value(
+            "ono_exporter_last_seen_seconds",
+            &[("exporter", e.ip.as_str()), ("source_id", sid.as_str())],
+            e.last_seen / 1000,
+        );
+    }
+    Ok(o.0)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn label_escaping() {
+        assert_eq!(super::esc("a\"b\\c\nd"), "a\\\"b\\\\c\\nd");
+    }
+}

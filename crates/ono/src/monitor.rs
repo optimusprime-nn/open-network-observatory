@@ -126,7 +126,9 @@ pub fn deliver_pending(store: &Store, cfg: &crate::config::Alerts) {
     if pending.is_empty() {
         return;
     }
-    let destinations = cfg.webhooks.len() + usize::from(!cfg.ntfy.is_empty());
+    let destinations = cfg.webhooks.len()
+        + usize::from(!cfg.ntfy.is_empty())
+        + usize::from(cfg.email.configured());
     let mut done = Vec::new();
     for e in &pending {
         if destinations == 0 {
@@ -135,15 +137,21 @@ pub fn deliver_pending(store: &Store, cfg: &crate::config::Alerts) {
         }
         let mut delivered = 0;
         for url in &cfg.webhooks {
-            match send_webhook(url, e) {
+            match send_webhook_checked(url, e, cfg.allow_local_destinations) {
                 Ok(()) => delivered += 1,
                 Err(err) => log::warn(format!("webhook delivery failed: {err}")),
             }
         }
         if !cfg.ntfy.is_empty() {
-            match send_ntfy(&cfg.ntfy, e) {
+            match send_ntfy_checked(&cfg.ntfy, e, cfg.allow_local_destinations) {
                 Ok(()) => delivered += 1,
                 Err(err) => log::warn(format!("ntfy delivery failed: {err}")),
+            }
+        }
+        if cfg.email.configured() {
+            match send_email(&cfg.email, e) {
+                Ok(()) => delivered += 1,
+                Err(err) => log::warn(format!("email delivery failed: {err}")),
             }
         }
         // Give up on an event after an hour of failed retries.
@@ -190,7 +198,70 @@ fn agent() -> ureq::Agent {
         .into()
 }
 
-pub fn send_webhook(url: &str, e: &EventRow) -> Result<(), String> {
+/// Refuse destinations that resolve to loopback, link-local (including the
+/// 169.254.169.254 cloud metadata service), unspecified or multicast
+/// addresses unless `allow_local` is set.
+pub fn check_destination(url: &str, allow_local: bool) -> Result<(), String> {
+    use std::net::ToSocketAddrs;
+    let rest = url
+        .strip_prefix("https://")
+        .map(|r| (r, 443))
+        .or_else(|| url.strip_prefix("http://").map(|r| (r, 80)));
+    let Some((rest, default_port)) = rest else {
+        return Err("only http(s) URLs are allowed".into());
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let authority = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    let (host, port) = if let Some(v6) = authority.strip_prefix('[') {
+        let (h, tail) = v6.split_once(']').ok_or("bad IPv6 host")?;
+        (
+            h.to_string(),
+            tail.strip_prefix(':')
+                .and_then(|p| p.parse().ok())
+                .unwrap_or(default_port),
+        )
+    } else {
+        match authority.rsplit_once(':') {
+            Some((h, p)) if p.chars().all(|c| c.is_ascii_digit()) && !p.is_empty() => {
+                (h.to_string(), p.parse().map_err(|_| "bad port")?)
+            }
+            _ => (authority.to_string(), default_port),
+        }
+    };
+    if allow_local {
+        return Ok(());
+    }
+    let addrs: Vec<std::net::SocketAddr> = (host.as_str(), port)
+        .to_socket_addrs()
+        .map_err(|err| format!("{host}: {err}"))?
+        .collect();
+    let local = |ip: IpAddr| match ip {
+        IpAddr::V4(v) => {
+            v.is_loopback()
+                || v.is_link_local()
+                || v.is_unspecified()
+                || v.is_multicast()
+                || v.is_broadcast()
+        }
+        IpAddr::V6(v) => {
+            v.is_loopback()
+                || v.is_unspecified()
+                || v.is_multicast()
+                || (v.segments()[0] & 0xffc0) == 0xfe80
+                || v.to_ipv4_mapped()
+                    .is_some_and(|m| m.is_loopback() || m.is_link_local())
+        }
+    };
+    if addrs.iter().any(|a| local(a.ip())) {
+        return Err(format!(
+            "{host} resolves to a loopback or link-local address; set [alerts] allow_local_destinations = true if intended"
+        ));
+    }
+    Ok(())
+}
+
+pub fn send_webhook_checked(url: &str, e: &EventRow, allow_local: bool) -> Result<(), String> {
+    check_destination(url, allow_local).map_err(|err| format!("{}: {err}", redact(url)))?;
     agent()
         .post(url)
         .header("Content-Type", "application/json")
@@ -199,7 +270,8 @@ pub fn send_webhook(url: &str, e: &EventRow) -> Result<(), String> {
         .map_err(|err| format!("{}: {err}", redact(url)))
 }
 
-pub fn send_ntfy(url: &str, e: &EventRow) -> Result<(), String> {
+pub fn send_ntfy_checked(url: &str, e: &EventRow, allow_local: bool) -> Result<(), String> {
+    check_destination(url, allow_local).map_err(|err| format!("{}: {err}", redact(url)))?;
     let priority = match e.severity.as_str() {
         "critical" => "urgent",
         "warning" => "high",
@@ -220,6 +292,63 @@ pub fn send_ntfy(url: &str, e: &EventRow) -> Result<(), String> {
         .send(e.message.as_bytes())
         .map(|_| ())
         .map_err(|err| format!("{}: {err}", redact(url)))
+}
+
+/// Send one event by SMTP.
+pub fn send_email(cfg: &crate::config::Email, e: &EventRow) -> Result<(), String> {
+    use lettre::{
+        Message, SmtpTransport, Transport,
+        message::{Mailbox, header::ContentType},
+        transport::smtp::authentication::Credentials,
+    };
+    let from: Mailbox = if cfg.from.is_empty() {
+        format!("ONO <ono@{}>", cfg.smtp_host)
+    } else {
+        cfg.from.clone()
+    }
+    .parse()
+    .map_err(|err| format!("from address: {err}"))?;
+    let mut msg = Message::builder()
+        .from(from)
+        .subject(ascii(&format!("[ONO {}] {}", e.severity, e.subject)));
+    for to in &cfg.to {
+        msg = msg.to(to
+            .parse()
+            .map_err(|err| format!("to address {to}: {err}"))?);
+    }
+    let body = format!(
+        "{}
+
+{}
+
+Severity: {}
+Event: {}
+Time: {} (Unix ms)
+
+-- Open Network Observatory",
+        e.subject, e.message, e.severity, e.kind, e.ts
+    );
+    let msg = msg
+        .header(ContentType::TEXT_PLAIN)
+        .body(body)
+        .map_err(|err| err.to_string())?;
+    let builder = match cfg.security.as_str() {
+        "tls" => SmtpTransport::relay(&cfg.smtp_host),
+        "none" => Ok(SmtpTransport::builder_dangerous(&cfg.smtp_host)),
+        _ => SmtpTransport::starttls_relay(&cfg.smtp_host),
+    }
+    .map_err(|err| format!("smtp {}: {err}", cfg.smtp_host))?;
+    let mut builder = builder
+        .port(cfg.smtp_port)
+        .timeout(Some(Duration::from_secs(15)));
+    if !cfg.username.is_empty() {
+        builder = builder.credentials(Credentials::new(cfg.username.clone(), cfg.password.clone()));
+    }
+    builder
+        .build()
+        .send(&msg)
+        .map(|_| ())
+        .map_err(|err| format!("smtp {}: {err}", cfg.smtp_host))
 }
 
 /// Header values must be visible ASCII.
@@ -301,11 +430,92 @@ mod tests {
             message: "no answer".into(),
             acknowledged: false,
         };
-        send_webhook(&url, &e).unwrap();
+        // Loopback destinations are refused unless explicitly allowed (ONO-6).
+        assert!(
+            send_webhook_checked(&url, &e, false)
+                .unwrap_err()
+                .contains("loopback")
+        );
+        send_webhook_checked(&url, &e, true).unwrap();
         let req = server.join().unwrap();
         assert!(req.starts_with("POST /hooks/secret-token"));
         assert!(req.contains("core-sw is down"));
         assert!(!redact(&url).contains("secret-token"));
-        assert!(send_webhook("http://127.0.0.1:1/x", &e).is_err());
+        assert!(send_webhook_checked("http://127.0.0.1:1/x", &e, true).is_err());
+        assert!(check_destination("http://169.254.169.254/latest/meta-data", false).is_err());
+        assert!(check_destination("http://[::1]:8080/", false).is_err());
+        assert!(check_destination("http://user:pw@127.0.0.1/", false).is_err());
+        assert!(check_destination("ftp://example.com/", true).is_err());
+        assert!(check_destination("https://192.0.2.10/hook", false).is_ok());
+    }
+
+    #[test]
+    fn email_to_loopback_smtp() {
+        use std::io::{BufRead, BufReader};
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let server = thread::spawn(move || {
+            let (s, _) = l.accept().unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut w = s.try_clone().unwrap();
+            let mut r = BufReader::new(s);
+            let mut data = String::new();
+            w.write_all(b"220 fake ESMTP\r\n").unwrap();
+            let mut in_data = false;
+            loop {
+                let mut line = String::new();
+                if r.read_line(&mut line).unwrap_or(0) == 0 {
+                    break;
+                }
+                if in_data {
+                    if line == ".\r\n" {
+                        in_data = false;
+                        w.write_all(b"250 queued\r\n").unwrap();
+                    } else {
+                        data.push_str(&line);
+                    }
+                    continue;
+                }
+                let cmd = line.to_ascii_uppercase();
+                let reply: &[u8] = if cmd.starts_with("EHLO") {
+                    b"250-fake\r\n250 8BITMIME\r\n"
+                } else if cmd.starts_with("DATA") {
+                    in_data = true;
+                    b"354 go\r\n"
+                } else if cmd.starts_with("QUIT") {
+                    w.write_all(b"221 bye\r\n").unwrap();
+                    break;
+                } else {
+                    b"250 ok\r\n"
+                };
+                w.write_all(reply).unwrap();
+            }
+            data
+        });
+        let cfg = crate::config::Email {
+            smtp_host: "127.0.0.1".into(),
+            smtp_port: port,
+            security: "none".into(),
+            from: "ono@example.net".into(),
+            to: vec!["admin@example.net".into()],
+            ..Default::default()
+        };
+        let e = EventRow {
+            id: 1,
+            ts: 1,
+            kind: "device_down".into(),
+            severity: "critical".into(),
+            device_id: None,
+            subject: "core-sw is down".into(),
+            message: "no answer".into(),
+            acknowledged: false,
+        };
+        send_email(&cfg, &e).unwrap();
+        let data = server.join().unwrap();
+        assert!(
+            data.contains("Subject: [ONO critical] core-sw is down"),
+            "{data}"
+        );
+        assert!(data.contains("no answer"));
     }
 }

@@ -86,7 +86,7 @@ function askToken() {
 let timers = [];
 let cleanup = [];
 function every(ms, fn) { fn(); timers.push(setInterval(fn, ms)); }
-const pages = { overview, map, devices, device: deviceDetail, traffic, events, logs, exporters, discovery, settings };
+const pages = { overview, map, devices, device: deviceDetail, traffic, events, logs, tools, exporters, discovery, settings };
 function route() {
   timers.forEach(clearInterval); timers = [];
   cleanup.forEach((f) => f()); cleanup = [];
@@ -97,7 +97,7 @@ function route() {
   view.className = page === 'map' ? 'full' : '';
   view.replaceChildren();
   $('#title').textContent = { overview: 'Overview', map: 'Network map', devices: 'Devices', device: 'Device', traffic: 'Traffic',
-    events: 'Events and alerts', logs: 'Syslog', exporters: 'NetFlow exporters', discovery: 'Discovery', settings: 'Settings' }[page] || 'Overview';
+    events: 'Events and alerts', logs: 'Syslog', tools: 'Tools', exporters: 'NetFlow exporters', discovery: 'Discovery', settings: 'Settings' }[page] || 'Overview';
   fn(arg).catch((e) => view.replaceChildren(empty('Could not load this page', e.message)));
 }
 window.addEventListener('hashchange', route);
@@ -125,7 +125,9 @@ async function footer() {
       h('div', {}, 'v' + s.version),
       h('div', {}, nf.running ? `NetFlow ${nf.listen}` : nf.enabled ? 'NetFlow: not listening' : 'NetFlow off'),
       h('div', {}, s.discovery.running ? `Scanning ${s.discovery.probed}/${s.discovery.total}` : 'Discovery idle'),
-      pend && h('div', { style: { color: 'var(--warn)' } }, pend));
+      pend && h('div', { style: { color: 'var(--warn)' } }, pend),
+      location.protocol === 'http:' && !['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname) &&
+        h('div', { style: { color: 'var(--warn)' } }, 'Plain HTTP: the token and data are visible on the network. Enable HTTPS in Settings → Server.'));
     $('#scan-now').disabled = s.discovery.running;
     const ev = await api('/events?limit=1&open=true');
     const badge = $('#alert-badge');
@@ -527,6 +529,7 @@ function deviceBody(d, { full = false } = {}) {
         h('td', { class: 'num' }, rate(i.in_bps)), h('td', { class: 'num' }, rate(i.out_bps))))))],
     h('h3', {}, 'Monitoring'), monitorBox(d),
     h('h3', {}, 'Recent logs'), deviceLogs(d),
+    h('h3', {}, 'Tools'), deviceTools(d),
     h('h3', {}, 'Edit'),
     h('div', { class: 'grid', style: { gap: '8px' } }, label, kindSel, notes,
       h('div', { class: 'row' }, h('button', { class: 'primary', onclick: save }, 'Save'), h('span', { class: 'muted' }, 'Setting the type stops automatic reclassification.'),
@@ -697,6 +700,7 @@ const FIELDS = {
     ['interval_minutes', 'num', 'Interval (minutes)', '0 = only when you press Scan now'], ['icmp', 'bool', 'ICMP ping'], ['tcp_ports', 'nums', 'TCP ports'],
     ['timeout_ms', 'num', 'Probe timeout (ms)'], ['workers', 'num', 'Parallel probes'], ['max_hosts', 'num', 'Maximum addresses per run'],
     ['reverse_dns', 'bool', 'Reverse DNS names'], ['arp', 'bool', 'Read ARP table'],
+    ['ipv6', 'bool', 'IPv6 addresses', 'Attach IPv6 addresses from the neighbor cache to discovered devices'],
     ['identify', 'bool', 'Fingerprint devices', 'MAC vendor, NetBIOS, mDNS, UPnP/SSDP, SSH and HTTP banners. For full vendor coverage put the IEEE oui.csv next to the database']],
   snmp: [['enabled', 'bool', 'SNMP discovery'], ['communities', 'secrets', 'Communities (v1/v2c)', 'Tried in order. Read-only communities are enough.'],
     ['timeout_ms', 'num', 'Timeout (ms)'], ['retries', 'num', 'Retries'], ['max_repetitions', 'num', 'GetBulk repetitions'], ['poll_minutes', 'num', 'Interface poll (minutes)']],
@@ -709,6 +713,9 @@ const FIELDS = {
     ['webhooks', 'secrets', 'Webhook URLs', 'Slack, Microsoft Teams, Discord, Mattermost or any JSON endpoint; separate several with spaces'],
     ['ntfy', 'secret', 'ntfy topic URL', 'Phone push notifications, e.g. https://ntfy.sh/your-private-topic'],
     ['exporter_silent_minutes', 'num', 'Report silent exporters after (minutes)', '0 = off']],
+  'alerts.email': [['smtp_host', 'text', 'SMTP server', 'Leave empty to turn email alerts off'], ['smtp_port', 'num', 'Port', '587 for STARTTLS, 465 for TLS'],
+    ['security', 'select:starttls,tls,none', 'Security', '"none" only for a relay on your own network'], ['username', 'text', 'Username'], ['password', 'secret', 'Password'],
+    ['from', 'text', 'From address', 'e.g. ONO <ono@example.com>'], ['to', 'list', 'Recipients', 'separate several with spaces']],
   syslog: [['enabled', 'bool', 'Syslog receiver', 'Point routers, switches, firewalls and servers at this machine to collect their logs'],
     ['listen', 'text', 'Listen address', 'UDP address:port; 514 needs privileges on Linux/FreeBSD (use e.g. 0.0.0.0:5514); restart required'],
     ['allow', 'list', 'Allowed senders', 'blank = accept any'],
@@ -731,8 +738,8 @@ async function settings() {
       h('label', { class: 'pill' }, 'Theme ', h('select', { onchange: (e) => { store.set('ono.theme', e.target.value); applyTheme(); } },
         ['auto', 'light', 'dark'].map((t) => h('option', { value: t, selected: (store.get('ono.theme') || 'auto') === t }, t)))))));
   function render() {
-    tabBar.replaceChildren(...Object.keys(FIELDS).map((t) => h('button', { class: t === tab ? 'on' : '', onclick: () => { tab = t; render(); } }, t === 'snmp' ? 'SNMP' : t === 'netflow' ? 'NetFlow' : t[0].toUpperCase() + t.slice(1))));
-    if (tab === 'alerts') {
+    tabBar.replaceChildren(...Object.keys(FIELDS).map((t) => h('button', { class: t === tab ? 'on' : '', onclick: () => { tab = t; render(); } }, ({ snmp: 'SNMP', netflow: 'NetFlow', 'alerts.email': 'Email' })[t] || t[0].toUpperCase() + t.slice(1))));
+    if (tab === 'alerts' || tab === 'alerts.email') {
       const out = h('div', { class: 'help', style: { gridColumn: '1 / -1' } });
       queueMicrotask(() => form.append(h('div', { style: { gridColumn: '1 / -1' }, class: 'row' },
         h('button', { onclick: async () => {
@@ -744,7 +751,7 @@ async function settings() {
         } }, 'Send test notification'), out)));
     }
     form.replaceChildren(...FIELDS[tab].flatMap(([key, type, label, help]) => {
-      const sec = config[tab]; const v = sec[key];
+      const sec = tab.split('.').reduce((o, k) => o[k], config); const v = sec[key];
       let input;
       if (type.startsWith('select:')) input = h('select', { onchange: (e) => (sec[key] = typeof v === 'number' ? Number(e.target.value) : e.target.value) }, type.slice(7).split(',').map((o) => h('option', { value: o, selected: o === String(v) }, o)));
       else if (type === 'bool') input = h('input', { type: 'checkbox', checked: v, onchange: (e) => (sec[key] = e.target.checked) });
@@ -862,6 +869,51 @@ async function logs() {
   [q, ip].forEach((i) => i.addEventListener('input', () => { clearTimeout(t); t = setTimeout(load, 300); }));
   sev.addEventListener('change', load);
   every(5000, () => live.checked ? load() : null);
+}
+
+// ---------- tools ----------
+function pingView(r) {
+  const ok = r.replies.filter((x) => x != null);
+  return h('div', {}, h('div', { class: 'row' }, r.replies.map((x) => h('span', { class: 'pill' }, h('span', { class: 'dot ' + (x == null ? 'down' : 'up') }), x == null ? 'timeout' : x.toFixed(1) + ' ms'))),
+    h('div', { class: 'muted' }, `${ok.length}/${r.replies.length} answered via ${r.method.toUpperCase()}` + (ok.length ? `, avg ${(ok.reduce((a, b) => a + b, 0) / ok.length).toFixed(1)} ms` : '')));
+}
+function traceView(r) {
+  return r.hops.length ? h('table', {}, h('tbody', {}, r.hops.map((x) => h('tr', {}, h('td', { class: 'num' }, x.ttl),
+    h('td', { class: 'mono' }, x.address || '*'), h('td', { class: 'num muted' }, x.rtt_ms != null ? x.rtt_ms.toFixed(1) + ' ms' : ''))))) : h('div', { class: 'muted' }, 'No hops answered.');
+}
+async function runTool(out, fn) {
+  out.replaceChildren(h('span', { class: 'muted' }, 'Running…'));
+  try { out.replaceChildren(await fn()); } catch (e) { out.replaceChildren(h('span', { style: { color: 'var(--bad)' } }, e.message)); }
+}
+function deviceTools(d) {
+  const out = h('div', { style: { marginTop: '8px' } });
+  const post = (path, body) => api(path, { method: 'POST', body: JSON.stringify(body || {}) });
+  return h('div', {}, h('div', { class: 'row' },
+    d.ip && h('button', { onclick: () => runTool(out, async () => pingView(await post('/tools/ping', { ip: d.ip, count: 4 }))) }, 'Ping'),
+    d.ip && h('button', { onclick: () => runTool(out, async () => traceView(await post('/tools/traceroute', { ip: d.ip }))) }, 'Traceroute'),
+    d.ip && h('button', { onclick: () => runTool(out, async () => {
+      const r = await post(`/devices/${d.id}/scan`, { range: 'top' });
+      return h('div', {}, r.open_tcp_ports.length ? `Open: ${r.open_tcp_ports.map((p) => portName(p)).join(', ')}` : 'No open ports among the common ports.');
+    }) }, 'Scan common ports'),
+    d.ip && h('button', { onclick: () => runTool(out, async () => {
+      const r = await post(`/devices/${d.id}/scan`, { range: '1-1024' });
+      return h('div', {}, r.open_tcp_ports.length ? `Open: ${r.open_tcp_ports.map((p) => portName(p)).join(', ')}` : 'No open ports 1–1024.');
+    }) }, 'Scan 1–1024'),
+    d.mac && h('button', { onclick: () => runTool(out, async () => { const r = await post(`/devices/${d.id}/wake`); return h('div', {}, `Magic packet sent on ${r.sent} broadcast address(es).`); }) }, 'Wake (WoL)')), out);
+}
+async function tools() {
+  const ip = h('input', { type: 'text', placeholder: 'IP address', style: { width: '220px' } });
+  const out = h('div', { style: { marginTop: '12px' } });
+  const post = (path, body) => api(path, { method: 'POST', body: JSON.stringify(body) });
+  view.append(h('div', { class: 'card' }, h('h2', {}, 'Network diagnostics from this server'),
+    h('div', { class: 'row' }, ip,
+      h('button', { class: 'primary', onclick: () => runTool(out, async () => pingView(await post('/tools/ping', { ip: ip.value, count: 4 }))) }, 'Ping'),
+      h('button', { onclick: () => runTool(out, async () => traceView(await post('/tools/traceroute', { ip: ip.value }))) }, 'Traceroute')),
+    h('p', { class: 'muted' }, 'Ping uses ICMP where available, otherwise TCP. Port scans and Wake-on-LAN are in each device\'s panel.'), out),
+    h('div', { style: { height: '16px' } }),
+    h('div', { class: 'card' }, h('h2', {}, 'Integrations'),
+      h('p', {}, 'Prometheus: scrape ', h('span', { class: 'mono' }, location.origin + '/metrics'), ' (send the API token as a bearer token if one is set).'),
+      h('p', {}, 'REST API: ', h('span', { class: 'mono' }, location.origin + '/api/v1/…'), ' — see docs/API.md.')));
 }
 
 // ---------- prefs ----------

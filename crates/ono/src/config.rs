@@ -104,6 +104,45 @@ pub struct Alerts {
     pub ntfy: String,
     /// Report a NetFlow exporter that sends nothing for this long; 0 = off.
     pub exporter_silent_minutes: u64,
+    pub email: Email,
+    /// Allow webhook/ntfy destinations on loopback or link-local addresses
+    /// (refused by default so an edited config cannot reach local services
+    /// or cloud metadata endpoints).
+    pub allow_local_destinations: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Email {
+    /// SMTP server; empty = email off.
+    pub smtp_host: String,
+    pub smtp_port: u16,
+    /// starttls (port 587), tls (implicit, port 465) or none (local relays only).
+    pub security: String,
+    pub username: String,
+    pub password: String,
+    pub from: String,
+    pub to: Vec<String>,
+}
+
+impl Default for Email {
+    fn default() -> Self {
+        Self {
+            smtp_host: String::new(),
+            smtp_port: 587,
+            security: "starttls".into(),
+            username: String::new(),
+            password: String::new(),
+            from: String::new(),
+            to: Vec::new(),
+        }
+    }
+}
+
+impl Email {
+    pub fn configured(&self) -> bool {
+        !self.smtp_host.is_empty() && !self.to.is_empty()
+    }
 }
 
 impl Default for Alerts {
@@ -113,6 +152,8 @@ impl Default for Alerts {
             webhooks: Vec::new(),
             ntfy: String::new(),
             exporter_silent_minutes: 15,
+            email: Email::default(),
+            allow_local_destinations: false,
         }
     }
 }
@@ -128,6 +169,14 @@ pub struct Server {
     /// self-signed pair next to the config file.
     pub cert: String,
     pub key: String,
+    /// Extra host names the dashboard may be reached by (e.g. a DNS name).
+    /// Requests with any other Host header are refused, which blocks DNS
+    /// rebinding. Loopback, the listen address, local addresses (when
+    /// listening on all interfaces) and the machine name are always allowed.
+    pub allowed_hosts: Vec<String>,
+    /// Who may embed the dashboard in a frame (CSP frame-ancestors sources,
+    /// e.g. "https://firewall.example"); empty = nobody.
+    pub frame_ancestors: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -167,6 +216,8 @@ pub struct Discovery {
     pub arp: bool,
     /// Fingerprint hosts: MAC vendor, NetBIOS, mDNS, UPnP, SSH/HTTP banners.
     pub identify: bool,
+    /// Attach IPv6 addresses from the neighbor cache to devices (by MAC).
+    pub ipv6: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -200,6 +251,8 @@ impl Default for Server {
             tls: false,
             cert: String::new(),
             key: String::new(),
+            allowed_hosts: Vec::new(),
+            frame_ancestors: Vec::new(),
         }
     }
 }
@@ -244,6 +297,7 @@ impl Default for Discovery {
             reverse_dns: true,
             arp: true,
             identify: true,
+            ipv6: true,
         }
     }
 }
@@ -286,9 +340,9 @@ impl Config {
             let _ = std::fs::create_dir_all(dir);
         }
         let tmp = path.with_extension("toml.tmp");
-        std::fs::write(
+        write_private(
             &tmp,
-            format!("# Written by ono. See docs/CONFIG.md.\n{text}"),
+            format!("# Written by ono. See docs/CONFIG.md.\n{text}").as_bytes(),
         )
         .and_then(|()| std::fs::rename(&tmp, path))
         .map_err(|e| format!("{}: {e}", path.display()))
@@ -368,8 +422,52 @@ impl Config {
                 errors.push(format!("syslog.allow: not an IP address: {a}"));
             }
         }
+        let e = &self.alerts.email;
+        if !["starttls", "tls", "none"].contains(&e.security.as_str()) {
+            errors.push(format!(
+                "alerts.email.security: {} (starttls, tls or none)",
+                e.security
+            ));
+        }
+        if e.configured() {
+            for a in e.to.iter().chain(std::iter::once(&e.from)) {
+                if a.parse::<lettre::message::Mailbox>().is_err() {
+                    errors.push(format!("alerts.email: not an email address: {a}"));
+                }
+            }
+        }
         if self.monitor.interval_seconds < 10 {
             errors.push("monitor.interval_seconds: must be at least 10".into());
+        }
+        for src in &self.server.frame_ancestors {
+            let ok = src == "'self'"
+                || src == "https:"
+                || src == "http:"
+                || ((src.starts_with("https://") || src.starts_with("http://"))
+                    && !src.contains(|c: char| c.is_whitespace() || c == ';' || c == ','));
+            if !ok {
+                errors.push(format!("server.frame_ancestors: not a CSP source: {src}"));
+            }
+        }
+        for (key, path) in [
+            ("storage.path", &self.storage.path),
+            ("server.cert", &self.server.cert),
+            ("server.key", &self.server.key),
+        ] {
+            // Network paths would make the service (LocalSystem on Windows)
+            // authenticate to, and write to, another machine.
+            if path.starts_with("\\\\") || path.starts_with("//") {
+                errors.push(format!("{key}: network (UNC) paths are not allowed"));
+            }
+        }
+        if self.storage.max_db_mb > 1_048_576 {
+            errors.push("storage.max_db_mb: at most 1048576 (1 TiB)".into());
+        }
+        if self.discovery.max_hosts > 65_536 {
+            errors.push("discovery.max_hosts: at most 65536".into());
+        }
+        if self.netflow.queue > 1_000_000 {
+            errors.push("netflow.queue: at most 1000000".into());
         }
         if self.netflow.queue == 0 {
             errors.push("netflow.queue: must be at least 1".into());
@@ -403,6 +501,7 @@ impl Config {
         hide(&mut c.server.token);
         c.alerts.webhooks.iter_mut().for_each(hide);
         hide(&mut c.alerts.ntfy);
+        hide(&mut c.alerts.email.password);
         c.snmp.communities.iter_mut().for_each(hide);
         c.traps.communities.iter_mut().for_each(hide);
         for u in &mut c.snmp.v3 {
@@ -421,6 +520,10 @@ impl Config {
         };
         keep(&mut self.server.token, &current.server.token);
         keep(&mut self.alerts.ntfy, &current.alerts.ntfy);
+        keep(
+            &mut self.alerts.email.password,
+            &current.alerts.email.password,
+        );
         for (i, c) in self.traps.communities.iter_mut().enumerate() {
             if let Some(old) = current.traps.communities.get(i) {
                 keep(c, old);
@@ -453,6 +556,27 @@ impl Config {
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .map_or_else(|| PathBuf::from("ono.db"), |p| p.join("ono.db"))
+    }
+}
+
+/// Write a file readable by its owner only on Unix (the config holds the API
+/// token and SNMP/alert secrets). On Windows the state directory ACL applies.
+fn write_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)?;
+        f.write_all(data)
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::write(path, data)
     }
 }
 
@@ -514,6 +638,19 @@ mod tests {
         assert!(Config::parse("[server]\nlisten = '0.0.0.0:8787'\ntoken = 'x'").is_ok());
         assert!(Config::parse("[discovery]\nnetworks = ['10.0.0.0/33']").is_err());
         assert!(Config::parse("[netflow]\nbogus = 1").is_err());
+    }
+
+    #[test]
+    fn rejects_network_paths_and_huge_limits() {
+        // TOML literal string '\\attacker\share\ono.db' is a UNC path.
+        assert!(Config::parse("[storage]\npath = '\\\\attacker\\share\\ono.db'").is_err());
+        assert!(Config::parse("[server]\ncert = '//attacker/share/c.pem'").is_err());
+        assert!(Config::parse("[storage]\nmax_db_mb = 99999999").is_err());
+        assert!(Config::parse("[discovery]\nmax_hosts = 4000000000").is_err());
+        assert!(
+            Config::parse("[server]\nframe_ancestors = ['https://fw.example', \"'self'\"]").is_ok()
+        );
+        assert!(Config::parse("[server]\nframe_ancestors = ['* ; script-src *']").is_err());
     }
 
     #[test]

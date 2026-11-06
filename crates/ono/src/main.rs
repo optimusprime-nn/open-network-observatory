@@ -6,6 +6,7 @@ mod demo;
 mod discovery;
 mod identify;
 mod log;
+mod metrics;
 mod monitor;
 mod net;
 #[cfg(windows)]
@@ -13,6 +14,7 @@ mod service;
 mod snmp;
 mod syslog;
 mod tls;
+mod tools;
 mod traps;
 mod web;
 
@@ -389,6 +391,12 @@ pub(crate) fn serve(
         restart_pending: Mutex::new(Vec::new()),
         syslog_received: syslog_rx,
         traps_received: traps_rx,
+        allowed_hosts: web::allowed_hosts(&cfg),
+        frame_ancestors: if cfg.server.frame_ancestors.is_empty() {
+            "'none'".to_string()
+        } else {
+            cfg.server.frame_ancestors.join(" ")
+        },
     });
 
     let listen: SocketAddr = cfg
