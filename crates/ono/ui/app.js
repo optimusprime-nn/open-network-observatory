@@ -62,7 +62,7 @@ const empty = (title, ...text) => h('div', { class: 'empty' }, h('b', {}, title)
 let token = '';
 try { token = localStorage.getItem('ono.token') || ''; } catch (_) { /* storage blocked */ }
 async function api(path, opts = {}) {
-  const headers = { 'Content-Type': 'application/json' };
+  const headers = { 'Content-Type': 'application/json', ...(opts.headers || {}) };
   if (token) headers.Authorization = 'Bearer ' + token;
   const res = await fetch('/api/v1' + path, { ...opts, headers });
   if (res.status === 401) { signIn(); throw new Error('sign in required'); }
@@ -112,11 +112,34 @@ function askToken() {
   input.addEventListener('keydown', (e) => e.key === 'Enter' && save());
 }
 
+// Fetch a file from the API (with the same credentials) and save it.
+async function download(path, fallback) {
+  const headers = {};
+  if (token) headers.Authorization = 'Bearer ' + token;
+  const res = await fetch('/api/v1' + path, { headers });
+  if (res.status === 401) { signIn(); throw new Error('sign in required'); }
+  if (!res.ok) { let m = res.statusText; try { m = (await res.json()).error || m; } catch (_) { /* not json */ } throw new Error(m); }
+  const name = /filename="([^"]+)"/.exec(res.headers.get('content-disposition') || '')?.[1] || fallback;
+  const a = h('a', { href: URL.createObjectURL(await res.blob()), download: name });
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+}
+let sitesCache = null;
+async function siteList(refresh = false) {
+  if (!sitesCache || refresh) sitesCache = await api('/sites');
+  return sitesCache;
+}
+const tagPills = (tags) => (tags || []).map((t) => h('span', { class: 'pill tag' }, '#' + t));
+function siteOptions(list, { all = 'All sites', none = 'No site' } = {}) {
+  return [h('option', { value: '*' }, all), ...list.sites.filter((x) => x.site).map((x) => h('option', { value: x.site }, `${x.site} (${x.devices})`)),
+    list.sites.some((x) => !x.site) && h('option', { value: '' }, none)];
+}
+
 // ---------- routing ----------
 let timers = [];
 let cleanup = [];
 function every(ms, fn) { fn(); timers.push(setInterval(fn, ms)); }
-const pages = { overview, map, devices, device: deviceDetail, traffic, events, logs, tools, exporters, discovery, settings };
+const pages = { overview, map, devices, device: deviceDetail, traffic, events, logs, tools, exporters, discovery, reports, settings };
 function route() {
   timers.forEach(clearInterval); timers = [];
   cleanup.forEach((f) => f()); cleanup = [];
@@ -127,7 +150,7 @@ function route() {
   view.className = page === 'map' ? 'full' : '';
   view.replaceChildren();
   $('#title').textContent = { overview: 'Overview', map: 'Network map', devices: 'Devices', device: 'Device', traffic: 'Traffic',
-    events: 'Events and alerts', logs: 'Syslog', tools: 'Tools', exporters: 'NetFlow exporters', discovery: 'Discovery', settings: 'Settings' }[page] || 'Overview';
+    events: 'Events and alerts', logs: 'Syslog', tools: 'Tools', exporters: 'NetFlow exporters', discovery: 'Discovery', reports: 'Reports', settings: 'Settings' }[page] || 'Overview';
   fn(arg).catch((e) => view.replaceChildren(empty('Could not load this page', e.message)));
 }
 window.addEventListener('hashchange', route);
@@ -276,13 +299,21 @@ async function map() {
   const showArp = h('input', { type: 'checkbox', checked: true });
   const animate = h('input', { type: 'checkbox', checked: true });
   const window_ = h('select', {}, [['1', 'Traffic: 1 min'], ['5', '5 min'], ['15', '15 min'], ['60', '1 hour']].map(([v, t]) => h('option', { value: v, selected: v === '5' }, t)));
+  const siteF = h('select', { title: 'Show one site', onchange: () => { store.set('ono.map.site', siteF.value); layout.heat = Math.max(layout.heat, .4); userCam = false; } }, h('option', { value: '*' }, 'All sites'));
+  const bySite = h('input', { type: 'checkbox', checked: store.get('ono.map.bysite') === '1', onchange: () => { store.set('ono.map.bysite', bySite.checked ? '1' : '0'); layout.heat = Math.max(layout.heat, .6); } });
+  siteList(true).then((l) => {
+    siteF.replaceChildren(...siteOptions(l).filter(Boolean));
+    const want = store.get('ono.map.site') || '*';
+    siteF.value = [...siteF.options].some((o) => o.value === want) ? want : '*';
+  }).catch(() => {});
   const hidden = new Set(JSON.parse(store.get('ono.map.hidden') || '[]'));
   const legend = h('div', { class: 'legend' },
     [...KINDS, 'external'].map((k) => h('label', {}, h('input', { type: 'checkbox', checked: !hidden.has(k), onchange: (e) => { e.target.checked ? hidden.delete(k) : hidden.add(k); store.set('ono.map.hidden', JSON.stringify([...hidden])); } }),
       h('span', { class: 'dot', style: { background: kindColor(k) } }), KIND_LABEL[k])),
     h('span', { class: 'muted' }, h('span', { class: 'edge-key' }), ' LLDP/CDP ', h('span', { class: 'edge-key medium' }), ' switch port ', h('span', { class: 'edge-key low' }), ' ARP/flow'));
   wrap.append(canvas,
-    h('div', { class: 'map-tools' }, search, window_,
+    h('div', { class: 'map-tools' }, search, window_, siteF,
+      h('label', { class: 'pill', title: 'Pull devices of the same site together' }, bySite, 'Group by site'),
       h('label', { class: 'pill' }, hideHosts, 'Infrastructure only'),
       h('label', { class: 'pill' }, showArp, 'Inferred links'),
       h('label', { class: 'pill' }, animate, 'Animate traffic'),
@@ -306,6 +337,7 @@ async function map() {
   };
   function visible(n) {
     if (hidden.has(n.kind)) return false;
+    if (siteF.value !== '*' && n.kind !== 'external' && (n.site || '') !== siteF.value) return false;
     if (hideHosts.checked && !infra.has(n.kind)) return false;
     return true;
   }
@@ -357,6 +389,23 @@ async function map() {
       }
       a.vx -= a.x * .002; a.vy -= a.y * .002; // gentle gravity
     }
+    if (bySite.checked) {
+      // Each site is pulled toward its own centroid, and the centroids apart.
+      const groups = new Map();
+      for (const n of vs) { if (!n.site) continue; const g = groups.get(n.site) || { x: 0, y: 0, n: 0, px: 0, py: 0 }; g.x += n.x; g.y += n.y; g.n++; groups.set(n.site, g); }
+      const cs = [...groups.values()];
+      for (const g of cs) { g.x /= g.n; g.y /= g.n; }
+      for (let i = 0; i < cs.length; i++) for (let j = i + 1; j < cs.length; j++) {
+        const dx = cs[i].x - cs[j].x, dy = cs[i].y - cs[j].y, d = Math.hypot(dx, dy) || 1;
+        if (d > 700) continue;
+        const f = (700 - d) * .01;
+        cs[i].px += dx / d * f; cs[i].py += dy / d * f; cs[j].px -= dx / d * f; cs[j].py -= dy / d * f;
+      }
+      for (const n of vs) {
+        const g = n.site && groups.get(n.site);
+        if (g) { n.vx += (g.x - n.x) * .03 + g.px; n.vy += (g.y - n.y) * .03 + g.py; }
+      }
+    }
     for (const e of es) {
       const ext = e.kind === 'flow';
       const want = ext ? 320 : e.confidence === 'high' ? 190 : e.confidence === 'medium' ? 55 : 90;
@@ -398,7 +447,7 @@ async function map() {
     ctx.clearRect(0, 0, w, hh);
     ctx.translate(w / 2 + cam.x, hh / 2 + cam.y); ctx.scale(cam.k, cam.k);
     const q = search.value.trim().toLowerCase();
-    const match = (n) => q && [n.label, n.ip, n.vendor, n.kind].some((v) => v && String(v).toLowerCase().includes(q));
+    const match = (n) => q && [n.label, n.ip, n.vendor, n.kind, n.site, ...(n.tags || [])].some((v) => v && String(v).toLowerCase().includes(q));
     const focus = selected || hover;
     const near = new Set();
     const es = visibleEdges();
@@ -528,14 +577,22 @@ function deviceBody(d, { full = false } = {}) {
   const kindSel = h('select', {}, KINDS.map((k) => h('option', { value: k, selected: k === d.kind }, KIND_LABEL[k])));
   const label = h('input', { type: 'text', value: d.label || '', placeholder: d.name });
   const notes = h('textarea', { rows: 2, style: { width: '100%' } }); notes.value = d.notes || '';
+  const siteIn = h('input', { type: 'text', value: d.site || '', placeholder: 'Site (e.g. HQ, Branch 2)', list: 'ono-sites' });
+  const tagsIn = h('input', { type: 'text', value: (d.tags || []).join(' '), placeholder: 'Tags, separated by spaces' });
+  const sites = h('datalist', { id: 'ono-sites' });
+  siteList().then((l) => sites.replaceChildren(...l.sites.filter((x) => x.site).map((x) => h('option', { value: x.site })))).catch(() => {});
   const save = async () => {
-    try { await api('/devices/' + d.id, { method: 'PATCH', body: JSON.stringify({ label: label.value, kind: kindSel.value, notes: notes.value }) }); toast('Saved'); }
-    catch (e) { toast(e.message); }
+    try {
+      await api('/devices/' + d.id, { method: 'PATCH', body: JSON.stringify({ label: label.value, kind: kindSel.value, notes: notes.value,
+        site: siteIn.value.trim(), tags: tagsIn.value.split(/[\s,;]+/).filter(Boolean) }) });
+      sitesCache = null; toast('Saved');
+    } catch (e) { toast(e.message); }
   };
   const ifaces = d.interfaces || [];
   return h('div', {},
     h('h2', {}, statusDot(d.status), ' ', d.name),
     h('div', { class: 'row' }, kindPill(d.kind), d.vendor && h('span', { class: 'pill' }, d.vendor), d.snmp && h('span', { class: 'pill' }, 'SNMP'),
+      d.site && h('span', { class: 'pill' }, '⌂ ' + d.site), tagPills(d.tags),
       !full && h('a', { href: '#/device/' + d.id }, 'Open full page →')),
     h('dl', {},
       h('dt', {}, 'Address'), h('dd', { class: 'mono' }, (d.addresses || []).map((a) => a.ip).join(', ') || d.ip || '–'),
@@ -563,7 +620,7 @@ function deviceBody(d, { full = false } = {}) {
     h('h3', {}, 'Recent logs'), deviceLogs(d),
     h('h3', {}, 'Tools'), deviceTools(d),
     h('h3', {}, 'Edit'),
-    h('div', { class: 'grid', style: { gap: '8px' } }, label, kindSel, notes,
+    h('div', { class: 'grid', style: { gap: '8px' } }, label, kindSel, siteIn, sites, tagsIn, notes,
       h('div', { class: 'row' }, h('button', { class: 'primary', onclick: save }, 'Save'), h('span', { class: 'muted' }, 'Setting the type stops automatic reclassification.'),
         h('span', { class: 'spacer' }),
         h('button', { class: 'danger', onclick: async () => { if (confirm('Forget this device? It will reappear if discovered again.')) { await api('/devices/' + d.id, { method: 'DELETE' }); closeDrawer(); toast('Removed'); } } }, 'Forget'))));
@@ -584,38 +641,93 @@ async function deviceDetail(id) {
 // ---------- Devices ----------
 async function devices() {
   const params = new URLSearchParams(location.hash.split('?')[1] || '');
-  const q = h('input', { type: 'search', placeholder: 'Filter by name, IP, MAC, vendor, type…', value: params.get('q') || '', style: { width: '340px' } });
+  const q = h('input', { type: 'search', placeholder: 'Filter by name, IP, MAC, vendor, type, site, tag…', value: params.get('q') || '', style: { width: '320px' } });
   const kindF = h('select', {}, h('option', { value: '' }, 'All types'), KINDS.map((k) => h('option', { value: k }, KIND_LABEL[k])));
   const statusF = h('select', {}, h('option', { value: '' }, 'Any status'), h('option', { value: 'up' }, 'Up'), h('option', { value: 'down' }, 'Not seen recently'));
-  const body = h('div');
+  const siteF = h('select', {}, h('option', { value: '*' }, 'All sites'));
+  const tagF = h('select', {}, h('option', { value: '' }, 'Any tag'));
+  const fileIn = h('input', { type: 'file', accept: '.csv,text/csv', style: { display: 'none' }, onchange: importCsv });
+  const body = h('div'), bulkBar = h('div', { class: 'bulk', hidden: true });
+  const picked = new Set();
   let sortKey = 'kind', dir = 1, rows = [];
-  view.append(h('div', { class: 'card' }, h('div', { class: 'row', style: { marginBottom: '12px' } }, q, kindF, statusF, h('span', { class: 'spacer' }),
-    h('button', { onclick: exportCsv }, 'Export CSV')), body));
-  const order = (d) => ({ kind: KINDS.indexOf(d.kind), name: d.name.toLowerCase(), ip: ipKey(d.ip), mac: d.mac || '', vendor: d.vendor || '', last_seen: -d.last_seen }[sortKey]);
+  view.append(h('div', { class: 'card' }, h('div', { class: 'row', style: { marginBottom: '12px' } }, q, kindF, statusF, siteF, tagF, h('span', { class: 'spacer' }),
+    h('button', { onclick: () => download('/devices?format=csv&' + filterQuery(), 'ono-devices.csv').catch((e) => toast(e.message)), title: 'Download the devices matching the search, site and tag filters' }, 'Export CSV'),
+    h('button', { onclick: () => fileIn.click(), title: 'Create or update devices from a CSV with an "ip" column and any of label, kind, site, tags, notes, monitored' }, 'Import CSV'), fileIn),
+    bulkBar, body));
+  async function loadSites() {
+    const l = await siteList(true);
+    const [sv, tv] = [siteF.value, tagF.value];
+    siteF.replaceChildren(...siteOptions(l).filter(Boolean)); siteF.value = [...siteF.options].some((o) => o.value === sv) ? sv : '*';
+    tagF.replaceChildren(h('option', { value: '' }, 'Any tag'), ...l.tags.map((t) => h('option', { value: t.tag }, `#${t.tag} (${t.devices})`))); tagF.value = [...tagF.options].some((o) => o.value === tv) ? tv : '';
+  }
+  const filterQuery = () => new URLSearchParams({ q: q.value, ...(siteF.value !== '*' && { site: siteF.value }), ...(tagF.value && { tag: tagF.value }) }).toString();
+  const order = (d) => ({ kind: KINDS.indexOf(d.kind), name: d.name.toLowerCase(), ip: ipKey(d.ip), mac: d.mac || '', vendor: d.vendor || '', site: (d.site || '~').toLowerCase(), last_seen: -d.last_seen }[sortKey]);
+  const shown = () => rows.filter((d) => (!kindF.value || d.kind === kindF.value) && (!statusF.value || d.status === statusF.value));
+  function renderBulk() {
+    bulkBar.hidden = picked.size === 0;
+    if (!picked.size) return;
+    const siteIn = h('input', { type: 'text', placeholder: 'Site', list: 'ono-bulk-sites', style: { width: '140px' } });
+    const tagIn = h('input', { type: 'text', placeholder: 'tag', style: { width: '110px' } });
+    const kindSel = h('select', {}, h('option', { value: '' }, 'Set type…'), KINDS.map((k) => h('option', { value: k }, KIND_LABEL[k])));
+    const monSel = h('select', {}, [['', 'Monitoring…'], ['true', 'Monitor'], ['false', 'Do not monitor'], ['auto', 'Monitor: automatic']].map(([v, t]) => h('option', { value: v }, t)));
+    const muteSel = h('select', {}, [['', 'Alerts…'], ['60', 'Mute 1 hour'], ['1440', 'Mute 24 hours'], ['10080', 'Mute 7 days'], ['0', 'Unmute']].map(([v, t]) => h('option', { value: v }, t)));
+    const apply = async (change, what) => {
+      try { const r = await api('/devices/bulk', { method: 'POST', body: JSON.stringify({ ids: [...picked], ...change }) }); toast(`${what}: ${r.updated} devices`); await loadSites(); await load(); }
+      catch (e) { toast(e.message); }
+    };
+    bulkBar.replaceChildren(h('b', {}, `${picked.size} selected`),
+      siteIn, h('datalist', { id: 'ono-bulk-sites' }, (sitesCache?.sites || []).filter((x) => x.site).map((x) => h('option', { value: x.site }))),
+      h('button', { onclick: () => apply({ site: siteIn.value.trim() || null }, siteIn.value.trim() ? 'Site set' : 'Site cleared') }, 'Set site'),
+      tagIn, h('button', { onclick: () => tagIn.value.trim() && apply({ add_tags: tagIn.value.split(/[\s,;]+/).filter(Boolean) }, 'Tagged') }, 'Add tag'),
+      h('button', { onclick: () => tagIn.value.trim() && apply({ remove_tags: tagIn.value.split(/[\s,;]+/).filter(Boolean) }, 'Untagged') }, 'Remove tag'),
+      kindSel, monSel, muteSel,
+      h('button', { class: 'primary', onclick: () => {
+        const change = {};
+        if (kindSel.value) change.kind = kindSel.value;
+        if (monSel.value) change.monitored = monSel.value === 'auto' ? 'auto' : monSel.value === 'true';
+        if (muteSel.value) change.mute_minutes = Number(muteSel.value);
+        if (Object.keys(change).length) apply(change, 'Updated'); else toast('Choose a type, monitoring or alert setting first');
+      } }, 'Apply'),
+      h('span', { class: 'spacer' }), h('button', { onclick: () => { picked.clear(); render(); } }, 'Clear selection'));
+  }
   function render() {
-    const f = rows.filter((d) => (!kindF.value || d.kind === kindF.value) && (!statusF.value || d.status === statusF.value));
+    const f = shown();
     f.sort((a, b) => (order(a) < order(b) ? -1 : order(a) > order(b) ? 1 : ipKey(a.ip) < ipKey(b.ip) ? -1 : 1) * dir);
     const th = (k, t) => h('th', { class: 'sort', onclick: () => { dir = sortKey === k ? -dir : 1; sortKey = k; render(); } }, t, sortKey === k ? (dir > 0 ? ' ▲' : ' ▼') : '');
+    const all = h('input', { type: 'checkbox', title: 'Select all shown', checked: f.length > 0 && f.every((d) => picked.has(d.id)),
+      onchange: (e) => { f.forEach((d) => (e.target.checked ? picked.add(d.id) : picked.delete(d.id))); render(); } });
     body.replaceChildren(f.length ? h('table', {},
-      h('thead', {}, h('tr', {}, h('th', {}, ''), th('name', 'Name'), th('kind', 'Type'), th('ip', 'Address'), th('mac', 'MAC'), th('vendor', 'Vendor'), h('th', {}, 'Services'), th('last_seen', 'Last seen'))),
-      h('tbody', {}, f.map((d) => h('tr', { class: 'click', onclick: () => showDevice(d.id) },
-        h('td', {}, statusDot(d.status)), h('td', {}, d.name, d.snmp ? h('span', { class: 'pill', style: { marginLeft: '6px' } }, 'SNMP') : ''), h('td', {}, kindPill(d.kind)),
-        h('td', { class: 'mono' }, d.ip || '–'), h('td', { class: 'mono' }, d.mac || '–'), h('td', {}, d.vendor || ''),
+      h('thead', {}, h('tr', {}, h('th', {}, all), h('th', {}, ''), th('name', 'Name'), th('kind', 'Type'), th('ip', 'Address'), th('mac', 'MAC'), th('vendor', 'Vendor'), th('site', 'Site'), h('th', {}, 'Services'), th('last_seen', 'Last seen'))),
+      h('tbody', {}, f.map((d) => h('tr', { class: 'click' + (picked.has(d.id) ? ' picked' : ''), onclick: () => showDevice(d.id) },
+        h('td', { onclick: (e) => e.stopPropagation() }, h('input', { type: 'checkbox', checked: picked.has(d.id), onchange: (e) => { e.target.checked ? picked.add(d.id) : picked.delete(d.id); render(); } })),
+        h('td', {}, statusDot(d.status)), h('td', {}, d.name, d.snmp ? h('span', { class: 'pill', style: { marginLeft: '6px' } }, 'SNMP') : '', ' ', tagPills(d.tags)), h('td', {}, kindPill(d.kind)),
+        h('td', { class: 'mono' }, d.ip || '–'), h('td', { class: 'mono' }, d.mac || '–'), h('td', {}, d.vendor || ''), h('td', {}, d.site || ''),
         h('td', { class: 'muted' }, d.open_ports.slice(0, 6).map((p) => PORT[p] || p).join(', ')), h('td', { class: 'muted' }, ago(d.last_seen))))))
-      : empty('No matching devices', rows.length ? 'Try a different filter.' : 'Press Scan now to discover your network.'));
+      : empty('No matching devices', rows.length ? 'Try a different filter.' : 'Press Scan now to discover your network, or import a CSV.'));
     body.prepend(h('div', { class: 'muted', style: { marginBottom: '6px' } }, `${f.length} of ${rows.length} devices`));
+    renderBulk();
   }
-  function exportCsv() {
-    const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-    const lines = [['name', 'type', 'ip', 'mac', 'vendor', 'hostname', 'ports', 'last_seen'].join(',')]
-      .concat(rows.map((d) => [d.name, d.kind, d.ip, d.mac, d.vendor, d.hostname, d.open_ports.join(' '), new Date(d.last_seen).toISOString()].map(esc).join(',')));
-    const a = h('a', { href: URL.createObjectURL(new Blob([lines.join('\n')], { type: 'text/csv' })), download: 'ono-devices.csv' });
-    a.click(); URL.revokeObjectURL(a.href);
+  async function importCsv() {
+    const file = fileIn.files[0]; fileIn.value = '';
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const r = await api('/devices/import', { method: 'POST', headers: { 'Content-Type': 'text/csv' }, body: text });
+      toast(`Imported: ${r.created} new, ${r.updated} updated`); await loadSites(); await load();
+    } catch (e) { toast('Import failed: ' + e.message); }
   }
   let t;
-  const load = async () => { rows = await api('/devices?limit=5000&q=' + encodeURIComponent(q.value)); render(); };
+  const load = async () => {
+    rows = await api('/devices?limit=5000&' + filterQuery());
+    const ids = new Set(rows.map((d) => d.id)); [...picked].forEach((id) => ids.has(id) || picked.delete(id));
+    render();
+  };
   q.addEventListener('input', () => { clearTimeout(t); t = setTimeout(load, 250); });
-  [kindF, statusF].forEach((s) => s.addEventListener('change', render));
+  [kindF, statusF].forEach((x) => x.addEventListener('change', render));
+  [siteF, tagF].forEach((x) => x.addEventListener('change', load));
+  await loadSites().catch(() => {});
+  if (params.get('site') != null && [...siteF.options].some((o) => o.value === params.get('site'))) siteF.value = params.get('site');
+  if (params.get('tag')) tagF.value = params.get('tag');
   every(20000, load);
 }
 function ipKey(ip) {
@@ -756,10 +868,13 @@ const FIELDS = {
     ['allow', 'list', 'Allowed senders', 'blank = accept any'],
     ['event_severity', 'select:0,1,2,3,4,5,6,7', 'Raise an event at or above', '0 emergency · 1 alert · 2 critical · 3 error · 4 warning · 5 notice · 6 info · 7 debug'],
     ['event_cooldown_minutes', 'num', 'Event cooldown per sender (minutes)']],
-  traps: [['enabled', 'bool', 'SNMP trap receiver', 'SNMPv2c traps and informs from switches and routers (link down/up, restarts, authentication failures)'],
+  traps: [['enabled', 'bool', 'SNMP trap receiver', 'SNMP v1/v2c traps, v3 traps and informs from switches and routers (link down/up, restarts, authentication failures). SNMPv3 users are set in the config file.'],
     ['listen', 'text', 'Listen address', 'UDP address:port; 162 needs privileges on Linux/FreeBSD and may be taken by the Windows SNMP Trap service; restart required'],
     ['communities', 'secrets', 'Accepted communities', 'blank = accept any']],
+  reports: [['schedules', 'lines', 'Send a summary report', 'One per line, local time: "daily 08:00", "mon 07:30", "weekdays 18:00". Each report covers the time since the previous one.'],
+    ['email', 'bool', 'By email', 'To the recipients under Email'], ['webhooks', 'bool', 'To the webhooks', 'A text summary plus the full report as JSON'], ['ntfy', 'bool', 'To ntfy', 'A one-line summary']],
   accounts: 'custom',
+  backup: 'custom',
   server: [['listen', 'text', 'Dashboard address', 'Use 0.0.0.0:8787 to allow other machines (a token is then required); restart required'], ['token', 'secret', 'Access token'],
     ['tls', 'bool', 'HTTPS', 'Serve the dashboard over HTTPS; restart required'], ['cert', 'text', 'Certificate file (PEM)', 'blank = generate a self-signed certificate next to the config file'], ['key', 'text', 'Private key file (PEM)']],
 };
@@ -774,7 +889,7 @@ async function settings() {
       h('label', { class: 'pill' }, 'Theme ', h('select', { onchange: (e) => { store.set('ono.theme', e.target.value); applyTheme(); } },
         ['auto', 'light', 'dark'].map((t) => h('option', { value: t, selected: (store.get('ono.theme') || 'auto') === t }, t)))))));
   function render() {
-    tabBar.replaceChildren(...Object.keys(FIELDS).map((t) => h('button', { class: t === tab ? 'on' : '', onclick: () => { tab = t; render(); } }, ({ snmp: 'SNMP', netflow: 'NetFlow', 'alerts.email': 'Email', accounts: 'Accounts' })[t] || t[0].toUpperCase() + t.slice(1))));
+    tabBar.replaceChildren(...Object.keys(FIELDS).map((t) => h('button', { class: t === tab ? 'on' : '', onclick: () => { tab = t; render(); } }, ({ snmp: 'SNMP', netflow: 'NetFlow', 'alerts.email': 'Email', accounts: 'Accounts', backup: 'Backup' })[t] || t[0].toUpperCase() + t.slice(1))));
     if (tab === 'alerts' || tab === 'alerts.email') {
       const out = h('div', { class: 'help', style: { gridColumn: '1 / -1' } });
       queueMicrotask(() => form.append(h('div', { style: { gridColumn: '1 / -1' }, class: 'row' },
@@ -787,7 +902,13 @@ async function settings() {
         } }, 'Send test notification'), out)));
     }
     form.style.display = '';
-    if (FIELDS[tab] === 'custom') { form.replaceChildren(); accountsPanel(form); return; }
+    if (FIELDS[tab] === 'custom') { form.replaceChildren(); (tab === 'backup' ? backupPanel : accountsPanel)(form); return; }
+    if (tab === 'reports') queueMicrotask(() => form.append(h('div', { style: { gridColumn: '1 / -1' }, class: 'row' },
+      h('a', { href: '#/reports' }, 'Open the report page →'),
+      h('button', { onclick: async () => {
+        try { const r = await api('/reports/send', { method: 'POST', body: JSON.stringify({ hours: 24 }) }); toast(r.ok ? `Report sent to ${r.sent} destination(s)` : r.errors.join('; ')); }
+        catch (e) { toast(e.message); }
+      } }, 'Send a report now'), h('span', { class: 'help' }, 'Save settings first.'))));
     form.replaceChildren(...FIELDS[tab].flatMap(([key, type, label, help]) => {
       const sec = tab.split('.').reduce((o, k) => o[k], config); const v = sec[key];
       let input;
@@ -960,6 +1081,63 @@ async function tools() {
     h('div', { class: 'card' }, h('h2', {}, 'Integrations'),
       h('p', {}, 'Prometheus: scrape ', h('span', { class: 'mono' }, location.origin + '/metrics'), ' (send the API token as a bearer token if one is set).'),
       h('p', {}, 'REST API: ', h('span', { class: 'mono' }, location.origin + '/api/v1/…'), ' — see docs/API.md.')));
+}
+
+// ---------- reports ----------
+async function reports() {
+  const hoursSel = h('select', {}, [['24', 'Last 24 hours'], ['168', 'Last 7 days'], ['720', 'Last 30 days']].map(([v, t]) => h('option', { value: v }, t)));
+  const out = h('div');
+  view.append(h('div', { class: 'card' }, h('div', { class: 'row', style: { marginBottom: '12px' } }, hoursSel,
+    h('span', { class: 'spacer' }),
+    h('button', { onclick: () => download(`/reports/summary?format=html&hours=${hoursSel.value}`, 'ono-report.html').catch((e) => toast(e.message)), title: 'A self-contained page you can print, archive or forward' }, 'Download HTML'),
+    h('button', { onclick: async () => {
+      try { const r = await api('/reports/send', { method: 'POST', body: JSON.stringify({ hours: Number(hoursSel.value) }) }); toast(r.ok ? `Sent to ${r.sent} destination(s)` : r.errors.join('; ')); }
+      catch (e) { toast(e.message); }
+    }, title: 'Send now to the destinations enabled under Settings → Reports' }, 'Send now'),
+    h('a', { href: '#/settings', class: 'muted' }, 'Schedule…')), out));
+  const tile = (label, value, bad) => h('div', { class: 'card stat' }, h('div', { class: 'v', style: { color: bad ? 'var(--bad)' : '' } }, value), h('div', { class: 'l' }, label));
+  const table = (heads, rows) => rows.length ? h('table', {}, h('thead', {}, h('tr', {}, heads.map((x) => h('th', {}, x)))), h('tbody', {}, rows))
+    : h('div', { class: 'muted' }, 'None.');
+  async function load() {
+    out.replaceChildren(h('div', { class: 'muted' }, 'Building report…'));
+    const r = await api('/reports/summary?hours=' + hoursSel.value);
+    const i = r.inventory, e = r.events, t = r.traffic;
+    out.replaceChildren(
+      h('div', { class: 'muted' }, `${when(r.from_ms)} – ${when(r.to_ms)}`),
+      h('div', { class: 'grid cards', style: { margin: '12px 0' } },
+        tile('devices', num(i.devices)), tile('down now', num(i.down), i.down > 0), tile('new devices', num(i.new_devices.length)),
+        tile('critical events', num(e.critical), e.critical > 0), tile('warnings', num(e.warning)), tile('traffic', bytes(t.bytes))),
+      h('div', { class: 'grid two' },
+        h('div', {}, h('h3', {}, 'Availability'), table(['Device', 'Site', 'Uptime', 'Avg RTT'], r.availability.slice(0, 25).map((a) => h('tr', { class: 'click', onclick: () => showDevice(a.id) },
+          h('td', {}, a.name), h('td', {}, a.site || ''), h('td', { class: 'num', style: { color: a.uptime < 99 ? 'var(--bad)' : '' } }, a.uptime.toFixed(2) + '%'),
+          h('td', { class: 'num' }, a.avg_rtt_ms == null ? '–' : a.avg_rtt_ms.toFixed(1) + ' ms'))))),
+        h('div', {}, h('h3', {}, 'Down now'), table(['Device', 'Address', 'Last seen'], i.down_devices.slice(0, 25).map((d) => h('tr', { class: 'click', onclick: () => showDevice(d.id) },
+          h('td', {}, d.name), h('td', { class: 'mono' }, d.ip || ''), h('td', { class: 'muted' }, ago(d.last_seen)))))),
+        h('div', {}, h('h3', {}, 'New devices'), table(['Device', 'Address', 'Type', 'First seen'], i.new_devices.slice(0, 25).map((d) => h('tr', { class: 'click', onclick: () => showDevice(d.id) },
+          h('td', {}, d.name), h('td', { class: 'mono' }, d.ip || ''), h('td', {}, kindPill(d.kind)), h('td', { class: 'muted' }, when(d.first_seen)))))),
+        h('div', {}, h('h3', {}, 'Alerts'), table(['Time', 'Severity', 'Subject'], e.notable.slice(0, 25).map((x) => h('tr', {},
+          h('td', { class: 'muted' }, when(x.ts)), h('td', {}, x.severity), h('td', {}, x.subject))))),
+        h('div', {}, h('h3', {}, 'Top talkers'), topTable(t.top_talkers, { columns: [{ title: 'Address', get: (x) => endpoint(x.key, x.label) }], onclick: (x) => x.device_id && showDevice(x.device_id) })),
+        h('div', {}, h('h3', {}, 'Top services'), topTable(t.top_ports, { columns: [{ title: 'Service', get: (x) => portName(x.port, x.protocol) }] }))),
+      i.sites.some((x) => x.site) && h('div', {}, h('h3', {}, 'Sites'), table(['Site', 'Devices', 'Up', 'Down'], i.sites.map((x) => h('tr', { class: 'click', onclick: () => { location.hash = '#/devices?site=' + encodeURIComponent(x.site || ''); } },
+        h('td', {}, x.site || '(no site)'), h('td', { class: 'num' }, x.devices), h('td', { class: 'num' }, x.up), h('td', { class: 'num' }, x.down))))));
+  }
+  hoursSel.addEventListener('change', () => load().catch((err) => toast(err.message)));
+  await load();
+}
+
+function backupPanel(box) {
+  box.style.display = 'block';
+  const out = h('div', { class: 'help' });
+  box.append(h('div', {},
+    h('p', {}, 'Download a consistent copy of the database: inventory, sites and tags, events, logs, traffic history, accounts and the audit log. It is taken while ONO keeps running.'),
+    h('p', { class: 'muted' }, 'The file contains password hashes and network details: store it like any other sensitive backup. Settings live in the config file, which is not included.'),
+    h('div', { class: 'row' }, h('button', { class: 'primary', onclick: async () => {
+      out.textContent = 'Preparing backup…';
+      try { await download('/backup', 'ono-backup.db'); out.textContent = 'Backup downloaded.'; } catch (e) { out.textContent = e.message; }
+    } }, 'Download backup'), out),
+    h('h3', {}, 'From the command line'),
+    h('pre', { class: 'mono' }, 'ono backup [file.db]      # safe while the service runs\nono restore file.db       # stop the service first; keeps the old database as .before-restore')));
 }
 
 // ---------- accounts ----------

@@ -24,15 +24,20 @@ Only scan networks you administer.
 | **Accounts** | Optional sign-in with admin and read-only viewer roles, per-user API tokens, audit log; `ono user` for console recovery | Open until the first account is created |
 | **Tools** | Ping, traceroute, deep port scans, Wake-on-LAN from the dashboard; Prometheus `/metrics` | |
 | **Monitoring & alerts** | Reachability checks of routers, firewalls, switches, APs and servers (per-device override), hourly availability history, events for device down/up, new devices, interface down/up and utilization, device traffic thresholds, silent exporters, syslog errors and SNMP traps; per-device mute and weekly maintenance windows; delivery to Slack/Teams/Discord/Mattermost webhooks, ntfy push and email (SMTP) | Three failed checks mark a device down |
-| **Logs** | Syslog receiver (RFC 5424/3164 and common vendor formats), SNMPv2c trap/inform receiver; searchable, attributed to devices | v1/v3 traps not yet |
+| **Logs** | Syslog receiver (RFC 5424/3164 and common vendor formats), SNMP v1/v2c/v3 trap and inform receiver; searchable, attributed to devices | |
+| **Sites, tags, bulk edit** | Group devices by site and tags; filter the device list and the map by site, cluster the map by site; select many devices to set site, tags, type, monitoring or mute at once; import an inventory CSV | |
+| **Reports** | Summary over 24 h / 7 d / 30 d: availability, new and down devices, alerts, top talkers and services; on screen, as a printable HTML file, or scheduled by email, webhook or ntfy | |
+| **Backup** | Download a database backup from Settings, or `ono backup` / `ono restore` | Restore needs the service stopped |
 | **Dashboard** | Overview, force-directed network map with animated traffic and PNG export, device inventory with editing and CSV export, traffic, events, logs, exporter health, discovery history, settings editor; optional HTTPS with a generated certificate | Embedded in the binary; works offline; light/dark |
 | **API** | JSON REST API, optional bearer token | [docs/API.md](docs/API.md) |
 | **Storage** | SQLite (WAL), single batched writer, retention and size budget, checksummed migrations | [docs/STORAGE.md](docs/STORAGE.md) |
 | **Windows** | Service install/uninstall/start/stop, Inno Setup installer with firewall rule, portable zip | Installer built in CI; see [packaging/windows](packaging/windows) |
 | **FreeBSD / OPNsense** | rc.d service, pkg build, OPNsense MVC plugin | Built in CI on FreeBSD; **not yet tested on an appliance** — [docs/OPNSENSE_FREEBSD.md](docs/OPNSENSE_FREEBSD.md) |
 
-Not yet: IPv6 sweeps (IPv6 flows are decoded), email alerts, multi-site, user accounts. Capacity targets (~1,000 devices, 100k active flows, 30 days of history) have not been
-benchmarked; [docs/VERIFICATION.md](docs/VERIFICATION.md) lists what has been measured.
+Not yet: IPv6 sweeps (IPv6 flows are decoded), single sign-on (LDAP/OIDC), switch configuration
+backup, multiple collectors reporting to one dashboard. Measured capacity on one machine is in
+[docs/BENCHMARKS.md](docs/BENCHMARKS.md); [docs/VERIFICATION.md](docs/VERIFICATION.md) lists what has
+and has not been tested.
 
 ## Install
 
@@ -64,6 +69,8 @@ ono discover [CIDR...]        one discovery pass, printed as a table (--json, --
 ono scan <CIDR> [-p 22,443]   TCP-connect scan
 ono collect [BIND]            print decoded NetFlow v9 (--json, --allow, --duration)
 ono generate [TARGET]         send synthetic NetFlow v9 (--packets, --records, --pps)
+ono user add|passwd|list|delete   dashboard accounts (console recovery)
+ono backup [FILE] / restore FILE  database backup (safe while running) / restore (service stopped)
 ono check-config / init-config
 ono service install|uninstall|start|stop|status      (Windows)
 ```

@@ -12,6 +12,43 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// Day sets as used by maintenance windows and report schedules: "daily",
+/// "weekdays", "weekends", "mon", "mon-fri", "sat,sun". Bit 0 = Monday.
+pub fn parse_days(days_s: &str) -> Result<u8, String> {
+    const NAMES: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+    let day = |d: &str| {
+        NAMES
+            .iter()
+            .position(|n| *n == d.to_ascii_lowercase())
+            .ok_or(format!("unknown day {d}"))
+    };
+    let mut days = 0u8;
+    for part in days_s.split(',') {
+        match part.to_ascii_lowercase().as_str() {
+            "daily" | "every" => days = 0x7f,
+            "weekdays" => days |= 0x1f,
+            "weekends" => days |= 0x60,
+            p if p.contains('-') => {
+                let (a, b) = p.split_once('-').unwrap_or((p, p));
+                let (a, b) = (day(a)?, day(b)?);
+                let mut i = a;
+                loop {
+                    days |= 1 << i;
+                    if i == b {
+                        break;
+                    }
+                    i = (i + 1) % 7;
+                }
+            }
+            p => days |= 1 << day(p)?,
+        }
+    }
+    if days == 0 {
+        return Err("no days given".into());
+    }
+    Ok(days)
+}
+
 /// A weekly quiet period in local time.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Window {
@@ -24,38 +61,11 @@ pub struct Window {
 impl Window {
     /// "sun 02:00-04:00", "daily 23:30-00:30", "mon-fri 12:00-13:00", "sat,sun 00:00-06:00".
     pub fn parse(s: &str) -> Result<Self, String> {
-        const NAMES: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
         let (days_s, times) = s
             .trim()
             .split_once(' ')
             .ok_or("expected \"<days> HH:MM-HH:MM\"")?;
-        let day = |d: &str| {
-            NAMES
-                .iter()
-                .position(|n| *n == d.to_ascii_lowercase())
-                .ok_or(format!("unknown day {d}"))
-        };
-        let mut days = 0u8;
-        for part in days_s.split(',') {
-            match part.to_ascii_lowercase().as_str() {
-                "daily" | "every" => days = 0x7f,
-                "weekdays" => days |= 0x1f,
-                "weekends" => days |= 0x60,
-                p if p.contains('-') => {
-                    let (a, b) = p.split_once('-').unwrap_or((p, p));
-                    let (a, b) = (day(a)?, day(b)?);
-                    let mut i = a;
-                    loop {
-                        days |= 1 << i;
-                        if i == b {
-                            break;
-                        }
-                        i = (i + 1) % 7;
-                    }
-                }
-                p => days |= 1 << day(p)?,
-            }
-        }
+        let days = parse_days(days_s)?;
         let hm = |t: &str| -> Result<u32, String> {
             let (h, m) = t.trim().split_once(':').ok_or("times are HH:MM")?;
             let (h, m): (u32, u32) = (
@@ -326,7 +336,7 @@ pub fn webhook_body(e: &EventRow) -> serde_json::Value {
     })
 }
 
-fn agent() -> ureq::Agent {
+pub(crate) fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(10)))
         .user_agent("open-network-observatory")
@@ -432,9 +442,28 @@ pub fn send_ntfy_checked(url: &str, e: &EventRow, allow_local: bool) -> Result<(
 
 /// Send one event by SMTP.
 pub fn send_email(cfg: &crate::config::Email, e: &EventRow) -> Result<(), String> {
+    let body = format!(
+        "{}\n\n{}\n\nSeverity: {}\nEvent: {}\nTime: {} (Unix ms)\n\n-- Open Network Observatory",
+        e.subject, e.message, e.severity, e.kind, e.ts
+    );
+    send_mail(
+        cfg,
+        &format!("[ONO {}] {}", e.severity, e.subject),
+        body,
+        None,
+    )
+}
+
+/// Send a message by SMTP: plain text, plus an HTML alternative if given.
+pub fn send_mail(
+    cfg: &crate::config::Email,
+    subject: &str,
+    text: String,
+    html: Option<String>,
+) -> Result<(), String> {
     use lettre::{
         Message, SmtpTransport, Transport,
-        message::{Mailbox, header::ContentType},
+        message::{Mailbox, MultiPart, header::ContentType},
         transport::smtp::authentication::Credentials,
     };
     let from: Mailbox = if cfg.from.is_empty() {
@@ -444,30 +473,17 @@ pub fn send_email(cfg: &crate::config::Email, e: &EventRow) -> Result<(), String
     }
     .parse()
     .map_err(|err| format!("from address: {err}"))?;
-    let mut msg = Message::builder()
-        .from(from)
-        .subject(ascii(&format!("[ONO {}] {}", e.severity, e.subject)));
+    let mut msg = Message::builder().from(from).subject(ascii(subject));
     for to in &cfg.to {
         msg = msg.to(to
             .parse()
             .map_err(|err| format!("to address {to}: {err}"))?);
     }
-    let body = format!(
-        "{}
-
-{}
-
-Severity: {}
-Event: {}
-Time: {} (Unix ms)
-
--- Open Network Observatory",
-        e.subject, e.message, e.severity, e.kind, e.ts
-    );
-    let msg = msg
-        .header(ContentType::TEXT_PLAIN)
-        .body(body)
-        .map_err(|err| err.to_string())?;
+    let msg = match html {
+        Some(html) => msg.multipart(MultiPart::alternative_plain_html(text, html)),
+        None => msg.header(ContentType::TEXT_PLAIN).body(text),
+    }
+    .map_err(|err| err.to_string())?;
     let builder = match cfg.security.as_str() {
         "tls" => SmtpTransport::relay(&cfg.smtp_host),
         "none" => Ok(SmtpTransport::builder_dangerous(&cfg.smtp_host)),
@@ -488,7 +504,7 @@ Time: {} (Unix ms)
 }
 
 /// Header values must be visible ASCII.
-fn ascii(s: &str) -> String {
+pub(crate) fn ascii(s: &str) -> String {
     s.chars()
         .map(|c| {
             if c.is_ascii_graphic() || c == ' ' {
@@ -502,7 +518,7 @@ fn ascii(s: &str) -> String {
 }
 
 /// Webhook URLs embed secrets in their path: log only scheme and host.
-fn redact(url: &str) -> String {
+pub(crate) fn redact(url: &str) -> String {
     let rest = url.split_once("://").map_or(url, |(_, r)| r);
     let host = rest.split('/').next().unwrap_or("");
     format!("{}://{host}/…", url.split("://").next().unwrap_or("http"))

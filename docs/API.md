@@ -4,7 +4,7 @@ Served by `ono serve` (and the Windows service / OPNsense daemon) at the `[serve
 address. All responses are JSON. Authentication: once a user account exists, every `/api/`
 request (except health, auth/status, auth/login, auth/setup) needs a session cookie, a per-user
 API token (`Authorization: Bearer ono_…`) or the config `[server] token` (admin). Viewers may only
-read, and may not read config, users or the audit log. Without accounts and without a config
+read, and may not read config, users, the audit log or backups. Without accounts and without a config
 token the API is open to clients that pass the Host/Origin checks (loopback by default). Time
 values are Unix milliseconds (UTC). Counters are unsigned; values that were not observed are
 `null`, never `0`.
@@ -13,9 +13,12 @@ values are Unix milliseconds (UTC). Counters are unsigned; values that were not 
 | --- | --- | --- |
 | GET | `/api/v1/health` | `{status, version, uptime_s}` — no auth required |
 | GET | `/api/v1/stats` | collector, decoder, discovery and storage counters |
-| GET | `/api/v1/devices` | inventory list (`?q=` filter, `?limit=`, `?offset=`) |
+| GET | `/api/v1/devices` | inventory list (`?q=` search incl. site and tags, `?site=` exact site or empty for none, `?tag=`, `?limit=`, `?offset=`, `?format=csv` for a spreadsheet download) |
+| POST | `/api/v1/devices/bulk` | `{ids:[...], site?, add_tags?, remove_tags?, kind?, monitored?, mute_minutes?}`; `site: null` or `""` clears; one transaction, all or nothing → `{updated}` |
+| POST | `/api/v1/devices/import` | CSV body with a header row: `ip` (required), any of `label`/`name`, `kind`, `site`, `tags` (space/`;` separated), `notes`, `monitored` (yes/no); matched by address, new addresses create devices; any invalid row rejects the file → `{created, updated}` |
+| GET | `/api/v1/sites` | `{sites:[{site, devices, up, down}], tags:[{tag, devices}]}`; `site: null` is the group without a site |
 | GET | `/api/v1/devices/{id}` | one device: addresses, MACs, services, interfaces, neighbors, traffic summary |
-| PATCH | `/api/v1/devices/{id}` | set `label`, `kind`, `notes`, `monitored` (`true`, `false` or `"auto"`), `mute_minutes` (0 unmutes) |
+| PATCH | `/api/v1/devices/{id}` | set `label`, `kind`, `notes`, `site` (`""` clears), `tags` (replaces; 1-32 chars of letters, digits, `-_.:`, at most 16, stored lower-case), `monitored` (`true`, `false` or `"auto"`), `mute_minutes` (0 unmutes) |
 | GET | `/api/v1/topology` | `{nodes:[...], edges:[...]}` for the network map |
 | GET | `/api/v1/traffic/top` | `?minutes=60&by=talkers\|conversations\|ports\|protocols\|exporters&limit=20` |
 | GET | `/api/v1/traffic/series` | `?minutes=60&device={id}` per-minute bytes/packets |
@@ -24,6 +27,10 @@ values are Unix milliseconds (UTC). Counters are unsigned; values that were not 
 | GET | `/api/v1/devices/{id}/availability` | `?days=7` state, uptime %, hourly check buckets |
 | GET | `/api/v1/events` | `?limit=&since=&kind=&device=&open=true&min=warning` → `{events, open_alerts}` |
 | POST | `/api/v1/events/ack` | `{ids:[...]}`; empty list acknowledges all |
+| GET | `/api/v1/events/export` | CSV of events `?since=&min=&limit=` (default 5000) |
+| GET | `/api/v1/reports/summary` | `?hours=24` (1-744): inventory, new and down devices, sites, availability per monitored device, event counts and notable alerts, traffic totals and top talkers/conversations/services; `?format=html` downloads a self-contained page, `?format=text` a plain summary |
+| POST | `/api/v1/reports/send` | admin: `{hours?}` send a report now to the destinations enabled in `[reports]` → `{ok, sent, errors}` |
+| GET | `/api/v1/backup` | admin: download a consistent SQLite copy of the database (taken with `VACUUM INTO` while running; audited) |
 | POST | `/api/v1/alerts/test` | send a test message to every configured destination; per-destination results |
 | GET | `/api/v1/logs` | syslog and trap lines `?device=&ip=&max_severity=&q=&limit=` |
 | GET | `/api/v1/overview` | inventory, traffic and alert counts, monitored devices that are down |
@@ -39,7 +46,7 @@ values are Unix milliseconds (UTC). Counters are unsigned; values that were not 
 | DELETE | `/api/v1/auth/tokens/{id}` | revoke |
 | GET/POST | `/api/v1/users` | admin: list / create `{username, password, role}` |
 | PATCH/DELETE | `/api/v1/users/{id}` | admin: `{role, disabled, password}` / delete (not the last admin, not yourself) |
-| GET | `/api/v1/audit` | admin: sign-ins, account, token, config and device changes |
+| GET | `/api/v1/audit` | admin: sign-ins, account, token, config and device changes, bulk edits, imports, backup downloads |
 | POST | `/api/v1/devices/{id}/scan` | `{range: "top" \| "1-1024"}` TCP scan; records services |
 | POST | `/api/v1/devices/{id}/wake` | Wake-on-LAN magic packet |
 | POST | `/api/v1/tools/ping`, `/api/v1/tools/traceroute` | `{ip, count?}` |

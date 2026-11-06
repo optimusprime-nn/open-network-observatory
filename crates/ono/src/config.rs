@@ -18,6 +18,32 @@ pub struct Config {
     pub alerts: Alerts,
     pub syslog: Syslog,
     pub traps: Traps,
+    pub reports: Reports,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Reports {
+    /// When to send a summary report, local time: "daily 08:00",
+    /// "mon 07:30", "weekdays 18:00". Empty = no scheduled reports.
+    pub schedules: Vec<String>,
+    /// Send to the alert email recipients (needs [alerts.email]).
+    pub email: bool,
+    /// Post a JSON summary to the alert webhooks.
+    pub webhooks: bool,
+    /// Push a short summary to the alert ntfy topic.
+    pub ntfy: bool,
+}
+
+impl Default for Reports {
+    fn default() -> Self {
+        Self {
+            schedules: Vec::new(),
+            email: true,
+            webhooks: false,
+            ntfy: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -379,6 +405,12 @@ impl Config {
         .map_err(|e| format!("{}: {e}", path.display()))
     }
 
+    /// Devices seen within this window count as up (unless monitored):
+    /// two discovery intervals, at least an hour.
+    pub fn online_window_ms(&self) -> i64 {
+        ((self.discovery.interval_minutes.max(30) * 2 * 60_000) as i64).max(3_600_000)
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         let mut errors = Vec::new();
         if self.server.listen.parse::<SocketAddr>().is_err() {
@@ -500,6 +532,14 @@ impl Config {
                     errors.push(format!("alerts.email: not an email address: {a}"));
                 }
             }
+        }
+        for w in &self.reports.schedules {
+            if let Err(e) = crate::reports::Schedule::parse(w) {
+                errors.push(format!("reports.schedules: {w}: {e}"));
+            }
+        }
+        if self.reports.schedules.len() > 16 {
+            errors.push("reports.schedules: at most 16".into());
         }
         for w in &self.alerts.maintenance {
             if let Err(e) = crate::monitor::Window::parse(w) {

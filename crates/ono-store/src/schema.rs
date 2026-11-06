@@ -249,6 +249,22 @@ ALTER TABLE devices ADD COLUMN muted_until INTEGER;
 ALTER TABLE interfaces ADD COLUMN high_util INTEGER NOT NULL DEFAULT 0;
 "#,
     ),
+    (
+        4,
+        r#"
+-- Operator grouping: one site per device and a tag set stored as ",a,b,".
+ALTER TABLE devices ADD COLUMN site TEXT;
+ALTER TABLE devices ADD COLUMN tags TEXT;
+CREATE INDEX devices_site ON devices(site);
+-- Scheduled reports already delivered, so a restart does not resend them.
+CREATE TABLE report_runs(
+    schedule TEXT NOT NULL,
+    slot_ms INTEGER NOT NULL,
+    sent_ms INTEGER NOT NULL,
+    PRIMARY KEY(schedule, slot_ms)
+) WITHOUT ROWID;
+"#,
+    ),
 ];
 
 /// FNV-1a: stable across Rust versions, enough to detect edits.

@@ -89,3 +89,18 @@ Windows 11 x86_64 MSVC, Ryzen 9 9900X3D, Rust 1.99.1, release build, branch `ben
 | Inventory | 1,000 / 5,000 synthetic devices: discovery commit 82 / 427 ms; device list 1.5 / 7.2 ms; topology 1.1 / 5.6 ms |
 | UDP receive buffer | OS default 64 KiB; 0.22% loss on 500-datagram bursts, 0 at 256 KiB (measured on the bench's own socket2 receiver; the collector cannot set SO_RCVBUF) |
 | Not measured | Real exporters or NICs, Linux/FreeBSD/OPNsense hardware, runs longer than 125 s, 30-day aggregates, disk-full, power loss |
+
+## Operations round (November 5, 2026)
+
+Windows 11 x86_64 MSVC, Rust 1.99.1, branch `groups-reports` on `main` 3fac566.
+
+| Check | Result |
+| --- | --- |
+| fmt, strict Clippy (workspace, all targets), `cargo test --workspace` | Passed; 289 tests |
+| Sites, tags, bulk edit, import (store) | Tag normalisation and limits, case-insensitive site filter, "no site" filter, search combined with filters, bulk edit skipping unknown ids and rolling back on an invalid value, import creating/updating by address, all-or-nothing on a bad row, later discovery merging into an imported device |
+| Reports | Store report against synthetic checks and flows (uptime 75% from 3 of 4 checks, traffic totals, top lists); schedule parsing and period lengths; a due schedule delivered to a loopback webhook exactly once per slot; network text escaped in HTML |
+| Backup and restore | `VACUUM INTO` copy verified (integrity check, schema version) and reopened; refuses to overwrite; restore refused while a store has the database open (Windows; Linux/FreeBSD in CI), previous database kept whole |
+| API, `ono demo` on loopback | Bulk edit, site/tag filters, CSV export headers, import success and rejection, report JSON/text/HTML, report send without destinations (400), streamed backup (SQLite header, temporary file removed), `ono backup` while serving, `ono restore` refused while serving; schedule validation through PUT /config |
+| Permissions | Viewer: 403 on backup, bulk edit, import and report send; 200 on reports, sites and CSV export. Admin backup 200 and audited |
+| UI, `ono demo` in a browser | Device selection and bulk tagging, site filter, Reports page, map site filter and "Group by site", Settings → Reports and Backup tabs; no console errors |
+| Not tested | Scheduled email delivery to a real SMTP server, very large databases (backup time and size), restore on Linux/FreeBSD outside CI, OPNsense appliance |
