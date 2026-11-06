@@ -200,6 +200,17 @@ pub fn router(app: Shared) -> Router {
             "/devices/{id}",
             get(device).patch(patch_device).delete(delete_device),
         )
+        .route(
+            "/services",
+            get(crate::web_services::list).post(crate::web_services::create),
+        )
+        .route("/services/test", post(crate::web_services::test))
+        .route(
+            "/services/{id}",
+            axum::routing::put(crate::web_services::update).delete(crate::web_services::delete),
+        )
+        .route("/services/{id}/run", post(crate::web_services::run))
+        .route("/services/{id}/history", get(crate::web_services::history))
         .route("/topology", get(topology))
         .route("/traffic/top", get(top))
         .route("/traffic/series", get(series))
@@ -389,7 +400,7 @@ async fn stats(State(app): State<Shared>) -> ApiResult {
 
 async fn overview(State(app): State<Shared>) -> ApiResult {
     let w = app.online_window_ms();
-    let (v, open, down) = blocking(&app, move |a| {
+    let v = blocking(&app, move |a| {
         let down = a
             .store
             .monitor_targets()
@@ -398,16 +409,29 @@ async fn overview(State(app): State<Shared>) -> ApiResult {
             .filter(|t| t.state == "down")
             .map(|t| json!({ "id": t.device_id, "name": t.name, "ip": t.ip }))
             .collect::<Vec<_>>();
+        let services_down: Vec<Value> = a
+            .store
+            .services(None)
+            .map_err(s)?
+            .into_iter()
+            .filter(|c| c.state == "down" && c.enabled)
+            .map(|c| json!({ "id": c.id, "name": c.name, "detail": c.last_detail, "device_id": c.device_id }))
+            .collect();
         Ok((
             a.store.overview(w).map_err(s)?,
             a.store.open_alerts().map_err(s)?,
             down,
+            a.store.service_counts(14 * 86_400_000).map_err(s)?,
+            services_down,
         ))
     })
     .await?;
+    let (v, open, down, svc, services_down) = (v.0, v.1, v.2, v.3, v.4);
     let mut v = json!(v);
     v["open_alerts"] = json!(open);
     v["down"] = json!(down);
+    v["services"] = json!({ "total": svc.0, "down": svc.1, "certs_expiring": svc.2 });
+    v["services_down"] = json!(services_down);
     Ok(Json(v))
 }
 

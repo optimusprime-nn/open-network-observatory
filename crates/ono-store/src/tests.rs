@@ -1006,3 +1006,192 @@ fn sso_accounts_bind_by_subject_and_follow_provider_role() {
     assert_eq!(clean_name(" Bob Smith!<script>"), "BobSmithscript");
     assert_eq!(clean_name("..--"), "");
 }
+
+#[test]
+fn service_checks_state_history_and_events() {
+    let (_d, s) = open();
+    s.import_devices(&[ImportRow {
+        ip: ip("10.0.0.80"),
+        label: Some("web".into()),
+        kind: None,
+        site: None,
+        tags: None,
+        notes: None,
+        monitored: None,
+    }])
+    .unwrap();
+    let dev = s.devices("", 10, 0, 3_600_000).unwrap()[0].id;
+    let new = |kind: &str| NewService {
+        device_id: Some(dev),
+        name: "Intranet".into(),
+        kind: kind.into(),
+        target: "https://10.0.0.80/".into(),
+        options: "{}".into(),
+        interval_s: 60,
+        timeout_ms: 5000,
+        fail_threshold: 2,
+        enabled: true,
+    };
+    // Validation.
+    for bad in [
+        NewService {
+            kind: "ftp".into(),
+            ..new("http")
+        },
+        NewService {
+            name: " ".into(),
+            ..new("http")
+        },
+        NewService {
+            interval_s: 5,
+            ..new("http")
+        },
+        NewService {
+            timeout_ms: 50,
+            ..new("http")
+        },
+        NewService {
+            fail_threshold: 0,
+            ..new("http")
+        },
+        NewService {
+            device_id: Some(999),
+            ..new("http")
+        },
+    ] {
+        assert!(s.create_service(&bad).is_err(), "{bad:?}");
+    }
+    let id = s.create_service(&new("http")).unwrap();
+    let row = s.service(id).unwrap().unwrap();
+    assert_eq!(
+        (row.state.as_str(), row.device_name.as_deref()),
+        ("unknown", Some("web"))
+    );
+    assert_eq!(s.due_services(now_ms()).unwrap().len(), 1);
+
+    let t0 = now_ms();
+    let ok = |ms| ServiceResult {
+        ok: true,
+        rtt_ms: Some(ms),
+        detail: "HTTP 200".into(),
+        cert_expires_ms: None,
+    };
+    let fail = ServiceResult {
+        ok: false,
+        rtt_ms: None,
+        detail: "connection refused".into(),
+        cert_expires_ms: None,
+    };
+    s.record_service(id, &ok(20), t0, None).unwrap();
+    assert_eq!(s.service(id).unwrap().unwrap().state, "up");
+    // Not due again until the interval has passed.
+    assert!(s.due_services(t0 + 1000).unwrap().is_empty());
+    assert_eq!(s.due_services(t0 + 60_000).unwrap().len(), 1);
+    // One failure is not enough to go down; two are.
+    s.record_service(id, &fail, t0 + 60_000, None).unwrap();
+    assert_eq!(s.service(id).unwrap().unwrap().state, "up");
+    s.record_service(id, &fail, t0 + 120_000, None).unwrap();
+    let r = s.service(id).unwrap().unwrap();
+    assert_eq!((r.state.as_str(), r.fails), ("down", 2));
+    assert_eq!(r.last_detail.as_deref(), Some("connection refused"));
+    s.record_service(id, &fail, t0 + 180_000, None).unwrap();
+    s.record_service(id, &ok(30), t0 + 240_000, None).unwrap();
+    let kinds = |s: &Store| -> Vec<String> {
+        s.events(&EventQuery {
+            limit: 50,
+            ..Default::default()
+        })
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.kind.starts_with("service") || e.kind == "cert_expiring")
+        .map(|e| e.kind)
+        .collect()
+    };
+    // Newest first: one down, one up; the third failure raised nothing.
+    assert_eq!(kinds(&s), vec!["service_up", "service_down"]);
+    let ev = s
+        .events(&EventQuery {
+            limit: 5,
+            ..Default::default()
+        })
+        .unwrap();
+    let down = ev.iter().find(|e| e.kind == "service_down").unwrap();
+    assert_eq!(down.device_id, Some(dev));
+    assert!(down.subject.contains("web (Intranet)"), "{}", down.subject);
+    // History: 5 checks, 2 ok, average over the ok ones.
+    let h = s.service_history(id, 1).unwrap();
+    assert_eq!(h.iter().map(|p| p.checks).sum::<i64>(), 5);
+    assert_eq!(h.iter().map(|p| p.ok).sum::<i64>(), 2);
+    let r = s.service(id).unwrap().unwrap();
+    assert!(
+        (r.uptime_24h.unwrap() - 40.0).abs() < 1e-9,
+        "{:?}",
+        r.uptime_24h
+    );
+
+    // Certificates: one warning when inside the window, again only after a
+    // renewal took it out of the window.
+    let tls = s
+        .create_service(&NewService {
+            target: "10.0.0.80:443".into(),
+            ..new("tls")
+        })
+        .unwrap();
+    let day = 86_400_000;
+    let cert = |exp| ServiceResult {
+        ok: true,
+        rtt_ms: Some(5),
+        detail: "certificate ok".into(),
+        cert_expires_ms: Some(exp),
+    };
+    let warn = Some(14 * day);
+    s.record_service(tls, &cert(t0 + 30 * day), t0, warn)
+        .unwrap();
+    s.record_service(tls, &cert(t0 + 10 * day), t0 + 1, warn)
+        .unwrap();
+    s.record_service(tls, &cert(t0 + 10 * day), t0 + 2, warn)
+        .unwrap();
+    assert_eq!(
+        kinds(&s).iter().filter(|k| *k == "cert_expiring").count(),
+        1
+    );
+    s.record_service(tls, &cert(t0 + 90 * day), t0 + 3, warn)
+        .unwrap();
+    s.record_service(tls, &cert(t0 + 5 * day), t0 + 4, warn)
+        .unwrap();
+    assert_eq!(
+        kinds(&s).iter().filter(|k| *k == "cert_expiring").count(),
+        2
+    );
+    assert_eq!(s.service_counts(14 * day).unwrap(), (2, 0, 1));
+
+    // Changing what is checked resets the state; renaming does not.
+    s.update_service(
+        id,
+        &NewService {
+            name: "Intranet site".into(),
+            ..new("http")
+        },
+    )
+    .unwrap();
+    assert_eq!(s.service(id).unwrap().unwrap().state, "up");
+    s.update_service(
+        id,
+        &NewService {
+            target: "https://10.0.0.80/health".into(),
+            ..new("http")
+        },
+    )
+    .unwrap();
+    let r = s.service(id).unwrap().unwrap();
+    assert_eq!((r.state.as_str(), r.last_ms), ("unknown", None));
+    assert!(!s.update_service(9999, &new("http")).unwrap());
+
+    // Listing by device; deleting the device keeps the check, unattached.
+    assert_eq!(s.services(Some(dev)).unwrap().len(), 2);
+    assert!(s.delete_device(dev).unwrap());
+    assert_eq!(s.service(id).unwrap().unwrap().device_id, None);
+    assert!(s.delete_service(id).unwrap());
+    assert!(s.service_history(id, 1).unwrap().is_empty());
+    assert_eq!(s.services(None).unwrap().len(), 1);
+}

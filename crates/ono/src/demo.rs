@@ -400,3 +400,67 @@ pub fn seed_monitoring(store: &Store) {
     );
     store.flush();
 }
+
+/// Service checks for the demo: the demo's own dashboard (passes), a DNS
+/// name of this machine, and a port nothing listens on (fails), with a day
+/// of invented history. Only loopback is contacted.
+pub fn seed_services(store: &Store, listen: SocketAddr) {
+    use ono_store::{NewService, ServiceResult};
+    let server = store
+        .devices("", 500, 0, 3_600_000)
+        .unwrap_or_default()
+        .into_iter()
+        .find(|d| d.kind == "server")
+        .map(|d| d.id);
+    let check = |name: &str, kind: &str, target: String, options: &str, device: Option<i64>| {
+        store
+            .create_service(&NewService {
+                device_id: device,
+                name: name.into(),
+                kind: kind.into(),
+                target,
+                options: options.into(),
+                interval_s: 60,
+                timeout_ms: 3000,
+                fail_threshold: 2,
+                enabled: true,
+            })
+            .ok()
+    };
+    let web = check(
+        "Dashboard health",
+        "http",
+        format!("http://{listen}/api/v1/health"),
+        r#"{"keyword":"ok"}"#,
+        server,
+    );
+    let port = check("Dashboard port", "tcp", listen.to_string(), "{}", None);
+    let dns = check("Resolve localhost", "dns", "localhost".into(), "{}", None);
+    let backup = check("Backup agent", "tcp", "127.0.0.1:9".into(), "{}", server);
+    let now = now_ms();
+    for hours_ago in (1..=24).rev() {
+        let t = now - hours_ago * 3_600_000;
+        let ok = |ms| ServiceResult {
+            ok: true,
+            rtt_ms: Some(ms),
+            detail: "demo history".into(),
+            cert_expires_ms: None,
+        };
+        for id in [web, port, dns].into_iter().flatten() {
+            let _ = store.record_service(id, &ok(3 + hours_ago % 5), t, None);
+        }
+        if let Some(id) = backup {
+            let r = if hours_ago > 3 {
+                ok(2)
+            } else {
+                ServiceResult {
+                    ok: false,
+                    rtt_ms: None,
+                    detail: "connection refused".into(),
+                    cert_expires_ms: None,
+                }
+            };
+            let _ = store.record_service(id, &r, t, None);
+        }
+    }
+}
