@@ -39,3 +39,8 @@ jobs:
         run: cargo +stable test --locked --workspace --doc
       - name: Release build
         run: cargo +stable build --locked --release --workspace
+      - name: Third-party license policy
+        if: runner.os == 'Linux'
+        run: |
+          python3 packaging/third_party_notices.py --self-test
+          python3 packaging/third_party_notices.py --check

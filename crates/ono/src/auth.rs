@@ -165,9 +165,13 @@ pub fn cookie<'a>(header: &'a str, name: &str) -> Option<&'a str> {
 }
 
 pub fn session_cookie(token: &str, secure: bool) -> String {
+    session_cookie_for(token, secure, SESSION_TTL_MS)
+}
+
+pub fn session_cookie_for(token: &str, secure: bool, ttl_ms: i64) -> String {
     format!(
         "{SESSION_COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={}{}",
-        SESSION_TTL_MS / 1000,
+        ttl_ms / 1000,
         if secure { "; Secure" } else { "" }
     )
 }

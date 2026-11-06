@@ -926,3 +926,83 @@ fn restore_refuses_live_database_and_keeps_previous() {
         "previous kept whole"
     );
 }
+
+#[test]
+fn sso_accounts_bind_by_subject_and_follow_provider_role() {
+    let (_dir, store) = open();
+    let local = store.create_user("alice", "$argon2id$x", "admin").unwrap();
+    let iss = "https://sso.example/application/o/ono/";
+    // Not created when creation is off.
+    assert_eq!(
+        store
+            .sso_sign_in(iss, "sub-1", &["alice".into()], "viewer", false)
+            .unwrap(),
+        SsoOutcome::NotProvisioned
+    );
+    // A provider user named like a local admin gets a new account, never the
+    // local one.
+    let SsoOutcome::SignedIn {
+        user,
+        created,
+        previous_role,
+    } = store
+        .sso_sign_in(iss, "sub-1", &["alice".into()], "viewer", true)
+        .unwrap()
+    else {
+        panic!("expected sign-in")
+    };
+    assert!(created && previous_role.is_none());
+    assert_ne!(user.id, local);
+    assert_eq!(user.username, "alice-2");
+    assert_eq!(user.role, "viewer");
+    assert_eq!(user.password_hash, SSO_PASSWORD_HASH);
+    // Same subject again: same account, role follows the provider.
+    let SsoOutcome::SignedIn {
+        user: again,
+        created,
+        previous_role,
+    } = store
+        .sso_sign_in(iss, "sub-1", &["other".into()], "admin", true)
+        .unwrap()
+    else {
+        panic!("expected sign-in")
+    };
+    assert_eq!((again.id, created), (user.id, false));
+    assert_eq!(previous_role.as_deref(), Some("viewer"));
+    assert_eq!(again.role, "admin");
+    // The same subject from another issuer is a different identity.
+    let SsoOutcome::SignedIn { user: other, .. } = store
+        .sso_sign_in("https://other.example/", "sub-1", &[], "viewer", true)
+        .unwrap()
+    else {
+        panic!("expected sign-in")
+    };
+    assert_ne!(other.id, user.id);
+    assert_eq!(other.username, "sso-user");
+    assert_eq!(
+        store.sso_user_ids().unwrap(),
+        [user.id, other.id].into_iter().collect()
+    );
+    // Disabled in ONO: refused, and the role is not touched.
+    store.update_user(user.id, None, Some(true), None).unwrap();
+    assert_eq!(
+        store
+            .sso_sign_in(iss, "sub-1", &[], "viewer", true)
+            .unwrap(),
+        SsoOutcome::Disabled("alice-2".into())
+    );
+    assert_eq!(store.user_by_id(user.id).unwrap().unwrap().role, "admin");
+    // Deleting the account removes the binding; the next sign-in creates a
+    // fresh account.
+    store.delete_user(user.id).unwrap();
+    let SsoOutcome::SignedIn { created, .. } = store
+        .sso_sign_in(iss, "sub-1", &[], "viewer", true)
+        .unwrap()
+    else {
+        panic!("expected sign-in")
+    };
+    assert!(created);
+    assert!(store.sso_sign_in(iss, "", &[], "viewer", true).is_err());
+    assert_eq!(clean_name(" Bob Smith!<script>"), "BobSmithscript");
+    assert_eq!(clean_name("..--"), "");
+}

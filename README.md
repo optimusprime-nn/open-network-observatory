@@ -22,6 +22,7 @@ Only scan networks you administer.
 | **Traffic** | NetFlow v5 and v9, IPFIX and sFlow v5 on UDP 2055, 4739 and 6343 (any protocol on any port; templates, options, sampling, sequence diagnostics; sFlow interface counters feed interface rates), bounded receive queue, per-minute rollups, top talkers / conversations / services / protocols / exporters, raw flow search | Counters are stored unextrapolated; sampling interval shown where exporters report it |
 | **Identification** | MAC vendor (built-in table, or the full IEEE `oui.csv` placed next to the database), NetBIOS names, mDNS services, UPnP/SSDP device descriptions, SSH and HTTP banners → type, OS and model guesses | Heuristics; see [crates/ono-identify](crates/ono-identify) |
 | **Accounts** | Optional sign-in with admin and read-only viewer roles, per-user API tokens, audit log; `ono user` for console recovery | Open until the first account is created |
+| **Single sign-on** | OpenID Connect (authentik, Keycloak, Entra ID, Okta, ...): roles from the provider's groups, accounts created at first sign-in, local accounts kept as the emergency way in | [docs/SSO.md](docs/SSO.md); tested against a fake provider on loopback, not yet against a live authentik |
 | **Tools** | Ping, traceroute, deep port scans, Wake-on-LAN from the dashboard; Prometheus `/metrics` | |
 | **Monitoring & alerts** | Reachability checks of routers, firewalls, switches, APs and servers (per-device override), hourly availability history, events for device down/up, new devices, interface down/up and utilization, device traffic thresholds, silent exporters, syslog errors and SNMP traps; per-device mute and weekly maintenance windows; delivery to Slack/Teams/Discord/Mattermost webhooks, ntfy push and email (SMTP) | Three failed checks mark a device down |
 | **Logs** | Syslog receiver (RFC 5424/3164 and common vendor formats), SNMP v1/v2c/v3 trap and inform receiver; searchable, attributed to devices | |
@@ -34,7 +35,7 @@ Only scan networks you administer.
 | **Windows** | Service install/uninstall/start/stop, Inno Setup installer with firewall rule, portable zip | Installer built in CI; see [packaging/windows](packaging/windows) |
 | **FreeBSD / OPNsense** | rc.d service, pkg build, OPNsense MVC plugin | Built in CI on FreeBSD; **not yet tested on an appliance** — [docs/OPNSENSE_FREEBSD.md](docs/OPNSENSE_FREEBSD.md) |
 
-Not yet: IPv6 sweeps (IPv6 flows are decoded), single sign-on (LDAP/OIDC), switch configuration
+Not yet: IPv6 sweeps (IPv6 flows are decoded), LDAP sign-in, switch configuration
 backup, multiple collectors reporting to one dashboard. Measured capacity on one machine is in
 [docs/BENCHMARKS.md](docs/BENCHMARKS.md); [docs/VERIFICATION.md](docs/VERIFICATION.md) lists what has
 and has not been tested.
