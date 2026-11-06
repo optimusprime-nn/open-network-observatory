@@ -4,7 +4,7 @@ use crate::{config::Config, discovery::Engine};
 use axum::{
     Json, Router,
     extract::{Path, Query, Request, State},
-    http::{HeaderMap, HeaderValue, StatusCode, header},
+    http::{HeaderValue, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -37,6 +37,8 @@ pub struct App {
     pub allowed_hosts: Vec<String>,
     /// CSP frame-ancestors source list ("'none'" by default).
     pub frame_ancestors: String,
+    /// Failed sign-in limiter.
+    pub limiter: crate::auth::Limiter,
 }
 
 /// Host names the server answers to: loopback, the listen address (or every
@@ -152,7 +154,7 @@ impl App {
 
 type Shared = Arc<App>;
 
-struct ApiError(StatusCode, String);
+pub struct ApiError(pub StatusCode, pub String);
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
@@ -206,13 +208,43 @@ pub fn router(app: Shared) -> Router {
         .route("/discovery/run", post(discovery_run))
         .route("/discovery/status", get(discovery_status))
         .route("/config", get(get_config).put(put_config))
-        .layer(middleware::from_fn_with_state(app.clone(), auth));
-    let metrics_route = Router::new()
-        .route("/metrics", get(prometheus))
-        .layer(middleware::from_fn_with_state(app.clone(), auth));
+        .route("/auth/me", get(crate::web_auth::me))
+        .route("/auth/password", post(crate::web_auth::change_password))
+        .route(
+            "/auth/tokens",
+            get(crate::web_auth::list_tokens).post(crate::web_auth::create_token),
+        )
+        .route(
+            "/auth/tokens/{id}",
+            axum::routing::delete(crate::web_auth::delete_token),
+        )
+        .route(
+            "/users",
+            get(crate::web_auth::list_users).post(crate::web_auth::create_user),
+        )
+        .route(
+            "/users/{id}",
+            axum::routing::patch(crate::web_auth::update_user).delete(crate::web_auth::delete_user),
+        )
+        .route("/audit", get(crate::web_auth::audit_log))
+        .layer(middleware::from_fn_with_state(
+            app.clone(),
+            crate::web_auth::authenticate,
+        ));
+    let metrics_route =
+        Router::new()
+            .route("/metrics", get(prometheus))
+            .layer(middleware::from_fn_with_state(
+                app.clone(),
+                crate::web_auth::authenticate,
+            ));
     Router::new()
         .merge(metrics_route)
         .route("/api/v1/health", get(health))
+        .route("/api/v1/auth/status", get(crate::web_auth::status))
+        .route("/api/v1/auth/login", post(crate::web_auth::login))
+        .route("/api/v1/auth/setup", post(crate::web_auth::setup))
+        .route("/api/v1/auth/logout", post(crate::web_auth::logout))
         .nest("/api/v1", api)
         .route("/", get(index))
         .route("/app.js", get(app_js))
@@ -255,7 +287,7 @@ async fn security_headers(State(app): State<Shared>, req: Request, next: Next) -
 
 /// Compare in time independent of where the inputs differ and of the
 /// secret's length (both sides are folded over the longer length).
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     let n = a.len().max(b.len());
     let mut diff = (a.len() ^ b.len()) as u64;
     for i in 0..n {
@@ -264,27 +296,6 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
         diff |= u64::from(x ^ y);
     }
     diff == 0
-}
-
-async fn auth(State(app): State<Shared>, headers: HeaderMap, req: Request, next: Next) -> Response {
-    let token = app
-        .config
-        .read()
-        .map(|c| c.server.token.clone())
-        .unwrap_or_default();
-    if token.is_empty() {
-        return next.run(req).await;
-    }
-    let given = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .unwrap_or("");
-    if constant_time_eq(given.as_bytes(), token.as_bytes()) {
-        next.run(req).await
-    } else {
-        ApiError(StatusCode::UNAUTHORIZED, "token required".into()).into_response()
-    }
 }
 
 async fn prometheus(State(app): State<Shared>) -> Result<Response, ApiError> {
@@ -664,8 +675,16 @@ async fn test_alert(State(app): State<Shared>) -> ApiResult {
     Ok(Json(json!({ "results": results })))
 }
 
-async fn delete_device(State(app): State<Shared>, Path(id): Path<i64>) -> ApiResult {
+async fn delete_device(
+    State(app): State<Shared>,
+    axum::Extension(p): axum::Extension<crate::auth::Principal>,
+    Path(id): Path<i64>,
+) -> ApiResult {
     let ok = blocking(&app, move |a| a.store.delete_device(id).map_err(s)).await?;
+    if ok {
+        app.store
+            .audit(&p.name, "device_deleted", &format!("#{id}"), None);
+    }
     Ok(Json(json!({ "ok": ok })))
 }
 
@@ -817,7 +836,11 @@ async fn get_config(State(app): State<Shared>) -> ApiResult {
     ))
 }
 
-async fn put_config(State(app): State<Shared>, Json(new): Json<Config>) -> ApiResult {
+async fn put_config(
+    State(app): State<Shared>,
+    axum::Extension(p): axum::Extension<crate::auth::Principal>,
+    Json(new): Json<Config>,
+) -> ApiResult {
     let current = app.config.read().map(|c| c.clone()).unwrap_or_default();
     let new = new.merge_secrets(&current);
     new.validate()
@@ -866,6 +889,12 @@ async fn put_config(State(app): State<Shared>, Json(new): Json<Config>) -> ApiRe
             }
         }
     }
+    app.store.audit(
+        &p.name,
+        "config_saved",
+        &format!("restart required: {restart:?}"),
+        None,
+    );
     Ok(Json(json!({ "ok": true, "restart_required": restart })))
 }
 

@@ -9,12 +9,14 @@
 //! counter above `i64::MAX` is stored as NULL and counted in
 //! [`StoreStats::counters_out_of_range`] rather than being wrapped.
 
+mod accounts;
 mod ingest;
 mod logs;
 mod monitor;
 mod query;
 mod schema;
 
+pub use accounts::*;
 pub use logs::*;
 pub use monitor::*;
 pub use query::*;
