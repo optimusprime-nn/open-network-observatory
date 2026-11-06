@@ -6,6 +6,13 @@ use rusqlite::{OptionalExtension, Row, params};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DeviceFilter<'a> {
+    pub q: &'a str,
+    pub site: Option<&'a str>,
+    pub tag: Option<&'a str>,
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct DeviceSummary {
     pub id: i64,
@@ -22,6 +29,8 @@ pub struct DeviceSummary {
     pub last_seen: i64,
     pub status: String,
     pub open_ports: Vec<u16>,
+    pub site: Option<String>,
+    pub tags: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -178,6 +187,8 @@ pub struct TopoNode {
     pub status: String,
     pub last_seen: i64,
     pub bytes_per_s: i64,
+    pub site: Option<String>,
+    pub tags: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -226,7 +237,7 @@ pub const EXTERNAL_NODE: i64 = -1;
 const DEVICE_COLUMNS: &str =
     "d.id, d.label, d.kind, d.vendor, d.primary_ip, d.primary_mac, d.hostname,
     d.sys_name, d.snmp, d.first_seen, d.last_seen,
-    (SELECT group_concat(port) FROM services s WHERE s.device_id = d.id), d.state";
+    (SELECT group_concat(port) FROM services s WHERE s.device_id = d.id), d.state, d.site, d.tags";
 
 fn display_name(
     label: &Option<String>,
@@ -284,6 +295,8 @@ fn summary(r: &Row, online_after: i64) -> rusqlite::Result<DeviceSummary> {
         last_seen,
         status: status(&r.get::<_, String>(12)?, last_seen, online_after),
         open_ports,
+        site: r.get(13)?,
+        tags: crate::groups::decode_tags(r.get(14)?),
     })
 }
 
@@ -296,19 +309,46 @@ impl Store {
         offset: i64,
         online_window_ms: i64,
     ) -> Result<Vec<DeviceSummary>> {
+        self.devices_filtered(
+            &DeviceFilter {
+                q,
+                ..Default::default()
+            },
+            limit,
+            offset,
+            online_window_ms,
+        )
+    }
+
+    /// The device list narrowed by search text, site and tag. `site` of
+    /// `Some("")` selects devices without a site.
+    pub fn devices_filtered(
+        &self,
+        f: &DeviceFilter,
+        limit: i64,
+        offset: i64,
+        online_window_ms: i64,
+    ) -> Result<Vec<DeviceSummary>> {
         let online_after = now_ms() - online_window_ms;
-        let pattern = format!("%{}%", q.trim());
+        let pattern = format!("%{}%", f.q.trim());
+        let site = f.site.map(str::trim);
+        let tag = f
+            .tag
+            .map(|t| format!("%,{},%", t.trim().to_ascii_lowercase()));
         self.read(|c| {
             let mut st = c.prepare_cached(&format!(
                 "SELECT {DEVICE_COLUMNS} FROM devices d
-                 WHERE ?1 = '%%' OR d.label LIKE ?1 OR d.hostname LIKE ?1 OR d.sys_name LIKE ?1
+                 WHERE (?1 = '%%' OR d.label LIKE ?1 OR d.hostname LIKE ?1 OR d.sys_name LIKE ?1
                     OR d.vendor LIKE ?1 OR d.kind LIKE ?1 OR d.primary_mac LIKE ?1
-                    OR EXISTS (SELECT 1 FROM addresses a WHERE a.device_id = d.id AND a.ip LIKE ?1)
+                    OR d.site LIKE ?1 OR d.tags LIKE ?1
+                    OR EXISTS (SELECT 1 FROM addresses a WHERE a.device_id = d.id AND a.ip LIKE ?1))
+                 AND (?4 IS NULL OR (?4 = '' AND d.site IS NULL) OR d.site = ?4 COLLATE NOCASE)
+                 AND (?5 IS NULL OR d.tags LIKE ?5)
                  ORDER BY CASE d.kind WHEN 'router' THEN 0 WHEN 'firewall' THEN 0 WHEN 'switch' THEN 1
                     WHEN 'access_point' THEN 2 WHEN 'server' THEN 3 ELSE 4 END, d.primary_ip, d.id
                  LIMIT ?2 OFFSET ?3"
             ))?;
-            st.query_map(params![pattern, limit.clamp(1, 5000), offset.max(0)], |r| summary(r, online_after))?
+            st.query_map(params![pattern, limit.clamp(1, 5000), offset.max(0), site, tag], |r| summary(r, online_after))?
                 .collect()
         })
     }
@@ -326,13 +366,13 @@ impl Store {
                 |r| {
                     Ok((
                         summary(r, online_after)?,
-                        r.get::<_, Option<String>>(13)?,
-                        r.get::<_, Option<String>>(14)?,
                         r.get::<_, Option<String>>(15)?,
                         r.get::<_, Option<String>>(16)?,
-                        r.get::<_, Option<i64>>(17)?,
+                        r.get::<_, Option<String>>(17)?,
                         r.get::<_, Option<String>>(18)?,
-                        r.get::<_, bool>(19)?,
+                        r.get::<_, Option<i64>>(19)?,
+                        r.get::<_, Option<String>>(20)?,
+                        r.get::<_, bool>(21)?,
                     ))
                 },
             )
@@ -759,7 +799,7 @@ impl Store {
             let mut nodes: Vec<TopoNode> = c
                 .prepare_cached(
                     "SELECT id, COALESCE(label, sys_name, hostname, primary_ip, primary_mac, 'device ' || id),
-                        kind, primary_ip, vendor, last_seen, state FROM devices",
+                        kind, primary_ip, vendor, last_seen, state, site, tags FROM devices",
                 )?
                 .query_map([], |r| {
                     let last_seen: i64 = r.get(5)?;
@@ -772,6 +812,8 @@ impl Store {
                         status: status(&r.get::<_, String>(6)?, last_seen, online_after),
                         last_seen,
                         bytes_per_s: 0,
+                        site: r.get(7)?,
+                        tags: crate::groups::decode_tags(r.get(8)?),
                     })
                 })?
                 .collect::<rusqlite::Result<_>>()?;
@@ -857,6 +899,8 @@ impl Store {
                     status: "up".into(),
                     last_seen: now_ms(),
                     bytes_per_s: (total as f64 / secs) as i64,
+                    site: None,
+                    tags: Vec::new(),
                 });
                 for (dev, bytes) in external.into_iter().take(15) {
                     edges.push(TopoEdge {

@@ -573,3 +573,356 @@ fn busy_devices_threshold() {
     assert_eq!(s.busy_devices(5, 500_000).unwrap().len(), 1);
     assert!(s.busy_devices(5, 1_000_000).unwrap().is_empty());
 }
+
+fn ids(s: &Store, f: DeviceFilter) -> Vec<String> {
+    let mut v: Vec<String> = s
+        .devices_filtered(&f, 100, 0, 3_600_000)
+        .unwrap()
+        .into_iter()
+        .filter_map(|d| d.ip)
+        .collect();
+    v.sort();
+    v
+}
+
+#[test]
+fn sites_tags_filters_and_bulk_edit() {
+    let (_d, s) = open();
+    s.record_discovery(
+        vec![
+            obs("10.0.0.1", None),
+            obs("10.0.0.2", None),
+            obs("10.0.0.3", None),
+        ],
+        None,
+    );
+    s.flush();
+    let all = s.devices("", 10, 0, 3_600_000).unwrap();
+    let id = |a: &str| all.iter().find(|d| d.ip.as_deref() == Some(a)).unwrap().id;
+    let (a, b, c) = (id("10.0.0.1"), id("10.0.0.2"), id("10.0.0.3"));
+
+    let tags = vec!["Core".to_string(), "rack-1".into(), "core".into()];
+    assert!(s.set_site_tags(a, Some("  HQ "), Some(&tags)).unwrap());
+    let d = s.device(a, 3_600_000).unwrap().unwrap();
+    assert_eq!(d.summary.site.as_deref(), Some("HQ"));
+    assert_eq!(
+        d.summary.tags,
+        ["core", "rack-1"],
+        "lower-cased, deduplicated, sorted"
+    );
+    assert!(!s.set_site_tags(999, Some("x"), None).unwrap());
+    assert!(s.set_site_tags(a, None, Some(&["bad tag".into()])).is_err());
+    assert!(s.set_site_tags(a, Some(&"x".repeat(65)), None).is_err());
+
+    let n = s
+        .bulk_update(
+            &[b, c, 999],
+            &BulkEdit {
+                site: Some(Some("Branch".into())),
+                add_tags: vec!["printers".into()],
+                kind: Some("printer".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(n, 2, "unknown ids are skipped");
+    s.bulk_update(
+        &[c],
+        &BulkEdit {
+            remove_tags: vec!["printers".into()],
+            add_tags: vec!["core".into()],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    // A rejected bulk edit changes nothing.
+    assert!(
+        s.bulk_update(
+            &[b],
+            &BulkEdit {
+                kind: Some("toaster".into()),
+                ..Default::default()
+            }
+        )
+        .is_err()
+    );
+
+    let f = DeviceFilter::default;
+    assert_eq!(
+        ids(
+            &s,
+            DeviceFilter {
+                site: Some("hq"),
+                ..f()
+            }
+        ),
+        ["10.0.0.1"],
+        "site match ignores case"
+    );
+    assert_eq!(
+        ids(
+            &s,
+            DeviceFilter {
+                site: Some("Branch"),
+                ..f()
+            }
+        ),
+        ["10.0.0.2", "10.0.0.3"]
+    );
+    assert_eq!(
+        ids(
+            &s,
+            DeviceFilter {
+                tag: Some("CORE"),
+                ..f()
+            }
+        ),
+        ["10.0.0.1", "10.0.0.3"]
+    );
+    assert_eq!(
+        ids(
+            &s,
+            DeviceFilter {
+                tag: Some("rack"),
+                ..f()
+            }
+        ),
+        Vec::<String>::new(),
+        "tags match whole"
+    );
+    assert_eq!(
+        ids(
+            &s,
+            DeviceFilter {
+                q: "10.0.0.3",
+                tag: Some("core"),
+                ..f()
+            }
+        ),
+        ["10.0.0.3"],
+        "search and filters combine"
+    );
+    assert_eq!(
+        ids(
+            &s,
+            DeviceFilter {
+                q: "10.0.0.1",
+                site: Some("Branch"),
+                ..f()
+            }
+        ),
+        Vec::<String>::new()
+    );
+    s.set_site_tags(a, Some(""), None).unwrap();
+    assert_eq!(
+        ids(
+            &s,
+            DeviceFilter {
+                site: Some(""),
+                ..f()
+            }
+        ),
+        ["10.0.0.1"],
+        "empty site selects unassigned"
+    );
+
+    let sites = s.sites(3_600_000).unwrap();
+    assert_eq!(sites[0].site.as_deref(), Some("Branch"));
+    assert_eq!((sites[0].devices, sites[0].up), (2, 2));
+    assert_eq!(sites.last().unwrap().site, None);
+    let tags = s.tags().unwrap();
+    assert_eq!(
+        tags,
+        [
+            TagRow {
+                tag: "core".into(),
+                devices: 2
+            },
+            TagRow {
+                tag: "printers".into(),
+                devices: 1
+            },
+            TagRow {
+                tag: "rack-1".into(),
+                devices: 1
+            }
+        ]
+    );
+    let topo = s.topology(3_600_000, 5).unwrap();
+    assert_eq!(
+        topo.nodes
+            .iter()
+            .find(|n| n.id == b)
+            .unwrap()
+            .site
+            .as_deref(),
+        Some("Branch")
+    );
+}
+
+#[test]
+fn import_creates_updates_and_is_all_or_nothing() {
+    let (_d, s) = open();
+    s.record_discovery(vec![obs("10.0.0.1", None)], None);
+    s.flush();
+    let row = |a: &str| ImportRow {
+        ip: ip(a),
+        label: None,
+        kind: None,
+        site: None,
+        tags: None,
+        notes: None,
+        monitored: None,
+    };
+    let mut r1 = row("10.0.0.1");
+    r1.label = Some("gw".into());
+    r1.site = Some("HQ".into());
+    let mut r2 = row("10.0.0.50");
+    r2.kind = Some("server".into());
+    r2.tags = Some(vec!["db".into()]);
+    r2.monitored = Some(true);
+    let res = s.import_devices(&[r1, r2.clone()]).unwrap();
+    assert_eq!(
+        res,
+        ImportResult {
+            created: 1,
+            updated: 1
+        }
+    );
+    let devs = s.devices("", 10, 0, 3_600_000).unwrap();
+    assert_eq!(devs.len(), 2);
+    let gw = devs
+        .iter()
+        .find(|d| d.ip.as_deref() == Some("10.0.0.1"))
+        .unwrap();
+    assert_eq!((gw.name.as_str(), gw.site.as_deref()), ("gw", Some("HQ")));
+    let db = devs
+        .iter()
+        .find(|d| d.ip.as_deref() == Some("10.0.0.50"))
+        .unwrap();
+    assert_eq!(
+        (db.kind.as_str(), db.tags.clone()),
+        ("server", vec!["db".to_string()])
+    );
+    // Re-import matches by address instead of duplicating.
+    assert_eq!(
+        s.import_devices(&[r2]).unwrap(),
+        ImportResult {
+            created: 0,
+            updated: 1
+        }
+    );
+    // Discovery later merges into the imported device.
+    s.record_discovery(vec![obs("10.0.0.50", Some("02:00:00:00:00:50"))], None);
+    s.flush();
+    assert_eq!(s.devices("", 10, 0, 3_600_000).unwrap().len(), 2);
+    // One bad row rejects the whole file.
+    let mut bad = row("10.0.0.60");
+    bad.kind = Some("toaster".into());
+    let err = s
+        .import_devices(&[row("10.0.0.61"), bad])
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("row 3"), "{err}");
+    assert_eq!(s.devices("", 10, 0, 3_600_000).unwrap().len(), 2);
+    assert!(s.import_devices(&[row("224.0.0.1")]).is_err());
+}
+
+#[test]
+fn backup_is_a_verified_copy() {
+    let (d, s) = open();
+    s.record_discovery(vec![obs("10.0.0.1", None)], None);
+    s.flush();
+    let out = d.path().join("backup.db");
+    s.backup_to(&out).unwrap();
+    assert!(s.backup_to(&out).is_err(), "never overwrites");
+    let v = verify_backup(&out).unwrap();
+    assert_eq!(v, schema::MIGRATIONS.last().unwrap().0);
+    let copy = Store::open(&out, StoreConfig::default()).unwrap();
+    assert_eq!(copy.devices("", 10, 0, 3_600_000).unwrap().len(), 1);
+    let junk = d.path().join("junk.db");
+    std::fs::write(&junk, b"not a database at all, just some bytes to fail on").unwrap();
+    assert!(verify_backup(&junk).is_err());
+}
+
+#[test]
+fn report_summarises_period() {
+    let (_d, s) = open();
+    s.record_discovery(
+        vec![switch_obs("10.0.0.2", "sw1", true), obs("10.0.0.50", None)],
+        None,
+    );
+    s.submit_packet(
+        SystemTime::now(),
+        packet([10, 0, 0, 50], [10, 0, 0, 2], 5000),
+    );
+    s.flush();
+    let id = s.monitor_targets().unwrap()[0].device_id;
+    let check = |ok| CheckResult {
+        device_id: id,
+        ok,
+        rtt_ms: ok.then_some(4),
+        checked_ms: now_ms(),
+    };
+    s.record_checks(vec![check(true), check(true), check(true), check(false)], 3);
+    s.flush();
+    let r = s.report(24, 3_600_000).unwrap();
+    assert_eq!(r.hours, 24);
+    assert_eq!(
+        (r.inventory.devices, r.inventory.up, r.inventory.down),
+        (2, 2, 0)
+    );
+    assert_eq!(r.inventory.new_devices.len(), 2);
+    assert_eq!(r.availability.len(), 1);
+    assert!((r.availability[0].uptime - 75.0).abs() < 0.01);
+    assert_eq!(r.availability[0].avg_rtt_ms, Some(4.0));
+    let e = &r.events;
+    assert_eq!(e.total, e.critical + e.warning + e.info);
+    assert_eq!(e.total, e.by_kind.iter().map(|k| k.1).sum::<i64>());
+    assert_eq!(r.traffic.bytes, 5000);
+    assert_eq!(r.traffic.top_talkers.len(), 2);
+    assert_eq!(r.traffic.top_conversations[0].key, "10.0.0.50");
+    assert_eq!(s.report(0, 1).unwrap().hours, 1, "clamped");
+    // A schedule slot is claimed once.
+    assert!(s.claim_report_slot("daily 08:00", 1000).unwrap());
+    assert!(!s.claim_report_slot("daily 08:00", 1000).unwrap());
+    assert!(s.claim_report_slot("daily 08:00", 2000).unwrap());
+}
+
+#[test]
+fn restore_refuses_live_database_and_keeps_previous() {
+    let (d, s) = open();
+    s.record_discovery(vec![obs("10.0.0.1", None)], None);
+    s.flush();
+    let backup = d.path().join("b.db");
+    s.backup_to(&backup).unwrap();
+    let live = d.path().join("t.db");
+    assert!(database_in_use(&live).unwrap(), "store holds it open");
+    assert!(
+        restore_database(&backup, &live)
+            .unwrap_err()
+            .to_string()
+            .contains("in use")
+    );
+    s.record_discovery(vec![obs("10.0.0.2", None)], None);
+    s.close();
+    assert!(!database_in_use(&live).unwrap());
+    restore_database(&backup, &live).unwrap();
+    assert!(live.with_extension("before-restore").exists());
+    let s = Store::open(&live, StoreConfig::default()).unwrap();
+    assert_eq!(
+        s.devices("", 10, 0, 3_600_000).unwrap().len(),
+        1,
+        "backup content"
+    );
+    let prev = Store::open(
+        live.with_extension("before-restore"),
+        StoreConfig::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        prev.devices("", 10, 0, 3_600_000).unwrap().len(),
+        2,
+        "previous kept whole"
+    );
+}

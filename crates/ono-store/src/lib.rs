@@ -10,16 +10,20 @@
 //! [`StoreStats::counters_out_of_range`] rather than being wrapped.
 
 mod accounts;
+mod groups;
 mod ingest;
 mod logs;
 mod monitor;
 mod query;
+mod report;
 mod schema;
 
 pub use accounts::*;
+pub use groups::*;
 pub use logs::*;
 pub use monitor::*;
 pub use query::*;
+pub use report::*;
 
 use ono_core::{inventory::HostObservation, netflow::Packet};
 use rusqlite::Connection;

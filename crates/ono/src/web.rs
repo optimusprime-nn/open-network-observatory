@@ -140,13 +140,11 @@ async fn request_guard(State(app): State<Shared>, req: Request, next: Next) -> R
 }
 
 impl App {
-    fn online_window_ms(&self) -> i64 {
-        let minutes = self
-            .config
+    pub(crate) fn online_window_ms(&self) -> i64 {
+        self.config
             .read()
-            .map(|c| c.discovery.interval_minutes)
-            .unwrap_or(30);
-        ((minutes.max(30) * 2 * 60_000) as i64).max(3_600_000)
+            .map(|c| c.online_window_ms())
+            .unwrap_or(3_600_000)
     }
 
     fn collector_stats(&self) -> Option<CollectorStats> {
@@ -154,7 +152,7 @@ impl App {
     }
 }
 
-type Shared = Arc<App>;
+pub(crate) type Shared = Arc<App>;
 
 pub struct ApiError(pub StatusCode, pub String);
 
@@ -164,10 +162,10 @@ impl IntoResponse for ApiError {
     }
 }
 
-type ApiResult = Result<Json<Value>, ApiError>;
+pub(crate) type ApiResult = Result<Json<Value>, ApiError>;
 
 /// Run a blocking store query off the async executor.
-async fn blocking<T, F>(app: &Shared, f: F) -> Result<T, ApiError>
+pub(crate) async fn blocking<T, F>(app: &Shared, f: F) -> Result<T, ApiError>
 where
     T: Send + 'static,
     F: FnOnce(&App) -> Result<T, String> + Send + 'static,
@@ -179,7 +177,7 @@ where
         .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e))
 }
 
-fn s<E: std::fmt::Display>(e: E) -> String {
+pub(crate) fn s<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
 }
 
@@ -188,7 +186,14 @@ pub fn router(app: Shared) -> Router {
     let api = Router::new()
         .route("/stats", get(stats))
         .route("/overview", get(overview))
-        .route("/devices", get(devices))
+        .route("/devices", get(crate::web_inventory::devices))
+        .route("/devices/bulk", post(crate::web_inventory::bulk))
+        .route("/devices/import", post(crate::web_inventory::import))
+        .route("/sites", get(crate::web_inventory::sites))
+        .route("/reports/summary", get(crate::web_inventory::report))
+        .route("/reports/send", post(crate::web_inventory::send_report))
+        .route("/events/export", get(crate::web_inventory::events_csv))
+        .route("/backup", get(crate::web_inventory::backup))
         .route(
             "/devices/{id}",
             get(device).patch(patch_device).delete(delete_device),
@@ -402,25 +407,6 @@ async fn overview(State(app): State<Shared>) -> ApiResult {
     Ok(Json(v))
 }
 
-#[derive(Deserialize)]
-struct ListQ {
-    #[serde(default)]
-    q: String,
-    limit: Option<i64>,
-    offset: Option<i64>,
-}
-
-async fn devices(State(app): State<Shared>, Query(q): Query<ListQ>) -> ApiResult {
-    let w = app.online_window_ms();
-    let v = blocking(&app, move |a| {
-        a.store
-            .devices(&q.q, q.limit.unwrap_or(500), q.offset.unwrap_or(0), w)
-            .map_err(s)
-    })
-    .await?;
-    Ok(Json(json!(v)))
-}
-
 async fn device(State(app): State<Shared>, Path(id): Path<i64>) -> ApiResult {
     let w = app.online_window_ms();
     match blocking(&app, move |a| a.store.device(id, w).map_err(s)).await? {
@@ -438,6 +424,10 @@ struct DevicePatch {
     monitored: Option<Value>,
     /// Suppress notifications for this many minutes; 0 unmutes.
     mute_minutes: Option<i64>,
+    /// Site name; "" clears it.
+    site: Option<String>,
+    /// Replaces the tag set.
+    tags: Option<Vec<String>>,
 }
 
 async fn patch_device(
@@ -459,6 +449,14 @@ async fn patch_device(
     let ok = blocking(&app, move |a| {
         if let Some(m) = monitored {
             a.store.set_monitored(id, m).map_err(s)?;
+        }
+        if (p.site.is_some() || p.tags.is_some())
+            && !a
+                .store
+                .set_site_tags(id, p.site.as_deref(), p.tags.as_deref())
+                .map_err(s)?
+        {
+            return Ok(false);
         }
         if let Some(mins) = p.mute_minutes {
             let until = (mins > 0).then(|| ono_store::now_ms() + mins.min(366 * 24 * 60) * 60_000);
