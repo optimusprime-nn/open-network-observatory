@@ -393,6 +393,7 @@ pub(crate) fn serve(
             .map_err(|e| format!("database {}: {e}", db.display()))?,
     );
 
+    store.set_utilization_alert(cfg.alerts.interface_utilization_percent);
     let collector = Arc::new(Mutex::new(None));
     let mut collector_error = None;
     if cfg.netflow.enabled {

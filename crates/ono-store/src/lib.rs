@@ -107,6 +107,8 @@ pub(crate) struct Counters {
     pub write_errors: AtomicU64,
     pub counters_out_of_range: AtomicU64,
     pub pruned_flows: AtomicU64,
+    /// Interface utilization alert threshold in percent; 0 = off.
+    pub util_alert_pct: AtomicU64,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -231,6 +233,14 @@ impl Store {
         {
             let _ = done_rx.recv_timeout(Duration::from_secs(30));
         }
+    }
+
+    /// Alert when an interface runs at or above `percent` of its speed
+    /// (0 turns it off). Takes effect for the next counter sample.
+    pub fn set_utilization_alert(&self, percent: u64) {
+        self.counters
+            .util_alert_pct
+            .store(percent.min(100), Ordering::Relaxed);
     }
 
     pub fn stats(&self) -> StoreStats {

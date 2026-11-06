@@ -109,6 +109,16 @@ pub struct Alerts {
     /// (refused by default so an edited config cannot reach local services
     /// or cloud metadata endpoints).
     pub allow_local_destinations: bool,
+    /// Alert when a monitored device's interface reaches this percentage of
+    /// its speed (SNMP polling or sFlow counters); 0 = off.
+    pub interface_utilization_percent: u64,
+    /// Alert when a monitored device averages more than this over 5 minutes
+    /// (flow data); 0 = off.
+    pub traffic_threshold_mbps: u64,
+    /// Recurring quiet periods in local time, e.g. "sun 02:00-04:00",
+    /// "daily 23:30-00:30", "mon-fri 12:00-13:00". Events are recorded but
+    /// not sent.
+    pub maintenance: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -154,6 +164,9 @@ impl Default for Alerts {
             exporter_silent_minutes: 15,
             email: Email::default(),
             allow_local_destinations: false,
+            interface_utilization_percent: 90,
+            traffic_threshold_mbps: 0,
+            maintenance: Vec::new(),
         }
     }
 }
@@ -435,6 +448,14 @@ impl Config {
                     errors.push(format!("alerts.email: not an email address: {a}"));
                 }
             }
+        }
+        for w in &self.alerts.maintenance {
+            if let Err(e) = crate::monitor::Window::parse(w) {
+                errors.push(format!("alerts.maintenance: {w}: {e}"));
+            }
+        }
+        if self.alerts.interface_utilization_percent > 100 {
+            errors.push("alerts.interface_utilization_percent: 0..=100".into());
         }
         if self.monitor.interval_seconds < 10 {
             errors.push("monitor.interval_seconds: must be at least 10".into());

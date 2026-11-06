@@ -85,6 +85,8 @@ pub struct AvailabilitySummary {
     pub last_check_ms: Option<i64>,
     pub monitored: bool,
     pub monitored_auto: bool,
+    /// Notifications for this device are suppressed until then.
+    pub muted_until: Option<i64>,
     pub uptime_24h: Option<f64>,
     pub uptime_7d: Option<f64>,
     pub points: Vec<AvailabilityPoint>,
@@ -417,6 +419,55 @@ impl Store {
         })
     }
 
+    /// Suppress notifications for a device until `until` (ms); `None` unmutes.
+    pub fn set_muted(&self, id: i64, until: Option<i64>) -> Result<bool> {
+        self.write_now(|c| {
+            Ok(c.execute(
+                "UPDATE devices SET muted_until = ?2 WHERE id = ?1",
+                params![id, until],
+            )? > 0)
+        })
+    }
+
+    /// Mark pending events of muted devices as handled (never sent).
+    pub fn skip_muted(&self) -> Result<usize> {
+        self.write_now(|c| {
+            c.execute(
+                "UPDATE events SET notified = 1 WHERE notified = 0 AND EXISTS
+                    (SELECT 1 FROM devices d WHERE d.id = events.device_id AND d.muted_until > events.ts)",
+                [],
+            )
+        })
+    }
+
+    /// Mark every pending event as handled (maintenance window).
+    pub fn skip_all_pending(&self) -> Result<usize> {
+        self.write_now(|c| c.execute("UPDATE events SET notified = 1 WHERE notified = 0", []))
+    }
+
+    /// Devices whose average traffic over the last `minutes` exceeds
+    /// `threshold_bps` (bits/s): (id, name, bits/s).
+    pub fn busy_devices(
+        &self,
+        minutes: i64,
+        threshold_bps: i64,
+    ) -> Result<Vec<(i64, String, i64)>> {
+        let secs = minutes.clamp(1, 60) * 60;
+        let since = now_ms() - secs * 1000;
+        self.read(|c| {
+            c.prepare_cached(
+                "SELECT a.device_id, COALESCE(d.label, d.sys_name, d.hostname, d.primary_ip, 'device ' || d.id),
+                    SUM(t.bytes) * 8 / ?2
+                 FROM traffic_minutes t JOIN addresses a ON a.ip = t.src OR a.ip = t.dst
+                 JOIN devices d ON d.id = a.device_id
+                 WHERE t.bucket_ms >= ?1
+                 GROUP BY a.device_id HAVING SUM(t.bytes) * 8 / ?2 > ?3",
+            )?
+            .query_map(params![since, secs, threshold_bps], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect()
+        })
+    }
+
     /// Set a device's monitoring: `Some(true/false)` explicit, `None` automatic.
     pub fn set_monitored(&self, id: i64, monitored: Option<bool>) -> Result<bool> {
         self.write_now(|c| {
@@ -431,6 +482,8 @@ impl Store {
         let now = now_ms();
         let since = now - days.clamp(1, 90) * 86_400_000;
         self.read(|c| {
+            let muted_until: Option<i64> =
+                c.query_row("SELECT muted_until FROM devices WHERE id = ?1", [id], |r| r.get(0))?;
             let (state, state_since, last_rtt_ms, last_check_ms, monitored, auto): (String, Option<i64>, Option<i64>, Option<i64>, bool, bool) = c.query_row(
                 &format!(
                     "SELECT state, state_since, last_rtt_ms, last_check_ms,
@@ -470,6 +523,7 @@ impl Store {
                 last_check_ms,
                 monitored,
                 monitored_auto: auto,
+                muted_until: muted_until.filter(|&m| m > now),
                 points,
             })
         })

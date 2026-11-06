@@ -432,6 +432,8 @@ struct DevicePatch {
     notes: Option<String>,
     /// true, false, or "auto"
     monitored: Option<Value>,
+    /// Suppress notifications for this many minutes; 0 unmutes.
+    mute_minutes: Option<i64>,
 }
 
 async fn patch_device(
@@ -453,6 +455,10 @@ async fn patch_device(
     let ok = blocking(&app, move |a| {
         if let Some(m) = monitored {
             a.store.set_monitored(id, m).map_err(s)?;
+        }
+        if let Some(mins) = p.mute_minutes {
+            let until = (mins > 0).then(|| ono_store::now_ms() + mins.min(366 * 24 * 60) * 60_000);
+            a.store.set_muted(id, until).map_err(s)?;
         }
         a.store
             .update_device(
