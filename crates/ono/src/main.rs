@@ -1,6 +1,7 @@
 //! `ono`: one binary for discovery, NetFlow collection, storage and the
 //! dashboard. Run it with no arguments to start everything and open the UI.
 
+mod auth;
 mod config;
 mod demo;
 mod discovery;
@@ -17,6 +18,7 @@ mod tls;
 mod tools;
 mod traps;
 mod web;
+mod web_auth;
 
 use clap::{Parser, Subcommand};
 use config::Config;
@@ -129,6 +131,11 @@ enum Cmd {
         #[arg(long)]
         no_open: bool,
     },
+    /// Manage dashboard accounts in the database (works without the web UI)
+    User {
+        #[command(subcommand)]
+        action: UserAction,
+    },
     /// Validate the config file and print the effective settings
     CheckConfig,
     /// Write a config file with all defaults (does not overwrite)
@@ -143,6 +150,24 @@ enum Cmd {
     #[cfg(windows)]
     #[command(hide = true)]
     ServiceRun,
+}
+
+#[derive(Subcommand)]
+enum UserAction {
+    /// Create an account; the password is read from standard input
+    Add {
+        name: String,
+        #[arg(long, default_value = "admin")]
+        role: String,
+    },
+    /// Set a new password (read from standard input) and end its sessions
+    Passwd {
+        name: String,
+    },
+    List,
+    Delete {
+        name: String,
+    },
 }
 
 #[cfg(windows)]
@@ -199,6 +224,7 @@ fn main() -> ExitCode {
             &protocol,
         ),
         Some(Cmd::Demo { listen, no_open }) => run_demo(listen, !no_open),
+        Some(Cmd::User { action }) => user_cmd(&config_path, action),
         Some(Cmd::CheckConfig) => Config::load(&config_path).map(|c| {
             println!("# {} is valid", config_path.display());
             println!(
@@ -254,6 +280,80 @@ fn run_demo(listen: SocketAddr, open: bool) -> Result<(), String> {
     stop.store(true, Ordering::Relaxed);
     let _ = std::fs::remove_dir_all(&dir);
     result
+}
+
+fn read_password() -> Result<String, String> {
+    eprint!("password (input is shown; pipe it in to avoid that): ");
+    let mut line = String::new();
+    std::io::stdin()
+        .read_line(&mut line)
+        .map_err(|e| e.to_string())?;
+    let pw = line.trim_end_matches(['\r', '\n']).to_string();
+    auth::check_password(&pw)?;
+    Ok(pw)
+}
+
+fn user_cmd(config_path: &std::path::Path, action: UserAction) -> Result<(), String> {
+    let cfg = Config::load(config_path)?;
+    let store =
+        Store::open(cfg.db_path(config_path), store_config(&cfg)).map_err(|e| e.to_string())?;
+    let find = |name: &str| -> Result<ono_store::UserRow, String> {
+        store
+            .user_by_name(name)
+            .map_err(|e| e.to_string())?
+            .ok_or(format!("no user {name}"))
+    };
+    match action {
+        UserAction::Add { name, role } => {
+            auth::check_username(&name)?;
+            let role = auth::Role::parse(&role).ok_or("role must be admin or viewer")?;
+            if store
+                .user_by_name(&name)
+                .map_err(|e| e.to_string())?
+                .is_some()
+            {
+                return Err(format!("user {name} already exists"));
+            }
+            let hash = auth::hash_password(&read_password()?)?;
+            store
+                .create_user(&name, &hash, role.as_str())
+                .map_err(|e| e.to_string())?;
+            store.audit(
+                "cli",
+                "user_created",
+                &format!("{name} ({})", role.as_str()),
+                None,
+            );
+            println!("created {name} ({})", role.as_str());
+        }
+        UserAction::Passwd { name } => {
+            let u = find(&name)?;
+            let hash = auth::hash_password(&read_password()?)?;
+            store
+                .update_user(u.id, None, Some(false), Some(&hash))
+                .map_err(|e| e.to_string())?;
+            store.audit("cli", "password_reset", &name, None);
+            println!("password changed for {name}; their sessions were ended");
+        }
+        UserAction::List => {
+            for u in store.users().map_err(|e| e.to_string())? {
+                println!(
+                    "{:<24} {:<7} {}",
+                    u.username,
+                    u.role,
+                    if u.disabled { "disabled" } else { "" }
+                );
+            }
+        }
+        UserAction::Delete { name } => {
+            let u = find(&name)?;
+            store.delete_user(u.id).map_err(|e| e.to_string())?;
+            store.audit("cli", "user_deleted", &name, None);
+            println!("deleted {name}");
+        }
+    }
+    store.close();
+    Ok(())
 }
 
 fn init_config(path: &std::path::Path) -> Result<(), String> {
@@ -392,6 +492,7 @@ pub(crate) fn serve(
         syslog_received: syslog_rx,
         traps_received: traps_rx,
         allowed_hosts: web::allowed_hosts(&cfg),
+        limiter: auth::Limiter::default(),
         frame_ancestors: if cfg.server.frame_ancestors.is_empty() {
             "'none'".to_string()
         } else {
@@ -438,7 +539,7 @@ pub(crate) fn serve(
             });
             axum_server::bind_rustls(listen, tls)
                 .handle(handle)
-                .serve(web::router(app).into_make_service())
+                .serve(web::router(app).into_make_service_with_connect_info::<SocketAddr>())
                 .await
                 .map_err(|e| format!("dashboard tcp/{listen}: {e}"))
         } else {
@@ -450,10 +551,13 @@ pub(crate) fn serve(
             if open {
                 open_browser(&url);
             }
-            axum::serve(listener, web::router(app))
-                .with_graceful_shutdown(stopped)
-                .await
-                .map_err(|e| e.to_string())
+            axum::serve(
+                listener,
+                web::router(app).into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .with_graceful_shutdown(stopped)
+            .await
+            .map_err(|e| e.to_string())
         }
     });
     shutdown.store(true, Ordering::Relaxed);
