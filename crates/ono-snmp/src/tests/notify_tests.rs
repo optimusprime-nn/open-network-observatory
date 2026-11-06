@@ -606,7 +606,9 @@ fn inform_discovery_time_window_and_response() {
         }
     });
     let tx = UdpSocket::bind("127.0.0.1:0").unwrap();
-    tx.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    // Generous: the receiver derives SNMPv3 keys (about 1 MB of hashing per
+    // user) on first use, which is slow in debug builds on busy CI runners.
+    tx.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
     let mut buf = vec![0u8; 65_535];
     let mut exchange = |msg: &[u8]| {
         tx.send_to(msg, addr).unwrap();
