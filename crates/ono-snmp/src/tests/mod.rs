@@ -6,4 +6,5 @@ mod ber_tests;
 mod client_tests;
 mod fixtures;
 mod mib_tests;
+mod notify_tests;
 mod usm_tests;
