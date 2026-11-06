@@ -184,9 +184,27 @@ impl Collector {
     {
         let mut sockets = Vec::with_capacity(1 + extra_binds.len());
         for addr in std::iter::once(&config.bind).chain(extra_binds) {
-            let socket = UdpSocket::bind(addr)?;
+            sockets.push(UdpSocket::bind(addr)?);
+        }
+        Self::start_with_sockets(config, sockets, sink)
+    }
+
+    /// Start on sockets the caller already bound (for example with a larger
+    /// `SO_RCVBUF` than std can set). `config.bind` is ignored. Fails if
+    /// `sockets` is empty.
+    pub fn start_with_sockets<F>(
+        config: CollectorConfig,
+        sockets: Vec<UdpSocket>,
+        sink: F,
+    ) -> io::Result<Self>
+    where
+        F: FnMut(Event) + Send + 'static,
+    {
+        if sockets.is_empty() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "no sockets"));
+        }
+        for socket in &sockets {
             socket.set_read_timeout(Some(Duration::from_millis(200)))?;
-            sockets.push(socket);
         }
         let local_addrs = sockets
             .iter()

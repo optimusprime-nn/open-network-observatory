@@ -12,6 +12,95 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// A weekly quiet period in local time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Window {
+    /// Bit 0 = Monday .. bit 6 = Sunday.
+    days: u8,
+    start: u32,
+    end: u32,
+}
+
+impl Window {
+    /// "sun 02:00-04:00", "daily 23:30-00:30", "mon-fri 12:00-13:00", "sat,sun 00:00-06:00".
+    pub fn parse(s: &str) -> Result<Self, String> {
+        const NAMES: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+        let (days_s, times) = s
+            .trim()
+            .split_once(' ')
+            .ok_or("expected \"<days> HH:MM-HH:MM\"")?;
+        let day = |d: &str| {
+            NAMES
+                .iter()
+                .position(|n| *n == d.to_ascii_lowercase())
+                .ok_or(format!("unknown day {d}"))
+        };
+        let mut days = 0u8;
+        for part in days_s.split(',') {
+            match part.to_ascii_lowercase().as_str() {
+                "daily" | "every" => days = 0x7f,
+                "weekdays" => days |= 0x1f,
+                "weekends" => days |= 0x60,
+                p if p.contains('-') => {
+                    let (a, b) = p.split_once('-').unwrap_or((p, p));
+                    let (a, b) = (day(a)?, day(b)?);
+                    let mut i = a;
+                    loop {
+                        days |= 1 << i;
+                        if i == b {
+                            break;
+                        }
+                        i = (i + 1) % 7;
+                    }
+                }
+                p => days |= 1 << day(p)?,
+            }
+        }
+        let hm = |t: &str| -> Result<u32, String> {
+            let (h, m) = t.trim().split_once(':').ok_or("times are HH:MM")?;
+            let (h, m): (u32, u32) = (
+                h.parse().map_err(|_| "bad hour")?,
+                m.parse().map_err(|_| "bad minute")?,
+            );
+            if h > 23 || m > 59 {
+                return Err("time out of range".into());
+            }
+            Ok(h * 60 + m)
+        };
+        let (a, b) = times.trim().split_once('-').ok_or("expected HH:MM-HH:MM")?;
+        Ok(Self {
+            days,
+            start: hm(a)?,
+            end: hm(b)?,
+        })
+    }
+
+    /// Whether local `weekday` (0 = Monday) at `minute` of the day is inside.
+    /// A window past midnight belongs to the day it starts on.
+    pub fn contains(&self, weekday: u32, minute: u32) -> bool {
+        let on = |d: u32| self.days & (1 << (d % 7)) != 0;
+        if self.start <= self.end {
+            on(weekday) && minute >= self.start && minute < self.end
+        } else {
+            (on(weekday) && minute >= self.start) || (on((weekday + 6) % 7) && minute < self.end)
+        }
+    }
+}
+
+/// Whether now (local time) falls into any configured maintenance window.
+pub fn in_maintenance(windows: &[String]) -> bool {
+    use chrono::{Datelike, Timelike};
+    let now = chrono::Local::now();
+    let (wd, minute) = (
+        now.weekday().num_days_from_monday(),
+        now.hour() * 60 + now.minute(),
+    );
+    windows
+        .iter()
+        .filter_map(|w| Window::parse(w).ok())
+        .any(|w| w.contains(wd, minute))
+}
+
 /// Ports tried when ICMP is unavailable or a device ignores it.
 const FALLBACK_PORTS: [u16; 6] = [443, 80, 22, 53, 8443, 445];
 
@@ -54,6 +143,7 @@ pub fn spawn(config: Arc<RwLock<Config>>, store: Arc<Store>, shutdown: Arc<Atomi
             .spawn(move || {
                 let icmp = net::icmp_available();
                 let mut next = Instant::now() + Duration::from_secs(20);
+                let mut busy: std::collections::HashSet<i64> = std::collections::HashSet::new();
                 while !shutdown.load(Ordering::Relaxed) {
                     thread::sleep(Duration::from_millis(500));
                     if Instant::now() < next {
@@ -64,6 +154,40 @@ pub fn spawn(config: Arc<RwLock<Config>>, store: Arc<Store>, shutdown: Arc<Atomi
                         Instant::now() + Duration::from_secs(cfg.monitor.interval_seconds.max(10));
                     if cfg.alerts.exporter_silent_minutes > 0 {
                         store.sweep_exporters((cfg.alerts.exporter_silent_minutes * 60_000) as i64);
+                    }
+                    store.set_utilization_alert(cfg.alerts.interface_utilization_percent);
+                    if cfg.alerts.traffic_threshold_mbps > 0 {
+                        let limit = (cfg.alerts.traffic_threshold_mbps * 1_000_000) as i64;
+                        let now_busy = store.busy_devices(5, limit).unwrap_or_default();
+                        let ids: std::collections::HashSet<i64> =
+                            now_busy.iter().map(|d| d.0).collect();
+                        for (id, name, bps) in &now_busy {
+                            if busy.insert(*id) {
+                                store.add_event(
+                                    "traffic_high",
+                                    Severity::Warning,
+                                    Some(*id),
+                                    &format!("{name}: {} Mbit/s", bps / 1_000_000),
+                                    &format!(
+                                        "Average traffic over 5 minutes exceeded {} Mbit/s.",
+                                        cfg.alerts.traffic_threshold_mbps
+                                    ),
+                                );
+                            }
+                        }
+                        busy.retain(|id| {
+                            let still = ids.contains(id);
+                            if !still {
+                                store.add_event(
+                                    "traffic_normal",
+                                    Severity::Info,
+                                    Some(*id),
+                                    "Traffic back below threshold",
+                                    "Average traffic is below the threshold again.",
+                                );
+                            }
+                            still
+                        });
                     }
                     if !cfg.monitor.enabled {
                         continue;
@@ -120,6 +244,18 @@ pub fn spawn(config: Arc<RwLock<Config>>, store: Arc<Store>, shutdown: Arc<Atomi
 pub fn deliver_pending(store: &Store, cfg: &crate::config::Alerts) {
     let min = Severity::parse(&cfg.min_severity).unwrap_or(Severity::Warning);
     let _ = store.skip_below(min);
+    let _ = store.skip_muted();
+    if in_maintenance(&cfg.maintenance) {
+        // Recorded, not sent: nothing is replayed when the window ends.
+        if let Ok(n) = store.skip_all_pending()
+            && n > 0
+        {
+            log::info(format!(
+                "maintenance window: {n} notification(s) suppressed"
+            ));
+        }
+        return;
+    }
     let Ok(pending) = store.pending_notifications(min, 50) else {
         return;
     };
@@ -377,6 +513,27 @@ mod tests {
     use super::*;
     use std::io::{Read, Write};
     use std::net::TcpListener;
+
+    #[test]
+    fn maintenance_windows() {
+        let w = Window::parse("sun 02:00-04:00").unwrap();
+        assert!(w.contains(6, 3 * 60));
+        assert!(!w.contains(6, 4 * 60));
+        assert!(!w.contains(5, 3 * 60));
+        let night = Window::parse("daily 23:30-00:30").unwrap();
+        assert!(night.contains(2, 23 * 60 + 45));
+        assert!(
+            night.contains(3, 10),
+            "past midnight belongs to the previous day"
+        );
+        let lunch = Window::parse("mon-fri 12:00-13:00").unwrap();
+        assert!(lunch.contains(4, 12 * 60 + 30) && !lunch.contains(5, 12 * 60 + 30));
+        let wrap = Window::parse("fri-mon 00:00-06:00").unwrap();
+        assert!(wrap.contains(0, 60) && wrap.contains(6, 60) && !wrap.contains(2, 60));
+        assert!(Window::parse("someday 01:00-02:00").is_err());
+        assert!(Window::parse("sun 25:00-26:00").is_err());
+        assert!(Window::parse("sun").is_err());
+    }
 
     #[test]
     fn refused_port_counts_as_up_and_unroutable_as_down() {

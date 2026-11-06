@@ -11,6 +11,7 @@ What protects what:
 
 | Boundary | Protection |
 | --- | --- |
+| Accounts | Optional until the first account is created (from this machine). Then: argon2id password hashes; sessions and API tokens are 256-bit random values stored only as SHA-256; session cookie HttpOnly, SameSite=Strict, Secure under TLS, 7-day lifetime; admin and read-only viewer roles; last administrator protected; failed sign-ins limited per IP and per user name, with equal-cost failures for unknown names; audit log of sign-ins and administrative changes. `ono user passwd` resets a password from the console. |
 | Browser → API | `Host` must be a known name (loopback, listen/local addresses, machine name, `[server] allowed_hosts`) — blocks DNS rebinding. State-changing requests with a foreign `Origin`, `Origin: null` or `Sec-Fetch-Site: cross-site` are refused — blocks CSRF. Optional bearer token, required for non-loopback listeners; compared in constant time. CSP without inline script, `frame-ancestors 'none'` + `X-Frame-Options: DENY` unless `[server] frame_ancestors` allows a parent. |
 | API → filesystem | `storage.path`, `server.cert`, `server.key` are not editable over the API; UNC/network paths are refused. |
 | API → network | On-demand discovery is limited to the configured (or attached) networks, so SNMP credentials go only where the administrator scoped them. Alert webhooks/ntfy may not resolve to loopback, link-local (incl. cloud metadata) or multicast addresses unless `[alerts] allow_local_destinations`. UPnP descriptions are fetched only from the IP that answered SSDP. |
@@ -18,9 +19,9 @@ What protects what:
 | Local users | Windows: `%ProgramData%\ONO` is restricted to SYSTEM and Administrators at install and at each service start. Unix: config and TLS key are written mode 0600; FreeBSD package uses root:ono 0640/0750. |
 | Storage | All SQL values are bound parameters; formatted SQL fragments are compile-time constants. Tables are bounded by retention and size limits. |
 
-Not provided: user accounts/roles (one shared token), HTTPS by default (enable `[server] tls`;
+Not provided: single sign-on (LDAP/OIDC), per-device permissions, HTTPS by default (enable `[server] tls`;
 the UI warns on plain HTTP from another machine), SNMPv3 USM receive-side time-window checks
-(ONO is only an SNMP client), authenticated syslog/traps (use `allow` lists).
+for requests ONO sends (it is the client there), authenticated syslog (use `allow` lists). SNMP traps: v1/v2c are filtered by community; v3 traps/informs are authenticated (and decrypted) per configured USM user, with a 150 s window, bounded key cache and per-source failure budget.
 
 ## Audit, November 5, 2026
 

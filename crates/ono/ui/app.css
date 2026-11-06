@@ -112,7 +112,7 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 .form { display: grid; grid-template-columns: 220px 1fr; gap: 10px 16px; align-items: center; }
 .form .help { grid-column: 2; color: var(--muted); font-size: 12px; margin-top: -6px; }
 .form input[type=text], .form input[type=number], .form input[type=password] { width: 100%; max-width: 520px; }
-.tabs { display: flex; gap: 4px; margin-bottom: 14px; border-bottom: 1px solid var(--line); }
+.tabs { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 14px; border-bottom: 1px solid var(--line); }
 .tabs button { border: none; border-bottom: 2px solid transparent; border-radius: 0; background: none; padding: 8px 12px; color: var(--muted); }
 .tabs button.on { color: var(--accent); border-bottom-color: var(--accent); }
 .progress { height: 8px; background: var(--panel-2); border-radius: 4px; overflow: hidden; }
