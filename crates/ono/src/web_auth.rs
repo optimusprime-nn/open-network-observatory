@@ -168,6 +168,7 @@ pub async fn status(State(app): State<Shared>, headers: HeaderMap) -> ApiResult 
     let a = app.clone();
     let (users, who) =
         blocking(move || Ok((a.store.user_count().map_err(s)?, resolve(&a, &headers)?))).await?;
+    let directory = app.config.read().map(|c| c.ldap.enabled).unwrap_or(false);
     let (token, sso) = app
         .config
         .read()
@@ -182,6 +183,7 @@ pub async fn status(State(app): State<Shared>, headers: HeaderMap) -> ApiResult 
         .unwrap_or((false, None));
     Ok(Json(json!({
         "sso": sso,
+        "directory": directory,
         "accounts": users > 0,
         "config_token": token,
         "authenticated": who.is_some(),
@@ -231,20 +233,52 @@ pub async fn login(
             "too many failed sign-ins; try again in a few minutes",
         ));
     }
+    let directory = app
+        .config
+        .read()
+        .ok()
+        .map(|c| c.ldap.clone())
+        .filter(|l| l.enabled);
     let a = app.clone();
     let name = b.username.clone();
-    let user = blocking(move || {
+    let password = b.password.clone();
+    let use_directory = directory.is_some();
+    let local = blocking(move || {
         let u = a.store.user_by_name(&name).map_err(s)?;
+        // A local account with a password answers for its own name; every
+        // other name goes to the directory when one is configured.
+        let has_password = u
+            .as_ref()
+            .is_some_and(|u| u.password_hash != ono_store::SSO_PASSWORD_HASH);
+        if !has_password && use_directory {
+            return Ok(None);
+        }
         let ok = match &u {
-            Some(u) => auth::verify_password(&b.password, &u.password_hash) && !u.disabled,
+            Some(u) => auth::verify_password(&password, &u.password_hash) && !u.disabled,
             None => {
-                let _ = auth::verify_password(&b.password, auth::dummy_hash());
+                let _ = auth::verify_password(&password, auth::dummy_hash());
                 false
             }
         };
-        Ok(u.filter(|_| ok))
+        Ok(Some(u.filter(|_| ok)))
     })
     .await?;
+    let user = match (local, directory) {
+        (Some(u), _) => u,
+        (None, Some(cfg)) => {
+            return directory_login(
+                &app,
+                peer,
+                &b.username,
+                &b.password,
+                cfg,
+                &ip_key,
+                &user_key,
+            )
+            .await;
+        }
+        (None, None) => None,
+    };
     let Some(user) = user else {
         app.limiter.fail(&ip_key);
         app.limiter.fail(&user_key);
@@ -265,6 +299,296 @@ pub async fn login(
         json!({ "ok": true, "user": user.username, "role": user.role }),
         auth::session_cookie(&token, secure(&app)),
     ))
+}
+
+/// Why an identity from a directory or provider was not let in.
+pub struct Refusal {
+    /// Short code for the sign-in page ("nogroup", "disabled", ...).
+    pub code: &'static str,
+    /// What the user is told.
+    pub message: String,
+    /// What the audit log gets.
+    pub detail: String,
+}
+
+fn refuse(code: &'static str, message: impl Into<String>, detail: String) -> Refusal {
+    Refusal {
+        code,
+        message: message.into(),
+        detail,
+    }
+}
+
+/// An identity a directory or provider vouched for.
+pub struct Vouched<'a> {
+    /// "ldap", or the provider's issuer.
+    pub issuer: &'a str,
+    pub subject: &'a str,
+    pub names: &'a [String],
+    pub who: &'a str,
+    pub role: Option<Role>,
+    pub sites: auth::SiteDecision,
+    pub create: bool,
+    /// "directory sign-in" / "single sign-on".
+    pub how: &'a str,
+}
+
+/// Find or create the account bound to an identity, set its role and
+/// sites from the groups, and say what changed (for the audit log).
+pub fn bind_identity(
+    store: &ono_store::Store,
+    v: Vouched,
+) -> Result<(ono_store::UserRow, String), Refusal> {
+    let Some(role) = v.role else {
+        return Err(refuse(
+            "nogroup",
+            "your account is in none of the groups allowed to sign in to ONO",
+            format!("{} is in none of the configured groups", v.who),
+        ));
+    };
+    if v.sites == auth::SiteDecision::Refused {
+        return Err(refuse(
+            "nosite",
+            "your account is in none of the groups that give access to a site",
+            format!("{} is in none of the configured site groups", v.who),
+        ));
+    }
+    let internal = |e: String| refuse("internal", "sign-in failed; see the ONO log", e);
+    let outcome = store
+        .sso_sign_in(v.issuer, v.subject, v.names, role.as_str(), v.create)
+        .map_err(|e| internal(e.to_string()))?;
+    let (user, created, previous) = match outcome {
+        ono_store::SsoOutcome::SignedIn {
+            user,
+            created,
+            previous_role,
+        } => (user, created, previous_role),
+        ono_store::SsoOutcome::Disabled(name) => {
+            return Err(refuse(
+                "disabled",
+                "this account is disabled in ONO",
+                format!("account {name} is disabled"),
+            ));
+        }
+        ono_store::SsoOutcome::NotProvisioned => {
+            return Err(refuse(
+                "noaccount",
+                "you have no ONO account yet, and new accounts are not created automatically",
+                format!("{} has no ONO account and create_users is off", v.who),
+            ));
+        }
+    };
+    let mut detail = format!("{} as {}", v.how, user.role);
+    if created {
+        detail.push_str("; account created");
+    }
+    if let Some(p) = previous {
+        detail.push_str(&format!("; role changed from {p}"));
+    }
+    let want = match &v.sites {
+        auth::SiteDecision::All => Some(None),
+        auth::SiteDecision::Only(list) => Some(Some(list.clone())),
+        _ => None,
+    };
+    let mut user = user;
+    if let Some(want) = want {
+        let same = match (&want, &user.sites) {
+            (None, None) => true,
+            (Some(a), Some(b)) => {
+                a.len() == b.len()
+                    && a.iter()
+                        .all(|x| b.iter().any(|y| y.eq_ignore_ascii_case(x)))
+            }
+            _ => false,
+        };
+        if !same {
+            store
+                .set_user_sites(user.id, want.as_deref())
+                .map_err(|e| internal(e.to_string()))?;
+            detail.push_str(&match &want {
+                None => "; sites: all".to_string(),
+                Some(l) => format!("; sites: {}", l.join(", ")),
+            });
+            user.sites = want;
+        }
+    }
+    Ok((user, detail))
+}
+
+/// Sign in with a directory account.
+async fn directory_login(
+    app: &Shared,
+    peer: SocketAddr,
+    username: &str,
+    password: &str,
+    cfg: crate::config::Ldap,
+    ip_key: &str,
+    user_key: &str,
+) -> Result<Response, ApiError> {
+    let ip = peer.ip().to_string();
+    let mut trace = Vec::new();
+    let identity = match crate::ldap::authenticate(&cfg, username, password, &mut trace).await {
+        Ok(i) => i,
+        Err(crate::ldap::Failure::Credentials(d)) => {
+            app.limiter.fail(ip_key);
+            app.limiter.fail(user_key);
+            app.store.audit(
+                username,
+                "login_failed",
+                &format!("directory: {d}"),
+                Some(&ip),
+            );
+            return Err(err(StatusCode::UNAUTHORIZED, "wrong user name or password"));
+        }
+        Err(crate::ldap::Failure::Directory(d)) => {
+            app.limiter.fail(ip_key);
+            crate::log::warn(format!("directory sign-in unavailable: {d}"));
+            app.store.audit(
+                username,
+                "login_failed",
+                &format!("directory unavailable: {d}"),
+                Some(&ip),
+            );
+            return Err(err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "the directory could not be reached; try again, or sign in with a local account",
+            ));
+        }
+    };
+    let role = crate::ldap::role_for(&identity.groups, &cfg);
+    let sites = auth::sites_from_groups(&cfg.site_groups, &cfg.all_sites_groups, |g| {
+        crate::ldap::in_any(&identity.groups, std::slice::from_ref(&g.to_string()))
+    });
+    let (a, who, create) = (app.clone(), username.to_string(), cfg.create_users);
+    let bound = tokio::task::spawn_blocking(move || {
+        bind_identity(
+            &a.store,
+            Vouched {
+                issuer: "ldap",
+                subject: &identity.subject,
+                names: &identity.names,
+                who: &format!("{who} ({})", identity.dn),
+                role,
+                sites,
+                create,
+                how: "directory sign-in",
+            },
+        )
+    })
+    .await
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let (user, detail) = match bound {
+        Ok(v) => v,
+        Err(r) => {
+            app.store
+                .audit(username, "login_failed", &r.detail, Some(&ip));
+            let status = if r.code == "internal" {
+                StatusCode::INTERNAL_SERVER_ERROR
+            } else {
+                StatusCode::FORBIDDEN
+            };
+            return Err(err(status, r.message));
+        }
+    };
+    app.limiter.clear(user_key);
+    let token = auth::random_token("").map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let (a, hash, ttl, uid) = (
+        app.clone(),
+        auth::sha256_hex(&token),
+        cfg.session_ms(),
+        user.id,
+    );
+    blocking(move || a.store.create_session(&hash, uid, ttl).map_err(s)).await?;
+    app.store.audit(&user.username, "login", &detail, Some(&ip));
+    Ok(with_cookie(
+        json!({ "ok": true, "user": user.username, "role": user.role, "via": "directory" }),
+        auth::session_cookie_for(&token, secure(app), ttl),
+    ))
+}
+
+#[derive(Deserialize)]
+pub struct DirectoryTest {
+    username: String,
+    password: String,
+}
+
+/// Try a directory sign-in with the saved settings, step by step, without
+/// signing in or creating an account.
+pub async fn directory_test(
+    State(app): State<Shared>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Extension(p): Extension<Principal>,
+    Json(b): Json<DirectoryTest>,
+) -> ApiResult {
+    admin(&p)?;
+    let cfg = app
+        .config
+        .read()
+        .map(|c| c.ldap.clone())
+        .unwrap_or_default();
+    if !cfg.enabled {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "directory sign-in is off; turn it on and save first",
+        ));
+    }
+    let ip_key = format!("ip:{}", peer.ip());
+    if app.limiter.blocked(&ip_key) {
+        return Err(err(
+            StatusCode::TOO_MANY_REQUESTS,
+            "too many failed sign-ins; try again in a few minutes",
+        ));
+    }
+    let mut trace = Vec::new();
+    let result = crate::ldap::authenticate(&cfg, &b.username, &b.password, &mut trace).await;
+    app.store.audit(
+        &p.name,
+        "ldap_test",
+        &format!(
+            "{}: {}",
+            b.username,
+            if result.is_ok() {
+                "accepted"
+            } else {
+                "refused"
+            }
+        ),
+        Some(&peer.ip().to_string()),
+    );
+    Ok(Json(match result {
+        Ok(i) => {
+            let role = crate::ldap::role_for(&i.groups, &cfg);
+            let sites = auth::sites_from_groups(&cfg.site_groups, &cfg.all_sites_groups, |g| {
+                crate::ldap::in_any(&i.groups, std::slice::from_ref(&g.to_string()))
+            });
+            let (verdict, sites) = match (&role, &sites) {
+                (None, _) => (
+                    "refused: in none of the admin or viewer groups",
+                    json!(null),
+                ),
+                (_, auth::SiteDecision::Refused) => {
+                    ("refused: in none of the site groups", json!(null))
+                }
+                (_, auth::SiteDecision::Only(l)) => ("would sign in", json!(l)),
+                (_, auth::SiteDecision::All) => ("would sign in", json!("all")),
+                (_, auth::SiteDecision::Unchanged) => ("would sign in", json!("unchanged")),
+            };
+            json!({
+                "ok": true, "steps": trace, "dn": i.dn, "subject": i.subject,
+                "groups": i.groups, "role": role, "sites": sites, "verdict": verdict,
+            })
+        }
+        Err(e) => {
+            if matches!(e, crate::ldap::Failure::Credentials(_)) {
+                app.limiter.fail(&ip_key);
+            }
+            json!({
+                "ok": false, "steps": trace,
+                "kind": if matches!(e, crate::ldap::Failure::Credentials(_)) { "credentials" } else { "directory" },
+                "error": e.to_string(),
+            })
+        }
+    }))
 }
 
 /// First account. Allowed only while none exists, from this machine or with
@@ -380,7 +704,7 @@ pub async fn list_users(
     let (users, sso) = blocking(move || {
         Ok((
             a.store.users().map_err(s)?,
-            a.store.sso_user_ids().map_err(s)?,
+            a.store.sso_issuers().map_err(s)?,
         ))
     })
     .await?;
@@ -388,7 +712,9 @@ pub async fn list_users(
         .into_iter()
         .map(|u| {
             let mut v = json!(u);
-            v["sso"] = json!(sso.contains(&u.id));
+            let issuer = sso.get(&u.id);
+            v["sso"] = json!(issuer.is_some());
+            v["directory"] = json!(issuer.is_some_and(|i| i == "ldap"));
             v
         })
         .collect();

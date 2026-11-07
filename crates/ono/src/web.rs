@@ -276,6 +276,7 @@ pub fn router(app: Shared) -> Router {
         .route("/discovery/status", get(discovery_status))
         .route("/config", get(get_config).put(put_config))
         .route("/auth/me", get(crate::web_auth::me))
+        .route("/auth/ldap/test", post(crate::web_auth::directory_test))
         .route("/auth/password", post(crate::web_auth::change_password))
         .route(
             "/auth/tokens",
@@ -1162,6 +1163,15 @@ async fn put_config(
             "oidc.client_secret_file",
             &current.oidc.client_secret_file,
             &new.oidc.client_secret_file,
+        ),
+        // Where directory passwords are sent, which certificates are trusted
+        // for it, and a file read with the service's privileges.
+        ("ldap.url", &current.ldap.url, &new.ldap.url),
+        ("ldap.ca_file", &current.ldap.ca_file, &new.ldap.ca_file),
+        (
+            "ldap.bind_password_file",
+            &current.ldap.bind_password_file,
+            &new.ldap.bind_password_file,
         ),
         // A program the service runs, and where it trusts host keys.
         (
