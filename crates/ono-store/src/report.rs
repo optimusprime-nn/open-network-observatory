@@ -21,6 +21,8 @@ pub struct Report {
     pub compliance: Vec<ReportCompliance>,
     /// Remote collectors (central side).
     pub collectors: Vec<crate::CollectorRow>,
+    /// Each remote collector's traffic in the period, most first.
+    pub collector_traffic: Vec<crate::CollectorTraffic>,
     pub events: ReportEvents,
     pub traffic: ReportTraffic,
 }
@@ -323,6 +325,7 @@ impl Store {
             config_backups,
             compliance,
             collectors: self.collectors()?,
+            collector_traffic: self.collector_traffic_between(from, to)?,
             events: ReportEvents {
                 total: events_counts.0,
                 critical: events_counts.1,

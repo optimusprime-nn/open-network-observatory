@@ -1863,6 +1863,18 @@ fn federation_traffic_links_tags_and_top_lists() {
         ("branch-t", 180)
     );
     assert_eq!(totals[1].bytes, 0);
+    // A window counts the minutes it covers, both ends included.
+    let bytes_between = |from: i64, to: i64| {
+        s.collector_traffic_between(from, to)
+            .unwrap()
+            .into_iter()
+            .find(|t| t.collector_id == id)
+            .unwrap()
+            .bytes
+    };
+    assert_eq!(bytes_between(minute, minute), 80);
+    assert_eq!(bytes_between(minute - 60_000, minute - 1), 100);
+    assert_eq!(bytes_between(minute + 1, now + 60_000), 0);
     // Top lists are kept when a report has none.
     assert_eq!(
         s.collector_top(id).unwrap().unwrap(),

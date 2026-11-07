@@ -240,3 +240,15 @@ Windows 11 x86_64 MSVC, Rust 1.99.1, branch `feature/federation-traffic-inventor
 | `ono demo` in a browser | Seeded branch collector with a day of traffic, top lists, links, tags and a dashboard address. Traffic: source choices, "Every site" with the by-source table, one collector with its lists and when they were reported. Devices: the hint "4 more at remote collectors", Everywhere with the Where column, a remote device's read-only panel with the link to its dashboard. Map: Remote collectors on, the collector chosen in the site filter shows its four devices and three links; clicking one opens the remote panel. Collectors: traffic in the last hour and Open ↗. Found and fixed: the map's site list could be replaced after the collector choices were added; a sawtooth demo curve |
 | Two processes on one PC | `ono demo` as central with a collector registered over the API; a second `ono serve` with its own config and database, NetFlow on a loopback port, `[federation]` with a token file, 15 s interval and `dashboard_url`; `ono generate` sent 4,000 synthetic flows to it. The central showed the collector's traffic (4,000 flows) in its per-collector totals and its top talkers within one interval. Found and fixed (separate commit): when an extra NetFlow port was taken, the warning named the main port instead |
 | Not tested | Separate machines and a WAN; many collectors or large reports (no capacity claims) |
+
+## Collector traffic in reports and metrics round (November 7, 2026)
+
+Windows 11 x86_64 MSVC, Rust 1.99.1, branch `collector-traffic-reports` on `main` d585d9c.
+
+| Check | Result |
+| --- | --- |
+| fmt, strict Clippy (workspace, all targets), `cargo test --workspace --all-targets` | Passed on Windows; 389 tests, 1 ignored (the manual fake identity provider) |
+| Store | Per-collector totals over a window with both ends included: the newest minute alone, the minute before it, a window after the newest minute (0); collectors without traffic listed with 0 |
+| Loopback, in process | After a remote store's report (5000 bytes of NetFlow v9): the summary report lists the collector's 5000 bytes; the text report says "Remote collectors: 5.0 KB more." and "2 devices, 0 down, 5.0 KB of traffic"; the HTML report has a Traffic column; `/metrics` has `ono_collector_traffic_bytes_last_hour` 5000 and `ono_collector_last_report_seconds` for it |
+| `ono demo` in a browser | Reports page: a "remote traffic" tile and a Traffic column for the seeded branch collector; the text report and `/metrics` show the same collector's traffic |
+| Not tested | Separate machines and a WAN; many collectors (no capacity claims) |

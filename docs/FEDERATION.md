@@ -100,8 +100,11 @@ It has not been run between separate machines or across a WAN yet.
   Raw flow records stay on each collector.
 - **Overview:** a Remote collectors tile (reporting, silent, devices there).
 - **Events:** forwarded events, plus Collector silent and Collector reporting again.
-- **Summary report:** a Remote collectors section.
-- **Metrics:** `ono_collector_up{collector,id}` and `ono_collector_devices{collector,id}`.
+- **Summary report:** a Remote collectors section with each collector's traffic in the period,
+  and the remote collectors' total next to this ONO's own traffic.
+- **Metrics:** `ono_collector_up{collector,id}`, `ono_collector_devices{collector,id}`,
+  `ono_collector_last_report_seconds{collector,id}` (Unix time) and
+  `ono_collector_traffic_bytes_last_hour{collector,id}` (the collector's per-minute totals added up).
 
 ## Who sees what
 
