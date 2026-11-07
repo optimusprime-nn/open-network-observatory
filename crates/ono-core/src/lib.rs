@@ -59,3 +59,4 @@ pub mod collector;
 pub mod inventory;
 pub mod netflow;
 pub mod scan;
+pub mod textdiff;

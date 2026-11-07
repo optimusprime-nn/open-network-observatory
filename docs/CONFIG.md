@@ -116,6 +116,31 @@ create_users = true         # create an account at a user's first sign-in
 session_hours = 8           # 1-168
 button_label = "Sign in with single sign-on"
 
+[backups]                   # configuration backups; see docs/BACKUPS.md
+enabled = true              # fetch due backup jobs (▶ in the UI works either way)
+keep_versions = 100         # per job, 1-10000; unchanged fetches add none
+ssh_program = "ssh"         # OpenSSH client (config file only)
+known_hosts = ""            # host keys of backed-up devices (config file only);
+                            #   empty = backup_known_hosts next to the database
+
+# Backup profiles: how to log in and what to run. Config file only (the API
+# refuses changes); jobs in the UI pick one by name.
+# [[backups.profiles]]
+# name = "cisco"
+# kind = "ssh"              # ssh | opnsense | http | opnsense-local
+# preset = "cisco-ios"      # ssh device type: cisco-ios, cisco-nxos, arista-eos, juniper,
+#                           #   mikrotik, vyos, fortigate, pfsense, opnsense, linux
+# command = ""              # ssh: instead of the preset's command
+# username = "backup"       # ssh login | OPNsense API key | HTTP basic-auth user
+# password = ""             # ssh password | OPNsense API secret | HTTP password
+# password_file = ""        # read the password from this file instead
+# key_file = ""             # ssh private key without a passphrase
+# port = 0                  # ssh port when the job's target has none (0 = 22)
+# legacy_algorithms = false # ssh: also offer ssh-rsa and SHA-1 key exchange
+# insecure = false          # opnsense/http: accept an untrusted HTTPS certificate
+# ignore_lines = []         # extra lines to leave out before comparing ("*" wildcard)
+# timeout_seconds = 0       # per fetch, 0 = 60
+
 [syslog]
 enabled = true
 listen = "0.0.0.0:514"      # needs privileges on Linux/FreeBSD; use e.g. 0.0.0.0:5514 there
@@ -170,7 +195,8 @@ Trap reception (`[traps]`):
   are kept by the receiver (`traps::TrapReceiver::stats`); `/api/status` currently shows only
   the total `traps.received`.
 
-Over the API, `storage.path`, `server.cert` and `server.key` cannot be changed (edit the file);
+Over the API, `storage.path`, `server.cert`, `server.key`, `oidc.client_secret_file`,
+`backups.ssh_program`, `backups.known_hosts` and `[[backups.profiles]]` cannot be changed (edit the file);
 UNC/network paths are refused. On Windows the service restricts `%ProgramData%\ONO` to SYSTEM and
 Administrators; on Unix the config is written mode 0600.
 

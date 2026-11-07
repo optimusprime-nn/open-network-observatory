@@ -125,3 +125,11 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 .pill.tag { background: transparent; border: 1px solid var(--line); color: var(--muted); margin-left: 4px; }
 .bulk { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 10px; margin-bottom: 10px; border: 1px solid var(--accent); border-radius: 10px; background: var(--panel-2); }
 tr.picked td { background: var(--panel-2); }
+
+/* configuration diffs */
+.diff { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 8px 0; margin: 0; overflow: auto; max-height: 60vh; white-space: pre; }
+pre.diff { padding: 8px 12px; }
+.diff > div { padding: 0 12px; min-height: 1.3em; }
+.diff .diff-hunk { color: var(--muted); background: var(--panel-2, transparent); margin-top: 4px; }
+.diff .diff-add { background: color-mix(in srgb, var(--accent-2) 16%, transparent); }
+.diff .diff-del { background: color-mix(in srgb, var(--bad) 16%, transparent); }

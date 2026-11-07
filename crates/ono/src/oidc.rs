@@ -61,6 +61,11 @@ fn b64_encode(data: &[u8], alphabet: &[u8; 64], pad: bool) -> String {
     out
 }
 
+/// Padded standard base64 (HTTP basic authentication, client secrets).
+pub fn b64_std(data: &[u8]) -> String {
+    b64_encode(data, B64STD, true)
+}
+
 pub fn b64url_encode(data: &[u8]) -> String {
     b64_encode(data, B64URL, false)
 }

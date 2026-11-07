@@ -184,6 +184,23 @@ pub fn render_text(r: &Report, title: &str) -> String {
             );
         }
     }
+    let backups: Vec<_> = r
+        .config_backups
+        .iter()
+        .filter(|b| b.failing || b.changes > 0)
+        .take(10)
+        .collect();
+    if !backups.is_empty() {
+        let _ = writeln!(o, "\nConfiguration backups:");
+        for b in backups {
+            let what = if b.failing {
+                format!("failing: {}", b.last_detail.as_deref().unwrap_or(""))
+            } else {
+                format!("{} change(s)", b.changes)
+            };
+            let _ = writeln!(o, "  {}  {what}", b.name);
+        }
+    }
     if !i.down_devices.is_empty() {
         let _ = writeln!(o, "\nDown now:");
         for d in i.down_devices.iter().take(10) {
@@ -326,6 +343,32 @@ th{{font-weight:600;color:#3f4853;background:#f6f8fa}}.bad{{color:#b42318}}\
                         s.cert_expires_ms
                             .map(|t| format!("expires {}", local_time(t)))
                             .unwrap_or_default(),
+                    ]
+                })
+                .collect(),
+        );
+    }
+    if !r.config_backups.is_empty() {
+        o.push_str("<h2>Configuration backups</h2>");
+        table(
+            &mut o,
+            &["Backup", "Device", "Changes", "Last fetch", "Result"],
+            r.config_backups
+                .iter()
+                .take(100)
+                .map(|b| {
+                    vec![
+                        b.name.clone(),
+                        b.device.clone().unwrap_or_default(),
+                        b.changes.to_string(),
+                        b.last_ms.map(local_time).unwrap_or_default(),
+                        match b.last_ok {
+                            Some(true) => "ok".into(),
+                            Some(false) => {
+                                format!("failed: {}", b.last_detail.as_deref().unwrap_or(""))
+                            }
+                            None => "not run yet".into(),
+                        },
                     ]
                 })
                 .collect(),

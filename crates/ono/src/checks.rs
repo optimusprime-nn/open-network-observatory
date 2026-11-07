@@ -295,7 +295,7 @@ fn check_http(target: &str, o: &Options, timeout: Duration) -> ServiceResult {
     )
 }
 
-fn http_error(e: &ureq::Error) -> String {
+pub(crate) fn http_error(e: &ureq::Error) -> String {
     match e {
         ureq::Error::Io(io) => net_error(io),
         ureq::Error::Timeout(_) => "timed out".into(),

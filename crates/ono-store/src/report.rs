@@ -15,6 +15,8 @@ pub struct Report {
     pub availability: Vec<ReportAvailability>,
     /// Service checks, least available first.
     pub services: Vec<ReportService>,
+    /// Configuration backups: changed or failing ones first.
+    pub config_backups: Vec<ReportBackup>,
     pub events: ReportEvents,
     pub traffic: ReportTraffic,
 }
@@ -49,6 +51,20 @@ pub struct ReportAvailability {
     /// Percent of checks that succeeded in the period.
     pub uptime: f64,
     pub avg_rtt_ms: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct ReportBackup {
+    pub id: i64,
+    pub name: String,
+    pub device: Option<String>,
+    /// Versions stored in the period after the first one (configuration
+    /// changes seen).
+    pub changes: i64,
+    pub last_ms: Option<i64>,
+    pub last_ok: Option<bool>,
+    pub failing: bool,
+    pub last_detail: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -219,6 +235,30 @@ impl Store {
                 .total_cmp(&b.uptime.unwrap_or(101.0))
                 .then_with(|| a.name.cmp(&b.name))
         });
+        let config_backups: Vec<ReportBackup> = self.read(|c| {
+            c.prepare(
+                "SELECT b.id, b.name,
+                    (SELECT COALESCE(d.label, d.sys_name, d.hostname, d.primary_ip) FROM devices d WHERE d.id = b.device_id),
+                    (SELECT COUNT(*) FROM config_versions v WHERE v.backup_id = b.id AND v.taken_ms >= ?1
+                        AND v.added IS NOT NULL),
+                    b.last_ms, b.last_ok, b.failing, b.last_detail
+                 FROM config_backups b WHERE b.enabled = 1
+                 ORDER BY b.failing DESC, 4 DESC, b.name COLLATE NOCASE LIMIT 500",
+            )?
+            .query_map([from], |r| {
+                Ok(ReportBackup {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    device: r.get(2)?,
+                    changes: r.get(3)?,
+                    last_ms: r.get(4)?,
+                    last_ok: r.get(5)?,
+                    failing: r.get(6)?,
+                    last_detail: r.get(7)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()
+        })?;
         let notable = self.events(&crate::EventQuery {
             since_ms: Some(from),
             min_severity: Some(crate::Severity::Warning),
@@ -241,6 +281,7 @@ impl Store {
             },
             availability,
             services,
+            config_backups,
             events: ReportEvents {
                 total: events_counts.0,
                 critical: events_counts.1,
