@@ -517,14 +517,23 @@ pub(crate) fn serve(
             .map(|&p| SocketAddr::new(bind.ip(), p))
             .collect();
         let rcvbuf = (cfg.netflow.receive_buffer_kb.clamp(64, 262_144) * 1024) as usize;
-        let sockets: std::io::Result<Vec<UdpSocket>> = std::iter::once(bind)
-            .chain(extra.iter().copied())
-            // Name the port that failed: it may be one of the extra ports.
-            .map(|addr| {
-                bind_udp(addr, rcvbuf)
-                    .map_err(|e| std::io::Error::new(e.kind(), format!("udp/{addr}: {e}")))
-            })
-            .collect();
+        // The configured port must bind; an extra port (IPFIX, sFlow) that
+        // another program holds is skipped with a warning, so it does not
+        // stop the main port.
+        let sockets: std::io::Result<Vec<UdpSocket>> = bind_udp(bind, rcvbuf)
+            .map_err(|e| std::io::Error::new(e.kind(), format!("udp/{bind}: {e}")))
+            .map(|main| {
+                let mut all = vec![main];
+                for &addr in &extra {
+                    match bind_udp(addr, rcvbuf) {
+                        Ok(s) => all.push(s),
+                        Err(e) => log::warn(format!(
+                            "NetFlow listener udp/{addr} skipped: {e} (netflow.extra_ports)"
+                        )),
+                    }
+                }
+                all
+            });
         let started = sockets.and_then(|sockets| {
             Collector::start_with_sockets(c, sockets, move |event| match event {
                 Event::Packet { received, packet } => {
