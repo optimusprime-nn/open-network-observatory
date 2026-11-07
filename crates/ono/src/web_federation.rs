@@ -357,3 +357,144 @@ pub async fn report(
     .ok_or_else(|| ApiError(StatusCode::UNAUTHORIZED, "unknown collector token".into()))?;
     Ok(Json(json!(out)))
 }
+
+/// The collector token on a collector's request.
+fn collector_token(headers: &HeaderMap) -> Result<String, ApiError> {
+    headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .map(str::trim)
+        .filter(|t| t.starts_with("onoc_"))
+        .map(str::to_string)
+        .ok_or_else(|| ApiError(StatusCode::UNAUTHORIZED, "collector token required".into()))
+}
+
+/// The collector a collector token belongs to.
+async fn collector_by_token(app: &Shared, headers: &HeaderMap) -> Result<i64, ApiError> {
+    let hash = auth::sha256_hex(&collector_token(headers)?);
+    blocking(app, move |a| a.store.collector_by_token(&hash).map_err(s))
+        .await
+        .map_err(|e| bad(e.1))?
+        .map(|c| c.id)
+        .ok_or_else(|| ApiError(StatusCode::UNAUTHORIZED, "unknown collector token".into()))
+}
+
+/// A collector's long poll for flow searches (collector token only).
+pub async fn poll_queries(State(app): State<Shared>, headers: HeaderMap) -> ApiResult {
+    let id = collector_by_token(&app, &headers).await?;
+    let queries = app
+        .flow_queries
+        .poll(
+            id,
+            std::time::Duration::from_secs(crate::federation::queries::POLL_SECONDS),
+        )
+        .await;
+    Ok(Json(json!({ "queries": queries })))
+}
+
+/// A collector's answer to a flow search (collector token only).
+pub async fn answer_query(
+    State(app): State<Shared>,
+    Path(query): Path<u64>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> ApiResult {
+    use crate::federation::queries::{FlowAnswer, MAX_ROWS};
+    let id = collector_by_token(&app, &headers).await?;
+    let mut answer: FlowAnswer =
+        serde_json::from_slice(&body).map_err(|e| bad(format!("answer: {e}")))?;
+    answer.rows.truncate(MAX_ROWS as usize);
+    if let Some(e) = &mut answer.error {
+        *e = e.chars().filter(|c| !c.is_control()).take(300).collect();
+    }
+    if !app.flow_queries.answer(id, query, answer) {
+        return Err(ApiError(
+            StatusCode::NOT_FOUND,
+            "no such search (it may have timed out)".into(),
+        ));
+    }
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+pub struct FlowsQ {
+    minutes: Option<i64>,
+    ip: Option<String>,
+    port: Option<u16>,
+    limit: Option<i64>,
+    /// Seconds to wait for the collector (1-60, default 20).
+    wait: Option<u64>,
+}
+
+/// Search one collector's raw flow records. Accounts limited to sites are
+/// refused by the route list.
+pub async fn flows(
+    State(app): State<Shared>,
+    Extension(who): Extension<Principal>,
+    Path(id): Path<i64>,
+    Query(q): Query<FlowsQ>,
+) -> ApiResult {
+    use crate::federation::queries::{FlowQuery, Refused};
+    let query = FlowQuery {
+        id: 0,
+        minutes: q.minutes.unwrap_or(15),
+        ip: q.ip,
+        port: q.port,
+        limit: q.limit.unwrap_or(200),
+    }
+    .clean()
+    .map_err(bad)?;
+    let collector = blocking(&app, move |a| a.store.collector(id).map_err(s))
+        .await
+        .map_err(|e| bad(e.1))?
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "no such collector".into()))?;
+    app.store.audit(
+        &who.name,
+        "federation_flow_search",
+        &format!(
+            "{}: {} min{}{}",
+            collector.name,
+            query.minutes,
+            query
+                .ip
+                .as_deref()
+                .map(|i| format!(", ip {i}"))
+                .unwrap_or_default(),
+            query
+                .port
+                .map(|p| format!(", port {p}"))
+                .unwrap_or_default()
+        ),
+        None,
+    );
+    let wait = std::time::Duration::from_secs(q.wait.unwrap_or(20).clamp(1, 60));
+    match app.flow_queries.ask(id, query.clone(), wait).await {
+        Ok(a) => match a.error {
+            Some(e) => Err(ApiError(
+                StatusCode::BAD_GATEWAY,
+                format!("{} could not search: {e}", collector.name),
+            )),
+            None => Ok(Json(json!({
+                "collector": collector.name,
+                "minutes": query.minutes,
+                "rows": a.rows,
+            }))),
+        },
+        Err(Refused::Busy) => Err(ApiError(
+            StatusCode::TOO_MANY_REQUESTS,
+            format!(
+                "{} already has searches waiting; try again shortly",
+                collector.name
+            ),
+        )),
+        Err(Refused::TimedOut) => Err(ApiError(
+            StatusCode::GATEWAY_TIMEOUT,
+            format!(
+                "{} did not answer within {} s: it may be offline, older than this version, or have flow searches turned off",
+                collector.name,
+                wait.as_secs()
+            ),
+        )),
+    }
+}

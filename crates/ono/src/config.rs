@@ -48,6 +48,9 @@ pub struct Federation {
     /// Remote side: this ONO's dashboard address, shown on the central as a
     /// link (e.g. "https://ono.branch.example:8787"). Empty = none.
     pub dashboard_url: String,
+    /// Remote side: answer flow searches from the central (raw flow records
+    /// stay here; the central asks when someone searches).
+    pub answer_flow_searches: bool,
 }
 
 impl Default for Federation {
@@ -60,6 +63,7 @@ impl Default for Federation {
             ca_file: String::new(),
             silent_after_minutes: 5,
             dashboard_url: String::new(),
+            answer_flow_searches: true,
         }
     }
 }

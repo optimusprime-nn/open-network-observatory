@@ -47,6 +47,8 @@ pub struct App {
     pub known_hosts: PathBuf,
     /// This ONO's reports to a central (when it is a remote collector).
     pub federation: crate::federation::SharedStatus,
+    /// Flow searches waiting for remote collectors (central side).
+    pub flow_queries: crate::federation::queries::FlowQueries,
 }
 
 /// Host names the server answers to: loopback, the listen address (or every
@@ -259,6 +261,10 @@ pub fn router(app: Shared) -> Router {
         )
         .route("/federation/devices", get(crate::web_federation::devices))
         .route("/federation/traffic", get(crate::web_federation::traffic))
+        .route(
+            "/federation/collectors/{id}/flows",
+            get(crate::web_federation::flows),
+        )
         .route("/topology", get(topology))
         .route("/traffic/top", get(top))
         .route("/traffic/series", get(series))
@@ -315,6 +321,17 @@ pub fn router(app: Shared) -> Router {
             "/api/v1/federation/report",
             post(crate::web_federation::report).layer(axum::extract::DefaultBodyLimit::max(
                 crate::federation::MAX_REPORT_BYTES + 1024,
+            )),
+        )
+        // Flow searches: collectors' long polls and answers (collector token).
+        .route(
+            "/api/v1/federation/queries",
+            get(crate::web_federation::poll_queries),
+        )
+        .route(
+            "/api/v1/federation/queries/{id}",
+            post(crate::web_federation::answer_query).layer(axum::extract::DefaultBodyLimit::max(
+                crate::federation::queries::MAX_ANSWER_BYTES + 1024,
             )),
         )
         .route("/api/v1/auth/status", get(crate::web_auth::status))
