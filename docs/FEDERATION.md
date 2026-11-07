@@ -64,6 +64,9 @@ It has not been run between separate machines or across a WAN yet.
   and set `ca_file` to it. That file is `ono-tls-cert.pem`, next to the central's config file.
 - With `ca_file` set, only certificates that chain to that file are trusted, not the public CAs.
 - Redirects are not followed.
+- The host name in `central_url` must be one the central accepts, as for a browser. If it is not
+  in `[server] allowed_hosts`, the central refuses the report with HTTP 421 and the remote shows
+  "unknown host name".
 - The central needs `server.tls = true` and a listen address the remotes can reach. A non-loopback
   listen address already requires `server.token`. Collector tokens are separate from user accounts
   and API tokens: they can only send reports.
