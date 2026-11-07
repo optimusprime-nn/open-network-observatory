@@ -47,6 +47,13 @@ Required tests: missing/null fields, IPv6 and address reuse, maximum unsigned co
   - This is tested by killing a writing child process four times on one database.
   - Power loss is not tested. With `synchronous=NORMAL` in WAL mode, SQLite may lose the last
     commits on power loss.
+- **Upgrades:** each schema migration runs in one transaction together with its
+  `schema_migrations` row. A process killed part-way through leaves the previous schema and the
+  data unchanged, and the next start applies the migration normally.
+  - This is tested by killing a process during migration 11 (its own SQL followed by a long
+    write in the same transaction).
+  - Upgrades from every older schema version are also tested to end with the same schema as a
+    new database.
 - **When the disk is full** (SQLITE_FULL), the failed batch is lost.
   - `write_errors` counts the failed batch and `flows_failed` counts its flows. `last_error`
     says "database or disk is full". The metrics are `ono_store_write_errors_total` and
