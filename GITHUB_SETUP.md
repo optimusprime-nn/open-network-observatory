@@ -37,13 +37,13 @@ Use your available GitHub integration. If using the CLI:
 gh auth status
 # If needed, have the user complete the normal GitHub authentication flow.
 gh api user --jq .login
-gh repo view Optimusprimeums/open-network-observatory
+gh repo view optimusprime-nn/open-network-observatory
 ```
 
 Distinguish a genuine not-found response from an authorization error. Inspect an existing repository before updating it. If the repository is absent and the authenticated account is correct:
 
 ```sh
-gh repo create Optimusprimeums/open-network-observatory --private --source=. --remote=origin --push
+gh repo create optimusprime-nn/open-network-observatory --private --source=. --remote=origin --push
 ```
 
 If it exists, choose a safe branch or pull request as appropriate. Never force-push unrelated history. Do not create a release tag from the archive filename alone; Cargo still reports 0.1.0.
@@ -53,8 +53,8 @@ If it exists, choose a safe branch or pull request as appropriate. Never force-p
 ```sh
 git rev-parse HEAD
 git ls-remote origin refs/heads/main
-gh repo view Optimusprimeums/open-network-observatory --json url,visibility,defaultBranchRef
-gh run list --repo Optimusprimeums/open-network-observatory --limit 10
+gh repo view optimusprime-nn/open-network-observatory --json url,visibility,defaultBranchRef
+gh run list --repo optimusprime-nn/open-network-observatory --limit 10
 ```
 
 Compare remote and local commits, then observe Rust CI and dependency-audit results for that exact commit. Report the actual URL, visibility, commit SHA, jobs passed/failed, and platforms not tested. Scheduled/advisory checks need registry access and can fail independently of compilation. Do not call a queued or running workflow passed.

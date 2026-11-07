@@ -2,7 +2,7 @@
 
 ## Start here
 
-The project lives at github.com/Optimusprimeums/open-network-observatory (private). The user wants
+The project lives at github.com/optimusprime-nn/open-network-observatory (private). The user wants
 a full, easy-to-use suite: network map (routers/switches/servers via discovery and SNMP),
 traffic (NetFlow), Windows-first packaging and an OPNsense plugin. Read README.md,
 ARCHITECTURE.md, ROADMAP.md (status table) and docs/VERIFICATION.md before changing behavior.
@@ -11,6 +11,9 @@ fixtures. Do not deploy to an appliance.
 
 ## Current state
 
+- CI runs only on the optimusprime-nn self-hosted runners (Linux jobs in containers on
+  `[self-hosted, Linux, X64, big]`, Windows on `[self-hosted, Windows, X64, msvc]`); do not
+  switch jobs back to GitHub-hosted runners.
 - Crates: `ono-core` (std only), `ono-snmp`, `ono-store` (rusqlite bundled), `ono` (binary).
 - Contracts: docs/CONFIG.md (ono.toml; the OPNsense plugin generates it) and docs/API.md.
 - The original archive is v0.2.0-labelled, Cargo is 0.1.0; no release has been tagged. Tag only
