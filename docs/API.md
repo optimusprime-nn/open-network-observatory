@@ -31,7 +31,7 @@ values are Unix milliseconds (UTC). Counters are unsigned; values that were not 
 | POST | `/api/v1/services/{id}/run` | admin: run now and record → `{result, check}` |
 | POST | `/api/v1/services/test` | admin: run a definition without saving → `{ok, detail, rtt_ms, cert_expires_ms}` |
 | GET | `/api/v1/services/{id}/history` | `?days=7` (1-90) hourly `{t, checks, ok, avg_rtt_ms}` |
-| GET | `/api/v1/config-backups` | configuration backup jobs (`?device=` for one device) with last result, last change and version count; also `profiles` (name, kind, preset only), `enabled`, `keep_versions` |
+| GET | `/api/v1/config-backups` | configuration backup jobs (`?device=` for one device) with last result, last change and version count; also `profiles` (name, kind, preset, label, `session` exec|shell, `enable`; never credentials or commands), `enabled`, `keep_versions` |
 | POST | `/api/v1/config-backups` | admin: `{name, profile, target, device_id?, interval_hours? (24, 1-720), enabled?}` → `{id}`; the profile must exist in the config file and the target suit its kind (see docs/BACKUPS.md) |
 | PUT/DELETE | `/api/v1/config-backups/{id}` | admin: replace (versions kept) / delete with all its versions |
 | POST | `/api/v1/config-backups/{id}/run` | admin: fetch now → `{result: {ok, changed?, first?, version?}, job}` |

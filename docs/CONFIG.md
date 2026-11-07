@@ -129,7 +129,8 @@ known_hosts = ""            # host keys of backed-up devices (config file only);
 # name = "cisco"
 # kind = "ssh"              # ssh | opnsense | http | opnsense-local
 # preset = "cisco-ios"      # ssh device type: cisco-ios, cisco-nxos, arista-eos, juniper,
-#                           #   mikrotik, vyos, fortigate, pfsense, opnsense, linux
+#                           #   mikrotik, vyos, fortigate, pfsense, opnsense, cisco-asa,
+#                           #   aruba-switch, cisco-sb, linux
 # command = ""              # ssh: instead of the preset's command
 # username = "backup"       # ssh login | OPNsense API key | HTTP basic-auth user
 # password = ""             # ssh password | OPNsense API secret | HTTP password
@@ -140,6 +141,12 @@ known_hosts = ""            # host keys of backed-up devices (config file only);
 # insecure = false          # opnsense/http: accept an untrusted HTTPS certificate
 # ignore_lines = []         # extra lines to leave out before comparing ("*" wildcard)
 # timeout_seconds = 0       # per fetch, 0 = 60
+# session = ""              # ssh: exec (one command) | shell (terminal session) | "" = preset's
+# enable = false            # shell: run enable at a > prompt
+# enable_password = ""      # shell: answer enable's Password: prompt
+# enable_password_file = "" # read it from this file instead
+# setup_commands = []       # shell: instead of the preset's paging-off commands
+# prompt = ""               # shell: the device prompt ("*" wildcard); "" = learnt
 
 [syslog]
 enabled = true
