@@ -2,6 +2,7 @@
 //! dashboard. Run it with no arguments to start everything and open the UI.
 
 mod auth;
+mod backups;
 mod checks;
 mod config;
 mod csv;
@@ -23,6 +24,7 @@ mod tools;
 mod traps;
 mod web;
 mod web_auth;
+mod web_backups;
 mod web_inventory;
 mod web_oidc;
 mod web_services;
@@ -201,6 +203,10 @@ enum ServiceAction {
 }
 
 fn main() -> ExitCode {
+    // Running as OpenSSH's password helper for a configuration backup.
+    if let Some(code) = backups::askpass_if_requested() {
+        return code;
+    }
     let cli = Cli::parse();
     let config_path = cli.config.clone().unwrap_or_else(config::default_path);
     let result = match cli.command {
@@ -306,6 +312,9 @@ fn run_demo(listen: SocketAddr, open: bool) -> Result<(), String> {
     cfg.syslog.listen = "127.0.0.1:0".into();
     cfg.traps.listen = "127.0.0.1:0".into();
     cfg.alerts.exporter_silent_minutes = 0;
+    // Seeded backups only; nothing is fetched on a schedule.
+    cfg.backups.enabled = false;
+    cfg.backups.profiles = vec![demo::demo_backup_profile()];
     let config_path = dir.join("ono.toml");
     cfg.save(&config_path)?;
     let store =
@@ -313,6 +322,7 @@ fn run_demo(listen: SocketAddr, open: bool) -> Result<(), String> {
     demo::seed(&store);
     demo::seed_monitoring(&store);
     demo::seed_services(&store, listen);
+    demo::seed_backups(&store);
     store.close();
     eprintln!(
         "demo: invented network in {} (deleted on exit)",
@@ -504,6 +514,13 @@ pub(crate) fn serve(
     monitor::spawn(config.clone(), store.clone(), shutdown.clone());
     reports::spawn(config.clone(), store.clone(), shutdown.clone());
     checks::spawn(store.clone(), shutdown.clone());
+    let known_hosts = backups::known_hosts_path(&cfg, config_path);
+    backups::spawn(
+        config.clone(),
+        store.clone(),
+        known_hosts.clone(),
+        shutdown.clone(),
+    );
     let traps_rx = if cfg.traps.enabled {
         match traps::start(&cfg.traps, store.clone(), shutdown.clone()) {
             Ok(r) => Some(r),
@@ -550,6 +567,7 @@ pub(crate) fn serve(
         allowed_hosts: web::allowed_hosts(&cfg),
         limiter: auth::Limiter::default(),
         oidc: oidc::Flows::default(),
+        known_hosts,
         frame_ancestors: if cfg.server.frame_ancestors.is_empty() {
             "'none'".to_string()
         } else {

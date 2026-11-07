@@ -109,6 +109,8 @@ fn admin_only_read(path: &str) -> bool {
         || path.contains("/users")
         || path.ends_with("/audit")
         || path.ends_with("/backup")
+        // Device configurations hold password hashes and keys.
+        || path.contains("/config-backups/versions/")
 }
 
 pub async fn authenticate(State(app): State<Shared>, mut req: Request, next: Next) -> Response {

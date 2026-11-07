@@ -31,6 +31,13 @@ values are Unix milliseconds (UTC). Counters are unsigned; values that were not 
 | POST | `/api/v1/services/{id}/run` | admin: run now and record → `{result, check}` |
 | POST | `/api/v1/services/test` | admin: run a definition without saving → `{ok, detail, rtt_ms, cert_expires_ms}` |
 | GET | `/api/v1/services/{id}/history` | `?days=7` (1-90) hourly `{t, checks, ok, avg_rtt_ms}` |
+| GET | `/api/v1/config-backups` | configuration backup jobs (`?device=` for one device) with last result, last change and version count; also `profiles` (name, kind, preset only), `enabled`, `keep_versions` |
+| POST | `/api/v1/config-backups` | admin: `{name, profile, target, device_id?, interval_hours? (24, 1-720), enabled?}` → `{id}`; the profile must exist in the config file and the target suit its kind (see docs/BACKUPS.md) |
+| PUT/DELETE | `/api/v1/config-backups/{id}` | admin: replace (versions kept) / delete with all its versions |
+| POST | `/api/v1/config-backups/{id}/run` | admin: fetch now → `{result: {ok, changed?, first?, version?}, job}` |
+| GET | `/api/v1/config-backups/{id}/versions` | versions newest first: `{id, taken_ms, last_seen_ms, hash, size, lines, added, removed}` (no text) |
+| GET | `/api/v1/config-backups/versions/{vid}` | admin: `{version, job, text}`; `?download=true` returns the text as a file; every read is audited |
+| GET | `/api/v1/config-backups/versions/{vid}/diff` | admin: `?against=<older id>` (default the previous version), `?context=3` (0-50) → `{from, to, added, removed, approximate, hunks: [{old_start, old_len, new_start, new_len, lines: [[" "\|"-"\|"+", text]]}]}` |
 | GET | `/api/v1/events` | `?limit=&since=&kind=&device=&open=true&min=warning` → `{events, open_alerts}` |
 | POST | `/api/v1/events/ack` | `{ids:[...]}`; empty list acknowledges all |
 | GET | `/api/v1/events/export` | CSV of events `?since=&min=&limit=` (default 5000) |
