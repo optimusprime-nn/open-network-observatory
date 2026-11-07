@@ -424,6 +424,31 @@ fn remote_traffic_and_devices_reach_the_central_views() {
     assert_eq!(t["local"]["bytes"], 300);
     assert_eq!(t["collectors"][0]["bytes"], 5000);
 
+    // The summary report and the metrics count the collector's traffic.
+    let report = central.app.store.report(24, 600_000).unwrap();
+    assert_eq!(report.collector_traffic.len(), 1);
+    assert_eq!(report.collector_traffic[0].bytes, 5000);
+    let text = crate::reports::render_text(&report, "t");
+    assert!(text.contains("Remote collectors: 5.0 KB more."), "{text}");
+    assert!(
+        text.contains("2 devices, 0 down, 5.0 KB of traffic"),
+        "{text}"
+    );
+    let html = crate::reports::render_html(&report, "t");
+    assert!(html.contains("<th>Traffic</th>"), "{html}");
+    let metrics = crate::metrics::render(&central.app).unwrap();
+    let labels = format!("{{collector=\"branch-traffic\",id=\"{id}\"}}");
+    assert!(
+        metrics.contains(&format!(
+            "ono_collector_traffic_bytes_last_hour{labels} 5000"
+        )),
+        "{metrics}"
+    );
+    assert!(
+        metrics.contains(&format!("ono_collector_last_report_seconds{labels} ")),
+        "{metrics}"
+    );
+
     // Top lists as the collector reported them, without its device ids.
     let (code, top) = get_json(
         &format!("{base}/api/v1/traffic/top?source={id}&by=talkers"),

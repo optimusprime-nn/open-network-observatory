@@ -312,6 +312,39 @@ pub fn render(app: &App) -> Result<String, String> {
             c.devices,
         );
     }
+    o.metric(
+        "ono_collector_last_report_seconds",
+        "gauge",
+        "Unix time of a remote collector's last report.",
+    );
+    for c in &collectors {
+        if let Some(t) = c.last_seen_ms {
+            let id = c.id.to_string();
+            o.value(
+                "ono_collector_last_report_seconds",
+                &[("collector", c.name.as_str()), ("id", id.as_str())],
+                t / 1000,
+            );
+        }
+    }
+    let traffic = app.store.collector_traffic(60).map_err(|e| e.to_string())?;
+    o.metric(
+        "ono_collector_traffic_bytes_last_hour",
+        "gauge",
+        "Bytes a remote collector reported for the last hour (its per-minute totals added up).",
+    );
+    for c in collectors.iter().filter(|c| c.last_seen_ms.is_some()) {
+        let id = c.id.to_string();
+        let b = traffic
+            .iter()
+            .find(|t| t.collector_id == c.id)
+            .map_or(0, |t| t.bytes);
+        o.value(
+            "ono_collector_traffic_bytes_last_hour",
+            &[("collector", c.name.as_str()), ("id", id.as_str())],
+            b,
+        );
+    }
     let rules = app.store.rules().map_err(|e| e.to_string())?;
     o.metric(
         "ono_compliance_failing",
