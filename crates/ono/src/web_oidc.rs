@@ -10,7 +10,6 @@ use axum::{
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
-use ono_store::SsoOutcome;
 use std::net::SocketAddr;
 
 const START_PATH: &str = "/api/v1/auth/oidc/start";
@@ -168,40 +167,44 @@ pub async fn callback(
         .first()
         .cloned()
         .unwrap_or_else(|| identity.subject.clone());
-    let Some(role) = oidc::role_for(&identity.groups, &cfg) else {
-        return deny(
-            "nogroup",
-            &who,
-            format!(
-                "{who} is in none of the configured groups (token groups: {})",
-                identity.groups.join(", ")
-            ),
-        );
-    };
-    let (a, iss, create) = (app.clone(), cfg.issuer.clone(), cfg.create_users);
+    let role = oidc::role_for(&identity.groups, &cfg);
+    let sites = auth::sites_from_groups(&cfg.site_groups, &cfg.all_sites_groups, |g| {
+        identity.groups.iter().any(|x| x == g)
+    });
+    let groups = identity.groups.join(", ");
+    let (a, iss, create, w) = (
+        app.clone(),
+        cfg.issuer.clone(),
+        cfg.create_users,
+        who.clone(),
+    );
     let id = identity.clone();
     let outcome = tokio::task::spawn_blocking(move || {
-        a.store
-            .sso_sign_in(&iss, &id.subject, &id.names, role.as_str(), create)
+        crate::web_auth::bind_identity(
+            &a.store,
+            crate::web_auth::Vouched {
+                issuer: &iss,
+                subject: &id.subject,
+                names: &id.names,
+                who: &w,
+                role,
+                sites,
+                create,
+                how: "single sign-on",
+            },
+        )
     })
     .await;
-    let (user, created, previous) = match outcome {
-        Ok(Ok(SsoOutcome::SignedIn {
-            user,
-            created,
-            previous_role,
-        })) => (user, created, previous_role),
-        Ok(Ok(SsoOutcome::Disabled(name))) => {
-            return deny("disabled", &name, format!("account {name} is disabled"));
-        }
-        Ok(Ok(SsoOutcome::NotProvisioned)) => {
+    let (user, detail) = match outcome {
+        Ok(Ok(v)) => v,
+        Ok(Err(r)) if r.code == "nogroup" => {
             return deny(
-                "noaccount",
+                "nogroup",
                 &who,
-                format!("{who} has no ONO account and create_users is off"),
+                format!("{} (token groups: {groups})", r.detail),
             );
         }
-        Ok(Err(e)) => return deny("internal", &who, e.to_string()),
+        Ok(Err(r)) => return deny(r.code, &who, r.detail),
         Err(e) => return deny("internal", &who, e.to_string()),
     };
     let token = match auth::random_token("") {
@@ -218,13 +221,6 @@ pub async fn callback(
         Ok(Ok(())) => {}
         Ok(Err(e)) => return deny("internal", &who, e.to_string()),
         Err(e) => return deny("internal", &who, e.to_string()),
-    }
-    let mut detail = format!("single sign-on as {}", user.role);
-    if created {
-        detail.push_str("; account created");
-    }
-    if let Some(p) = previous {
-        detail.push_str(&format!("; role changed from {p}"));
     }
     app.store.audit(&user.username, "login", &detail, Some(&ip));
     redirect(
@@ -531,6 +527,41 @@ mod tests {
             None,
         );
         assert_eq!(loc, "/?sso=denied#/overview");
+    }
+
+    #[test]
+    fn site_groups_limit_single_sign_on_accounts() {
+        let (issuer, idp) = start_idp();
+        let key = Signer::new("ec-5");
+        idp.lock().unwrap().jwks = json!({ "keys": [key.jwk()] });
+        let s = serve(&issuer, &["ono-admins"], &["ono-viewers"], true);
+        {
+            let mut c = s.app.config.write().unwrap();
+            c.oidc
+                .site_groups
+                .insert("paris-staff".into(), vec!["Paris".into()]);
+            c.oidc.all_sites_groups = vec!["hq".into()];
+            c.validate().unwrap();
+        }
+        let (loc, cookies) = sign_in(
+            &s,
+            &idp,
+            &key,
+            &issuer,
+            json!(["ono-admins", "paris-staff"]),
+            "u-7",
+        );
+        assert_eq!(loc, "/#/overview");
+        let session = cookie_value(&cookies, "ono_session").unwrap();
+        assert_eq!(me(&s, &session).1["sites"], json!(["Paris"]));
+        // In no site group: refused, and no account is made.
+        let (loc, _) = sign_in(&s, &idp, &key, &issuer, json!(["ono-viewers"]), "u-8");
+        assert_eq!(loc, "/?sso=nosite#/overview");
+        assert!(s.app.store.sso_issuers().unwrap().len() == 1);
+        // The all-sites group lifts the limit at the next sign-in.
+        let (_, cookies) = sign_in(&s, &idp, &key, &issuer, json!(["ono-admins", "hq"]), "u-7");
+        let session = cookie_value(&cookies, "ono_session").unwrap();
+        assert_eq!(me(&s, &session).1["sites"], Value::Null);
     }
 
     #[test]

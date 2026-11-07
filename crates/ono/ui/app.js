@@ -75,7 +75,7 @@ async function signIn() {
   let st;
   try { st = await (await fetch('/api/v1/auth/status', { headers: token ? { Authorization: 'Bearer ' + token } : {} })).json(); } catch (_) { return; }
   if (st.authenticated) { me = st; return; }
-  if (st.accounts || st.sso) loginForm(st); else askToken();
+  if (st.accounts || st.sso || st.directory) loginForm(st); else askToken();
 }
 const SSO_ERRORS = {
   off: 'Single sign-on is not turned on.',
@@ -84,6 +84,7 @@ const SSO_ERRORS = {
   browser: 'The sign-in finished in a different browser session than it started. Try again.',
   token: "The identity provider's answer could not be verified. The ONO log has details.",
   nogroup: 'Your account is not in a group that may use ONO. Ask an administrator.',
+  nosite: 'Your account is in no group that gives access to a site. Ask an administrator.',
   noaccount: 'There is no ONO account for you yet. Ask an administrator.',
   disabled: 'Your ONO account is disabled.',
   denied: 'The identity provider did not allow the sign-in.',
@@ -98,7 +99,7 @@ function ssoError() {
 function loginForm(st = {}) {
   const m = $('#modal');
   if (!m.hidden) return;
-  const user = h('input', { type: 'text', placeholder: 'User name', autocomplete: 'username', style: { width: '100%', marginBottom: '8px' } });
+  const user = h('input', { type: 'text', placeholder: st.directory ? 'User name (directory or ONO account)' : 'User name', autocomplete: 'username', style: { width: '100%', marginBottom: '8px' } });
   const pw = h('input', { type: 'password', placeholder: 'Password', autocomplete: 'current-password', style: { width: '100%' } });
   const msg = h('div', { class: 'muted', style: { minHeight: '1.4em', marginTop: '6px' } });
   const go = async () => {
@@ -110,7 +111,7 @@ function loginForm(st = {}) {
   const failed = ssoError();
   if (failed) { msg.textContent = failed; msg.style.color = 'var(--bad)'; }
   const sso = st.sso && h('div', {}, h('button', { class: 'primary', style: { width: '100%', marginBottom: '12px' }, onclick: () => { location.href = '/api/v1/auth/oidc/start'; } }, st.sso.label),
-    h('div', { class: 'muted', style: { textAlign: 'center', marginBottom: '8px' } }, 'or with an ONO account'));
+    h('div', { class: 'muted', style: { textAlign: 'center', marginBottom: '8px' } }, st.directory ? 'or with your directory or ONO account' : 'or with an ONO account'));
   m.replaceChildren(h('div', { class: 'box' }, h('h2', {}, 'Sign in to ONO'), sso, user, pw, msg,
     h('div', { class: 'row', style: { marginTop: '12px', justifyContent: 'flex-end' } }, h('button', { class: st.sso ? '' : 'primary', onclick: go }, 'Sign in'))));
   m.hidden = false; if (!st.sso) user.focus();
@@ -940,8 +941,29 @@ const FIELDS = {
     ['scopes', 'list', 'Scopes', 'openid is required; the groups must be in the ID token'], ['groups_claim', 'text', 'Groups claim'],
     ['admin_groups', 'list', 'Administrator groups', 'Exact group names; members are administrators'],
     ['viewer_groups', 'list', 'Viewer groups', 'Members are read-only viewers. Users in none of the groups are refused.'],
+    ['site_groups', 'map', 'Sites from groups', 'One per line: group = site, site (with spaces around =). Members see only those sites. When set, users in no site group (and no all-sites group) are refused.'],
+    ['all_sites_groups', 'list', 'All-sites groups', 'Members see every site, whatever their site groups'],
     ['create_users', 'bool', 'Create accounts on first sign-in', 'Off = only users who have signed in before'],
     ['session_hours', 'num', 'Session length (hours)'], ['button_label', 'text', 'Button text']],
+  ldap: [['enabled', 'bool', 'Directory sign-in', 'Active Directory, OpenLDAP, FreeIPA, Samba: people sign in on the normal form with their directory user name and password. Local accounts keep working as the emergency way in.'],
+    ['url', 'locked', 'Directory URL', 'ldaps://dc1.corp.example, or ldap://… with StartTLS. Config file only: it decides where passwords are sent.'],
+    ['starttls', 'bool', 'StartTLS', 'For ldap:// URLs (port 389)'],
+    ['ca_file', 'locked', 'CA certificate file', 'blank = the certificate authorities this machine trusts. Config file only.'],
+    ['bind_dn', 'text', 'Service account', 'DN of an account that may search users, e.g. CN=ono-svc,OU=Service,DC=corp,DC=example. blank = no service account; use the bind template.'],
+    ['bind_password', 'secret', 'Service account password', 'Or bind_password_file in the config file (preferred)'],
+    ['bind_template', 'text', 'Bind template (no service account)', '{user}@corp.example (Active Directory) or uid={user},ou=people,dc=example,dc=org'],
+    ['user_base', 'text', 'User search base', 'e.g. DC=corp,DC=example'],
+    ['user_filter', 'text', 'User filter', '{user} is the typed name; must find exactly one entry'],
+    ['group_attribute', 'text', 'Group attribute', 'memberOf (Active Directory, OpenLDAP with the memberof overlay); blank = none'],
+    ['group_base', 'text', 'Group search base', 'Also find groups that list the user (OpenLDAP groupOfNames, posixGroup). blank = no search'],
+    ['group_filter', 'text', 'Group filter', '{dn} is the user\'s DN, {user} the typed name'],
+    ['nested_groups', 'bool', 'Nested groups (Active Directory)', 'Include groups the user is in through other groups'],
+    ['admin_groups', 'list', 'Administrator groups', 'Group names (the CN) or full DNs, any case; members are administrators'],
+    ['viewer_groups', 'list', 'Viewer groups', 'Members are read-only viewers. Users in none of the groups are refused.'],
+    ['site_groups', 'map', 'Sites from groups', 'One per line: group = site, site (with spaces around =). Members see only those sites. When set, users in no site group (and no all-sites group) are refused.'],
+    ['all_sites_groups', 'list', 'All-sites groups', 'Members see every site, whatever their site groups'],
+    ['create_users', 'bool', 'Create accounts on first sign-in', 'Off = only users who have signed in before'],
+    ['session_hours', 'num', 'Session length (hours)'], ['timeout_seconds', 'num', 'Directory timeout (seconds)']],
   backups: [['enabled', 'bool', 'Scheduled configuration backups', 'Fetch each backup job at its interval. Off = only when you press ▶.'],
     ['keep_versions', 'num', 'Versions kept per backup', 'Only changed configurations add a version; the oldest go first']],
   backup: 'custom',
@@ -959,7 +981,7 @@ async function settings() {
       h('label', { class: 'pill' }, 'Theme ', h('select', { onchange: (e) => { store.set('ono.theme', e.target.value); applyTheme(); } },
         ['auto', 'light', 'dark'].map((t) => h('option', { value: t, selected: (store.get('ono.theme') || 'auto') === t }, t)))))));
   function render() {
-    tabBar.replaceChildren(...Object.keys(FIELDS).map((t) => h('button', { class: t === tab ? 'on' : '', onclick: () => { tab = t; render(); } }, ({ snmp: 'SNMP', netflow: 'NetFlow', 'alerts.email': 'Email', accounts: 'Accounts', oidc: 'Single sign-on', backups: 'Config backups', backup: 'Backup' })[t] || t[0].toUpperCase() + t.slice(1))));
+    tabBar.replaceChildren(...Object.keys(FIELDS).map((t) => h('button', { class: t === tab ? 'on' : '', onclick: () => { tab = t; render(); } }, ({ snmp: 'SNMP', netflow: 'NetFlow', 'alerts.email': 'Email', accounts: 'Accounts', oidc: 'Single sign-on', ldap: 'Directory', backups: 'Config backups', backup: 'Backup' })[t] || t[0].toUpperCase() + t.slice(1))));
     if (tab === 'alerts' || tab === 'alerts.email') {
       const out = h('div', { class: 'help', style: { gridColumn: '1 / -1' } });
       queueMicrotask(() => form.append(h('div', { style: { gridColumn: '1 / -1' }, class: 'row' },
@@ -988,10 +1010,35 @@ async function settings() {
       else if (type === 'lines') { input = h('textarea', { rows: 3, style: { width: '100%', maxWidth: '520px' }, oninput: (e) => (sec[key] = e.target.value.split('\n').map((l) => l.trim()).filter(Boolean)) }); input.value = (v || []).join('\n'); }
       else if (type === 'list' || type === 'nums' || type === 'secrets') input = h('input', { type: 'text', value: (v || []).join(', '), oninput: (e) => {
         const parts = e.target.value.split(/[\s,]+/).filter(Boolean); sec[key] = type === 'nums' ? parts.map(Number).filter((n) => n > 0 && n < 65536) : parts; } });
+      else if (type === 'locked') input = h('input', { type: 'text', value: v || '(not set)', disabled: true, title: 'Set in the config file' });
+      else if (type === 'map') {
+        input = h('textarea', { rows: 3, style: { width: '100%', maxWidth: '520px' }, placeholder: 'CN=Paris NetOps,OU=Groups,DC=corp,DC=example = paris', oninput: (e) => {
+          const m = {};
+          for (const line of e.target.value.split('\n')) { const i = line.lastIndexOf(' = '); if (i < 1) continue; const g = line.slice(0, i).trim(), list = line.slice(i + 3).split(',').map((x) => x.trim()).filter(Boolean); if (g && list.length) m[g] = list; }
+          sec[key] = m;
+        } });
+        input.value = Object.entries(v || {}).map(([g, list]) => `${g} = ${list.join(', ')}`).join('\n');
+      }
       else input = h('input', { type: type === 'secret' ? 'password' : 'text', value: v, oninput: (e) => (sec[key] = e.target.value) });
       return [h('label', {}, label), input, help && h('div', { class: 'help' }, help)].filter(Boolean);
     }));
     if (tab === 'backups') form.append(h('div', { class: 'help', style: { gridColumn: '1 / -1' } }, `Backup profiles (logins, keys, commands): ${config.backups.profiles.length} configured. They are edited in the config file under [[backups.profiles]], not here. `, h('a', { href: '#/backups' }, 'Open configuration backups →')));
+    if (tab === 'ldap') {
+      const tu = h('input', { type: 'text', placeholder: 'directory user name', autocomplete: 'off' }), tp = h('input', { type: 'password', placeholder: 'their password', autocomplete: 'new-password' });
+      const out = h('div', { class: 'help' });
+      form.append(h('div', { style: { gridColumn: '1 / -1' } }, h('h3', {}, 'Test sign-in'),
+        h('p', { class: 'muted' }, 'Save settings first. This checks a user against the directory step by step and shows the groups and role they would get, without signing in or creating an account.'),
+        h('div', { class: 'row' }, tu, tp, h('button', { onclick: async () => {
+          out.textContent = 'Checking…';
+          try {
+            const r = await api('/auth/ldap/test', { method: 'POST', body: JSON.stringify({ username: tu.value, password: tp.value }) }); tp.value = '';
+            out.replaceChildren(...r.steps.map((x) => h('div', {}, '✓ ', x)),
+              r.ok ? h('div', { style: { color: r.role && !r.verdict.startsWith('refused') ? 'var(--accent-2)' : 'var(--bad)', marginTop: '4px' } },
+                `${r.verdict}${r.role ? ' as ' + r.role : ''}${Array.isArray(r.sites) ? ', sites: ' + r.sites.join(', ') : r.sites === 'all' ? ', all sites' : ''}`)
+                : h('div', { style: { color: 'var(--bad)', marginTop: '4px' } }, (r.kind === 'credentials' ? 'Refused: ' : 'Directory problem: ') + r.error));
+          } catch (x) { out.textContent = x.message; }
+        } }, 'Test')), out));
+    }
     if (tab === 'snmp') form.append(h('div', { class: 'help', style: { gridColumn: '1 / -1' } }, `SNMPv3 users: ${config.snmp.v3.length} configured (edit [[snmp.v3]] in the config file).`));
   }
   async function save() {
@@ -1253,7 +1300,7 @@ async function accountsPanel(box) {
       const nu = h('input', { type: 'text', placeholder: 'new user' }), np = h('input', { type: 'password', placeholder: 'password' });
       const nr = h('select', {}, h('option', { value: 'viewer' }, 'viewer'), h('option', { value: 'admin' }, 'admin'));
       users.replaceChildren(h('table', {}, h('thead', {}, h('tr', {}, ['User', 'Role', 'Sites', 'Last sign-in', ''].map((t) => h('th', {}, t)))),
-        h('tbody', {}, list.map((u) => h('tr', { class: u.disabled ? 'acked' : '' }, h('td', {}, u.username, u.disabled ? ' (disabled)' : '', u.sso ? h('span', { class: 'pill tag', title: "Signs in with single sign-on; the role is set from the provider's groups at each sign-in", style: { marginLeft: '6px' } }, 'SSO') : ''),
+        h('tbody', {}, list.map((u) => h('tr', { class: u.disabled ? 'acked' : '' }, h('td', {}, u.username, u.disabled ? ' (disabled)' : '', u.sso ? h('span', { class: 'pill tag', title: u.directory ? "Signs in with a directory (LDAP) account; the role is set from the directory's groups at each sign-in" : "Signs in with single sign-on; the role is set from the provider's groups at each sign-in", style: { marginLeft: '6px' } }, u.directory ? 'Directory' : 'SSO') : ''),
           h('td', {}, h('select', { onchange: async (e) => { try { await post('/users/' + u.id, { role: e.target.value }, 'PATCH'); toast('Role changed'); } catch (x) { toast(x.message); load(); } } },
             ['admin', 'viewer'].map((r) => h('option', { value: r, selected: r === u.role }, r)))),
           h('td', {}, h('button', { title: 'Limit this user to some sites', onclick: () => userSites(u, load) }, u.sites ? u.sites.join(' · ') : 'All sites')),

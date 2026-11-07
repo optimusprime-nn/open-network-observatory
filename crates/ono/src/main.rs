@@ -10,6 +10,7 @@ mod demo;
 mod discovery;
 mod federation;
 mod identify;
+mod ldap;
 mod log;
 mod metrics;
 mod monitor;
