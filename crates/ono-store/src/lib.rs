@@ -95,6 +95,10 @@ pub struct DiscoveryRun {
     pub error: Option<String>,
 }
 
+/// Code a test runs on the writer's connection.
+#[cfg(test)]
+pub(crate) type TestJob = Box<dyn FnOnce(&Connection) -> Result<()> + Send>;
+
 pub(crate) enum Job {
     Packet(SystemTime, Box<Packet>),
     Rejected(SystemTime, std::net::SocketAddr),
@@ -111,6 +115,9 @@ pub(crate) enum Job {
         message: String,
     },
     Flush(mpsc::Sender<()>),
+    /// Run code on the writer's connection inside its batch (tests only).
+    #[cfg(test)]
+    Test(TestJob),
 }
 
 #[derive(Debug, Default)]
@@ -123,6 +130,8 @@ pub(crate) struct Counters {
     pub write_errors: AtomicU64,
     pub counters_out_of_range: AtomicU64,
     pub pruned_flows: AtomicU64,
+    /// Times raw flows were pruned to make room after a full disk.
+    pub full_prunes: AtomicU64,
     /// Interface utilization alert threshold in percent; 0 = off.
     pub util_alert_pct: AtomicU64,
 }
@@ -140,6 +149,9 @@ pub struct StoreStats {
     pub write_errors: u64,
     pub counters_out_of_range: u64,
     pub pruned_flows: u64,
+    /// Times raw flows were pruned to make room after the disk (or the
+    /// database) was full.
+    pub full_prunes: u64,
     pub last_error: Option<String>,
 }
 
@@ -283,6 +295,7 @@ impl Store {
             write_errors: c.write_errors.load(Ordering::Relaxed),
             counters_out_of_range: c.counters_out_of_range.load(Ordering::Relaxed),
             pruned_flows: c.pruned_flows.load(Ordering::Relaxed),
+            full_prunes: c.full_prunes.load(Ordering::Relaxed),
             last_error: self.last_error.lock().ok().and_then(|e| e.clone()),
         }
     }
@@ -338,6 +351,8 @@ fn writer_loop(
     let mut last_optimize = Instant::now();
     let mut writer = ingest::Writer::default();
     let mut disconnected = false;
+    // A batch failed on a full disk: make room at the next maintenance.
+    let mut full = false;
     while !disconnected {
         let wait = config
             .batch_age
@@ -369,6 +384,10 @@ fn writer_loop(
                 }
                 Err(e) => {
                     counters.write_errors.fetch_add(1, Ordering::Relaxed);
+                    if is_full(&e) && !full {
+                        full = true;
+                        next_maintenance = Instant::now();
+                    }
                     if let Ok(mut l) = last_error.lock() {
                         *l = Some(e.to_string());
                     }
@@ -388,8 +407,9 @@ fn writer_loop(
             if optimize {
                 last_optimize = Instant::now();
             }
-            match ingest::maintenance(&conn, &config, &counters, housekeeping, optimize) {
+            match ingest::maintenance(&conn, &config, &counters, housekeeping, optimize, full) {
                 Ok(backlog) => {
+                    full = false;
                     next_maintenance = Instant::now()
                         + if backlog {
                             Duration::from_millis(250)
@@ -412,6 +432,14 @@ fn writer_loop(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod recovery_tests;
+
+/// SQLITE_FULL: the disk, or the database's page limit, is full.
+fn is_full(e: &rusqlite::Error) -> bool {
+    matches!(e, rusqlite::Error::SqliteFailure(f, _) if f.code == rusqlite::ErrorCode::DiskFull)
+}
 
 /// Wrap a store-level error message in rusqlite's error type.
 pub(crate) fn err(msg: String) -> rusqlite::Error {

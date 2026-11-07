@@ -1,6 +1,6 @@
 # SQLite and storage plan
 
-Status: implemented in `crates/ono-store` (schema v1) following this plan, with these choices: `synchronous=NORMAL` in WAL mode (not yet benchmarked against FULL), raw counters as SQLite INTEGER with values above `i64::MAX` stored as NULL and counted, addresses stored as canonical text. Backup/restore tooling and disk-full behavior tests are still open. SQLite is the agreed initial direction for approximately 1,000 devices. Flow rate and retention, rather than inventory count, determine the demanding part of the workload.
+Status: implemented in `crates/ono-store` (schema v1) following this plan, with these choices: `synchronous=NORMAL` in WAL mode (not yet benchmarked against FULL), raw counters as SQLite INTEGER with values above `i64::MAX` stored as NULL and counted, addresses stored as canonical text. Backup and restore are implemented (`ono backup`, `ono restore`, and a download in Settings). Crash and full-disk behaviour is described and tested as set out below. SQLite is the agreed initial direction for approximately 1,000 devices. Flow rate and retention, rather than inventory count, determine the demanding part of the workload.
 
 ## Ownership and durability
 
@@ -35,3 +35,28 @@ Delete expired data in bounded batches; monitor free space, WAL size and checkpo
 Version migrations and test upgrades from every supported schema. Back up before destructive transformations and keep failure rollback explicit. Use a consistent SQLite backup mechanism or a controlled quiescent snapshot; copying the main database alone during WAL activity is not a backup plan. Restore to a temporary location and verify schema, integrity and representative totals before relying on a backup.
 
 Required tests: missing/null fields, IPv6 and address reuse, maximum unsigned counters, atomic batch failure, repeated rollup execution, migration checksum mismatch, retention boundaries, disk errors, crash/restart, concurrent reads and checkpoint growth. Benchmark the complete writer path before claiming throughput or retention capacity.
+
+## Crashes and a full disk
+
+- **Each batch is one transaction.** Its flows, minute rollups and exporter counters are
+  committed together or not at all. `flows_written` counts flows only after their batch has
+  committed.
+- **A killed process** leaves a database that opens and passes `PRAGMA integrity_check`. Every
+  batch committed before the kill is kept. The batch being written is either complete or
+  absent.
+  - This is tested by killing a writing child process four times on one database.
+  - Power loss is not tested. With `synchronous=NORMAL` in WAL mode, SQLite may lose the last
+    commits on power loss.
+- **When the disk is full** (SQLITE_FULL), the failed batch is lost.
+  - `write_errors` counts the failed batch and `flows_failed` counts its flows. `last_error`
+    says "database or disk is full". The metrics are `ono_store_write_errors_total` and
+    `ono_store_flows_failed_total`.
+  - Right after the failure, the writer makes room. It deletes one step of the oldest raw flows
+    (at most 50,000) and runs a truncating WAL checkpoint. This is counted in `full_prunes` and
+    `ono_store_full_prunes_total`.
+  - Minute rollups are kept, so charts and top lists keep their history. New traffic is stored
+    again as soon as there is room.
+  - Reads and the dashboard keep working throughout.
+- **How the full disk is tested:** by capping the database's page count, which makes SQLite
+  answer SQLITE_FULL. A real filesystem running out of space, where the WAL file can't grow
+  either, is not tested.
