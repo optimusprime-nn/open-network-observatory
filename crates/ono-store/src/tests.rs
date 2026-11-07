@@ -1929,3 +1929,35 @@ fn federation_traffic_links_tags_and_top_lists() {
     assert!(s.collector_series(None, 60).unwrap().is_empty());
     assert!(s.collector_links(None).unwrap().is_empty());
 }
+
+#[test]
+fn snmp_ignores_link_local_and_multicast_addresses() {
+    let (_d, s) = open();
+    let now = now_ms() as u64;
+    let mut rtr = HostObservation::new(ip("10.0.0.1"), ObservationSource::Snmp, now);
+    rtr.snmp = Some(SnmpFacts {
+        sys_name: Some("edge-rtr".into()),
+        kind: DeviceKind::Router,
+        addresses: vec![ip("fe80::1"), ip("2001:db8::1"), ip("ff02::1")],
+        arp: vec![
+            (ip("fe80::20"), mac("00:50:56:00:00:20")),
+            (ip("2001:db8::20"), mac("00:50:56:00:00:20")),
+            (ip("ff02::fb"), mac("00:50:56:00:00:21")),
+            (ip("10.0.0.20"), mac("00:50:56:00:00:20")),
+        ],
+        ..Default::default()
+    });
+    s.record_discovery(vec![rtr], None);
+    s.flush();
+    let stored: Vec<String> = s
+        .read(|c| {
+            c.prepare("SELECT ip FROM addresses ORDER BY ip")?
+                .query_map([], |r| r.get(0))?
+                .collect()
+        })
+        .unwrap();
+    assert_eq!(
+        stored,
+        ["10.0.0.1", "10.0.0.20", "2001:db8::1", "2001:db8::20"]
+    );
+}
