@@ -436,6 +436,38 @@ ALTER TABLE events ADD COLUMN collector_id INTEGER;
 CREATE TABLE kv(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 "#,
     ),
+    (
+        11,
+        r#"
+-- Federation, part two: each collector's per-minute traffic totals, its
+-- last top lists, the map links between its devices, device tags and the
+-- address of its own dashboard.
+CREATE TABLE collector_traffic(
+    collector_id INTEGER NOT NULL REFERENCES collectors(id) ON DELETE CASCADE,
+    bucket_ms INTEGER NOT NULL,
+    bytes INTEGER NOT NULL,
+    packets INTEGER NOT NULL,
+    flows INTEGER NOT NULL,
+    PRIMARY KEY(collector_id, bucket_ms)
+) WITHOUT ROWID;
+CREATE INDEX collector_traffic_bucket ON collector_traffic(bucket_ms);
+CREATE TABLE collector_links(
+    collector_id INTEGER NOT NULL REFERENCES collectors(id) ON DELETE CASCADE,
+    from_id INTEGER NOT NULL,
+    to_id INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    from_port TEXT NOT NULL,
+    to_port TEXT NOT NULL,
+    confidence TEXT NOT NULL,
+    bytes_per_s INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(collector_id, from_id, to_id, kind, from_port, to_port)
+) WITHOUT ROWID;
+ALTER TABLE collector_devices ADD COLUMN tags TEXT;
+ALTER TABLE collectors ADD COLUMN traffic_top TEXT;
+ALTER TABLE collectors ADD COLUMN traffic_top_ms INTEGER;
+ALTER TABLE collectors ADD COLUMN dashboard_url TEXT;
+"#,
+    ),
 ];
 
 /// FNV-1a: stable across Rust versions, enough to detect edits.

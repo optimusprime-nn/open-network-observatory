@@ -17,9 +17,13 @@ use serde::{Deserialize, Serialize};
 
 /// Most collectors one central holds.
 pub const MAX_COLLECTORS: i64 = 200;
-/// Most devices and events in one report.
+/// Most devices, events, traffic minutes and links in one report.
 pub const MAX_REPORT_DEVICES: usize = 20_000;
 pub const MAX_REPORT_EVENTS: usize = 1_000;
+pub const MAX_REPORT_MINUTES: usize = 1_500;
+pub const MAX_REPORT_LINKS: usize = 20_000;
+/// Largest stored top-lists snapshot (JSON).
+pub const MAX_TOP_BYTES: usize = 256 * 1024;
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct CollectorRow {
@@ -37,6 +41,8 @@ pub struct CollectorRow {
     /// The collector's own summary from its last report (JSON).
     pub summary: Option<String>,
     pub last_event_id: i64,
+    /// The collector's own dashboard, when it reports one.
+    pub dashboard_url: Option<String>,
 }
 
 /// One device as a collector reports it.
@@ -53,6 +59,30 @@ pub struct RemoteDevice {
     pub status: String,
     pub last_seen: i64,
     pub snmp: bool,
+    pub tags: Vec<String>,
+}
+
+/// A map link between two of a collector's devices (their remote ids).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(default)]
+pub struct RemoteLink {
+    pub from: i64,
+    pub to: i64,
+    pub kind: String,
+    pub from_port: String,
+    pub to_port: String,
+    pub confidence: String,
+    pub bytes_per_s: i64,
+}
+
+/// Bytes, packets and flows per collector over a time window.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct CollectorTraffic {
+    pub collector_id: i64,
+    pub collector: String,
+    pub bytes: i64,
+    pub packets: i64,
+    pub flows: i64,
 }
 
 /// One event as a collector reports it.
@@ -76,7 +106,7 @@ pub struct CollectorDeviceRow {
 }
 
 /// A report as received.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct IncomingReport<'a> {
     pub version: &'a str,
     pub source_ip: Option<&'a str>,
@@ -84,6 +114,14 @@ pub struct IncomingReport<'a> {
     pub summary: &'a str,
     pub devices: &'a [RemoteDevice],
     pub events: &'a [RemoteEvent],
+    /// Per-minute traffic totals; stored minutes are replaced.
+    pub traffic: &'a [crate::SeriesPoint],
+    /// The collector's top lists (JSON text, checked by the caller);
+    /// `None` keeps the previous ones.
+    pub top: Option<&'a str>,
+    pub links: &'a [RemoteLink],
+    /// Already checked by the caller.
+    pub dashboard_url: Option<&'a str>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -97,7 +135,7 @@ pub struct ReportOutcome {
 const COLLECTOR_COLUMNS: &str = "c.id, c.name, c.created_ms, c.last_seen_ms, c.last_ip, c.version,
     c.silent, (SELECT COUNT(*) FROM collector_devices d WHERE d.collector_id = c.id),
     (SELECT COUNT(*) FROM collector_devices d WHERE d.collector_id = c.id AND d.status = 'down'),
-    c.summary, c.last_event_id";
+    c.summary, c.last_event_id, c.dashboard_url";
 
 fn collector_row(r: &rusqlite::Row) -> rusqlite::Result<CollectorRow> {
     Ok(CollectorRow {
@@ -112,6 +150,7 @@ fn collector_row(r: &rusqlite::Row) -> rusqlite::Result<CollectorRow> {
         down: r.get(8)?,
         summary: r.get(9)?,
         last_event_id: r.get(10)?,
+        dashboard_url: r.get(11)?,
     })
 }
 
@@ -127,6 +166,22 @@ fn clip(s: &str, max: usize) -> String {
 
 fn clip_opt(s: &Option<String>, max: usize) -> Option<String> {
     s.as_deref().map(|v| clip(v, max)).filter(|v| !v.is_empty())
+}
+
+/// At most 16 tags of at most 40 characters, one per line.
+fn join_tags(tags: &[String]) -> Option<String> {
+    let t: Vec<String> = tags
+        .iter()
+        .map(|t| clip(t, 40))
+        .filter(|t| !t.is_empty())
+        .take(16)
+        .collect();
+    (!t.is_empty()).then(|| t.join("\n"))
+}
+
+fn split_tags(s: Option<String>) -> Vec<String> {
+    s.map(|s| s.lines().map(String::from).collect())
+        .unwrap_or_default()
 }
 
 /// A collector name: 1-64 letters, digits, spaces, `-`, `_`, `.`.
@@ -226,11 +281,12 @@ impl Store {
         self.read(|c| {
             c.prepare_cached(
                 "SELECT d.collector_id, c.name, d.remote_id, d.name, d.kind, d.ip, d.mac, d.vendor,
-                    d.site, d.status, d.last_seen, d.snmp
+                    d.site, d.status, d.last_seen, d.snmp, d.tags
                  FROM collector_devices d JOIN collectors c ON c.id = d.collector_id
                  WHERE (?1 IS NULL OR d.collector_id = ?1)
                    AND (?2 = '%%' OR d.name LIKE ?2 OR d.ip LIKE ?2 OR d.mac LIKE ?2
-                        OR d.vendor LIKE ?2 OR d.site LIKE ?2 OR d.kind LIKE ?2)
+                        OR d.vendor LIKE ?2 OR d.site LIKE ?2 OR d.kind LIKE ?2
+                        OR d.tags LIKE ?2 OR c.name LIKE ?2)
                  ORDER BY c.name COLLATE NOCASE, d.status = 'up', d.name COLLATE NOCASE
                  LIMIT 5000",
             )?
@@ -249,6 +305,7 @@ impl Store {
                         status: r.get(9)?,
                         last_seen: r.get(10)?,
                         snmp: r.get(11)?,
+                        tags: split_tags(r.get(12)?),
                     },
                 })
             })?
@@ -264,7 +321,24 @@ impl Store {
             summary,
             devices,
             events,
+            traffic,
+            top,
+            links,
+            dashboard_url,
         } = r;
+        if traffic.len() > MAX_REPORT_MINUTES {
+            return Err(crate::err(format!(
+                "at most {MAX_REPORT_MINUTES} traffic minutes per report"
+            )));
+        }
+        if links.len() > MAX_REPORT_LINKS {
+            return Err(crate::err(format!(
+                "at most {MAX_REPORT_LINKS} links per report"
+            )));
+        }
+        if top.is_some_and(|t| t.len() > MAX_TOP_BYTES) {
+            return Err(crate::err("top lists larger than 256 KiB".into()));
+        }
         if devices.len() > MAX_REPORT_DEVICES {
             return Err(crate::err(format!(
                 "at most {MAX_REPORT_DEVICES} devices per report"
@@ -293,7 +367,8 @@ impl Store {
             {
                 let mut ins = tx.prepare_cached(
                     "INSERT INTO collector_devices(collector_id, remote_id, name, kind, ip, mac, vendor,
-                        site, status, last_seen, snmp) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                        site, status, last_seen, snmp, tags)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
                 )?;
                 for d in devices.iter().filter(|d| seen.insert(d.id)) {
                     let status = match d.status.as_str() {
@@ -311,10 +386,67 @@ impl Store {
                         clip_opt(&d.site, 64),
                         status,
                         d.last_seen.min(at),
-                        d.snmp
+                        d.snmp,
+                        join_tags(&d.tags)
                     ])?;
                 }
             }
+            tx.execute("DELETE FROM collector_links WHERE collector_id = ?1", [id])?;
+            {
+                let mut ins = tx.prepare_cached(
+                    "INSERT OR IGNORE INTO collector_links(collector_id, from_id, to_id, kind,
+                        from_port, to_port, confidence, bytes_per_s)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                )?;
+                for l in links
+                    .iter()
+                    .filter(|l| l.from != l.to && seen.contains(&l.from) && seen.contains(&l.to))
+                {
+                    let confidence = match l.confidence.as_str() {
+                        "high" | "medium" | "low" => l.confidence.as_str(),
+                        _ => "low",
+                    };
+                    ins.execute(params![
+                        id,
+                        l.from,
+                        l.to,
+                        clip(&l.kind, 20),
+                        clip(&l.from_port, 64),
+                        clip(&l.to_port, 64),
+                        confidence,
+                        l.bytes_per_s.max(0)
+                    ])?;
+                }
+            }
+            {
+                // Whole minutes no later than now and no older than 31 days;
+                // a minute sent again replaces the stored one.
+                let mut ins = tx.prepare_cached(
+                    "INSERT OR REPLACE INTO collector_traffic(collector_id, bucket_ms, bytes, packets, flows)
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                )?;
+                for p in traffic.iter().filter(|p| {
+                    p.t % 60_000 == 0 && p.t <= at && p.t >= at - 31 * 86_400_000
+                }) {
+                    ins.execute(params![
+                        id,
+                        p.t,
+                        p.bytes.max(0),
+                        p.packets.max(0),
+                        p.flows.max(0)
+                    ])?;
+                }
+            }
+            if let Some(t) = top {
+                tx.execute(
+                    "UPDATE collectors SET traffic_top = ?2, traffic_top_ms = ?3 WHERE id = ?1",
+                    params![id, t, at],
+                )?;
+            }
+            tx.execute(
+                "UPDATE collectors SET dashboard_url = ?2 WHERE id = ?1",
+                params![id, dashboard_url],
+            )?;
             let mut added = 0;
             let mut sorted: Vec<&RemoteEvent> = events.iter().filter(|e| e.id > last).collect();
             sorted.sort_by_key(|e| e.id);
@@ -359,6 +491,94 @@ impl Store {
                 devices: seen.len(),
                 events_added: added,
             })
+        })
+    }
+
+    /// Per-minute traffic of one collector, or summed over all, for the
+    /// last `minutes`.
+    pub fn collector_series(
+        &self,
+        collector: Option<i64>,
+        minutes: i64,
+    ) -> Result<Vec<crate::SeriesPoint>> {
+        let since = now_ms() - minutes.clamp(1, 60 * 24 * 31) * 60_000;
+        self.read(|c| {
+            c.prepare_cached(
+                "SELECT bucket_ms, SUM(bytes), SUM(packets), SUM(flows) FROM collector_traffic
+                 WHERE bucket_ms >= ?1 AND (?2 IS NULL OR collector_id = ?2)
+                 GROUP BY bucket_ms ORDER BY bucket_ms",
+            )?
+            .query_map(params![since, collector], |r| {
+                Ok(crate::SeriesPoint {
+                    t: r.get(0)?,
+                    bytes: r.get(1)?,
+                    packets: r.get(2)?,
+                    flows: r.get(3)?,
+                })
+            })?
+            .collect()
+        })
+    }
+
+    /// Each collector's traffic totals over the last `minutes`.
+    pub fn collector_traffic(&self, minutes: i64) -> Result<Vec<CollectorTraffic>> {
+        let since = now_ms() - minutes.clamp(1, 60 * 24 * 31) * 60_000;
+        self.read(|c| {
+            c.prepare_cached(
+                "SELECT c.id, c.name, COALESCE(SUM(t.bytes), 0), COALESCE(SUM(t.packets), 0),
+                    COALESCE(SUM(t.flows), 0)
+                 FROM collectors c LEFT JOIN collector_traffic t
+                    ON t.collector_id = c.id AND t.bucket_ms >= ?1
+                 GROUP BY c.id ORDER BY 3 DESC, c.name COLLATE NOCASE",
+            )?
+            .query_map([since], |r| {
+                Ok(CollectorTraffic {
+                    collector_id: r.get(0)?,
+                    collector: r.get(1)?,
+                    bytes: r.get(2)?,
+                    packets: r.get(3)?,
+                    flows: r.get(4)?,
+                })
+            })?
+            .collect()
+        })
+    }
+
+    /// A collector's last top lists (JSON) and when they arrived.
+    pub fn collector_top(&self, id: i64) -> Result<Option<(String, i64)>> {
+        self.read(|c| {
+            Ok(c.query_row(
+                "SELECT traffic_top, traffic_top_ms FROM collectors WHERE id = ?1",
+                [id],
+                |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, Option<i64>>(1)?)),
+            )
+            .optional()?
+            .and_then(|(t, ms)| Some((t?, ms?))))
+        })
+    }
+
+    /// Map links of one collector, or of all: (collector id, link).
+    pub fn collector_links(&self, collector: Option<i64>) -> Result<Vec<(i64, RemoteLink)>> {
+        self.read(|c| {
+            c.prepare_cached(
+                "SELECT collector_id, from_id, to_id, kind, from_port, to_port, confidence, bytes_per_s
+                 FROM collector_links WHERE ?1 IS NULL OR collector_id = ?1 LIMIT 200000",
+            )?
+            .query_map([collector], |r| {
+                Ok((
+                    r.get(0)?,
+                    RemoteLink {
+                        from: r.get(1)?,
+                        to: r.get(2)?,
+                        kind: r.get(3)?,
+                        from_port: r.get(4)?,
+                        to_port: r.get(5)?,
+                        confidence: r.get(6)?,
+                        bytes_per_s: r.get(7)?,
+                    },
+                ))
+            })?
+            .collect()
         })
     }
 

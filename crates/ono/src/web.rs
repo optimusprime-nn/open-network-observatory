@@ -258,6 +258,7 @@ pub fn router(app: Shared) -> Router {
             post(crate::web_federation::rotate),
         )
         .route("/federation/devices", get(crate::web_federation::devices))
+        .route("/federation/traffic", get(crate::web_federation::traffic))
         .route("/topology", get(topology))
         .route("/traffic/top", get(top))
         .route("/traffic/series", get(series))
@@ -915,6 +916,8 @@ async fn delete_device(
 #[derive(Deserialize)]
 struct TopoQ {
     minutes: Option<i64>,
+    /// Include the devices and links of remote collectors.
+    remote: Option<bool>,
 }
 
 async fn topology(
@@ -931,11 +934,16 @@ async fn topology(
             t.nodes.retain(|n| scope.devices.contains(&n.id));
             t.edges
                 .retain(|e| scope.devices.contains(&e.from) && scope.devices.contains(&e.to));
+            return Ok(json!(t));
         }
-        Ok(t)
+        let mut v = json!(t);
+        if q.remote.unwrap_or(false) {
+            crate::web_federation::add_remote_topology(&a.store, &mut v).map_err(s)?;
+        }
+        Ok(v)
     })
     .await?;
-    Ok(Json(json!(v)))
+    Ok(Json(v))
 }
 
 #[derive(Deserialize)]
@@ -943,6 +951,50 @@ struct TopQ {
     minutes: Option<i64>,
     by: Option<String>,
     limit: Option<i64>,
+    /// "local" (default), or a collector id.
+    source: Option<String>,
+}
+
+/// Where traffic figures come from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Source {
+    Local,
+    /// This ONO plus every collector.
+    All,
+    Collector(i64),
+}
+
+/// 404 unless the collector exists.
+async fn known_collector(app: &Shared, src: Source) -> Result<(), ApiError> {
+    let Source::Collector(id) = src else {
+        return Ok(());
+    };
+    let found = blocking(app, move |a| a.store.collector(id).map_err(s)).await?;
+    match found {
+        Some(_) => Ok(()),
+        None => Err(ApiError(StatusCode::NOT_FOUND, "no such collector".into())),
+    }
+}
+
+fn source(raw: Option<&str>, who: &crate::auth::Principal) -> Result<Source, ApiError> {
+    let src = match raw.unwrap_or("local") {
+        "" | "local" => return Ok(Source::Local),
+        "all" => Source::All,
+        id => Source::Collector(id.parse().map_err(|_| {
+            ApiError(
+                StatusCode::BAD_REQUEST,
+                "source must be local, all or a collector id".into(),
+            )
+        })?),
+    };
+    // Accounts limited to sites do not see collectors.
+    if who.sites.is_some() {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "remote collectors are not available to accounts limited to sites".into(),
+        ));
+    }
+    Ok(src)
 }
 
 async fn top(
@@ -956,6 +1008,25 @@ async fn top(
             "by must be talkers|conversations|ports|protocols|exporters".into(),
         )
     })?;
+    let src = source(q.source.as_deref(), &who)?;
+    known_collector(&app, src).await?;
+    match src {
+        Source::Local => {}
+        Source::All => {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "top lists are per source: local or a collector id".into(),
+            ));
+        }
+        Source::Collector(id) => {
+            let v = blocking(&app, move |a| {
+                crate::web_federation::remote_top(&a.store, id, by, q.limit.unwrap_or(20))
+                    .map_err(s)
+            })
+            .await?;
+            return Ok(Json(v));
+        }
+    }
     let scope = crate::scope::scope(&app, &who).await?;
     let v = blocking(&app, move |a| {
         let limit = q.limit.unwrap_or(20).clamp(1, 1000);
@@ -986,6 +1057,25 @@ async fn top(
 struct SeriesQ {
     minutes: Option<i64>,
     device: Option<i64>,
+    /// "local" (default), "all" or a collector id.
+    source: Option<String>,
+}
+
+/// Add up per-minute points from several sources.
+fn sum_series(parts: Vec<Vec<ono_store::SeriesPoint>>) -> Vec<ono_store::SeriesPoint> {
+    let mut by_t: std::collections::BTreeMap<i64, ono_store::SeriesPoint> = Default::default();
+    for p in parts.into_iter().flatten() {
+        let e = by_t.entry(p.t).or_insert(ono_store::SeriesPoint {
+            t: p.t,
+            bytes: 0,
+            packets: 0,
+            flows: 0,
+        });
+        e.bytes += p.bytes;
+        e.packets += p.packets;
+        e.flows += p.flows;
+    }
+    by_t.into_values().collect()
 }
 
 async fn series(
@@ -993,6 +1083,28 @@ async fn series(
     axum::Extension(who): axum::Extension<crate::auth::Principal>,
     Query(q): Query<SeriesQ>,
 ) -> ApiResult {
+    let src = source(q.source.as_deref(), &who)?;
+    known_collector(&app, src).await?;
+    if src != Source::Local {
+        if q.device.is_some() {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "device works only with the local source".into(),
+            ));
+        }
+        let minutes = q.minutes.unwrap_or(60);
+        let v = blocking(&app, move |a| {
+            Ok(match src {
+                Source::Collector(id) => a.store.collector_series(Some(id), minutes).map_err(s)?,
+                _ => sum_series(vec![
+                    a.store.series(minutes, None).map_err(s)?,
+                    a.store.collector_series(None, minutes).map_err(s)?,
+                ]),
+            })
+        })
+        .await?;
+        return Ok(Json(json!(v)));
+    }
     let scope = crate::scope::scope(&app, &who).await?;
     if q.device.is_some() {
         crate::scope::require_device(&scope, q.device, "device")?;

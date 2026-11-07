@@ -95,7 +95,7 @@ fn remote_reports_to_a_central_on_loopback() {
         token: token.clone(),
         ..Default::default()
     };
-    assert_eq!(push_once(&cfg, &remote, 3_600_000).unwrap(), (2, 0));
+    assert_eq!(push_once(&cfg, &remote, 3_600_000, None).unwrap(), (2, 0));
     let (_, body, _) = call(
         "GET",
         &format!("{base}/api/v1/federation/devices?q=branch"),
@@ -131,9 +131,9 @@ fn remote_reports_to_a_central_on_loopback() {
     );
     remote.add_event("device_up", Severity::Info, None, "branch-sw up", "");
     remote.flush();
-    assert_eq!(push_once(&cfg, &remote, 3_600_000).unwrap(), (2, 2));
+    assert_eq!(push_once(&cfg, &remote, 3_600_000, None).unwrap(), (2, 2));
     assert_eq!(
-        push_once(&cfg, &remote, 3_600_000).unwrap(),
+        push_once(&cfg, &remote, 3_600_000, None).unwrap(),
         (2, 0),
         "nothing twice"
     );
@@ -174,7 +174,7 @@ fn remote_reports_to_a_central_on_loopback() {
         ..cfg.clone()
     };
     assert!(
-        push_once(&wrong, &remote, 3_600_000)
+        push_once(&wrong, &remote, 3_600_000, None)
             .unwrap_err()
             .contains("refused")
     );
@@ -196,13 +196,13 @@ fn remote_reports_to_a_central_on_loopback() {
         None,
     );
     assert_eq!(code, 200, "{body}");
-    assert!(push_once(&cfg, &remote, 3_600_000).is_err());
+    assert!(push_once(&cfg, &remote, 3_600_000, None).is_err());
     let new_token: Value = serde_json::from_str(&body).unwrap();
     let cfg = Federation {
         token: new_token["token"].as_str().unwrap().into(),
         ..cfg
     };
-    assert!(push_once(&cfg, &remote, 3_600_000).is_ok());
+    assert!(push_once(&cfg, &remote, 3_600_000, None).is_ok());
     // Malformed and oversized reports.
     let (code, _, _) = call(
         "POST",
@@ -277,14 +277,17 @@ fn a_self_signed_central_is_trusted_only_through_ca_file() {
         ..Default::default()
     };
     // Untrusted without the certificate.
-    let e = push_once(&cfg, &remote, 3_600_000).unwrap_err();
+    let e = push_once(&cfg, &remote, 3_600_000, None).unwrap_err();
     assert!(!e.contains("refused"), "{e}");
     // Trusted with it.
     let trusted = Federation {
         ca_file: cert_path.display().to_string(),
         ..cfg.clone()
     };
-    assert_eq!(push_once(&trusted, &remote, 3_600_000).unwrap(), (2, 0));
+    assert_eq!(
+        push_once(&trusted, &remote, 3_600_000, None).unwrap(),
+        (2, 0)
+    );
     // A file without a certificate is an error, not a silent fallback.
     let empty = dir.path().join("empty.pem");
     std::fs::write(&empty, "nothing here").unwrap();
@@ -293,7 +296,7 @@ fn a_self_signed_central_is_trusted_only_through_ca_file() {
         ..cfg
     };
     assert!(
-        push_once(&bad, &remote, 3_600_000)
+        push_once(&bad, &remote, 3_600_000, None)
             .unwrap_err()
             .contains("no certificate")
     );
@@ -321,4 +324,230 @@ fn config_validation_and_api_locks() {
     let r = c.redacted();
     assert_ne!(r.federation.token, "onoc_x");
     assert_eq!(r.merge_secrets(&c).federation.token, "onoc_x");
+}
+
+/// A NetFlow v9 packet from 192.0.2.1 with one flow, received now.
+fn flow_packet(src: [u8; 4], dst: [u8; 4], bytes: u64) -> ono_core::netflow::Packet {
+    use ono_core::netflow::{Decoder, builder::PacketBuilder, field};
+    let t = &[
+        (field::IPV4_SRC_ADDR, 4),
+        (field::IPV4_DST_ADDR, 4),
+        (field::L4_DST_PORT, 2),
+        (field::PROTOCOL, 1),
+        (field::IN_BYTES, 8),
+    ];
+    let mut r = src.to_vec();
+    r.extend(dst);
+    r.extend(443u16.to_be_bytes());
+    r.push(6);
+    r.extend(bytes.to_be_bytes());
+    let p = PacketBuilder::new(1, 0)
+        .unix_secs((ono_store::now_ms() / 1000) as u32)
+        .template(256, t)
+        .data(256, &[r])
+        .build();
+    Decoder::default()
+        .decode("192.0.2.1:2055".parse().unwrap(), &p)
+        .unwrap()
+}
+
+fn get_json(url: &str, token: &str) -> (u16, Value) {
+    let (code, body, _) = call("GET", url, token, None);
+    (code, serde_json::from_str(&body).unwrap_or(Value::Null))
+}
+
+#[test]
+fn remote_traffic_and_devices_reach_the_central_views() {
+    let central = serve();
+    let base = central.base.clone();
+    let token = register(&base, "branch-traffic");
+    let dir = tempfile::tempdir().unwrap();
+    let remote = remote_store(dir.path());
+    let now = std::time::SystemTime::now();
+    assert!(remote.submit_packet(now, flow_packet([10, 9, 0, 1], [10, 9, 0, 2], 4000)));
+    assert!(remote.submit_packet(now, flow_packet([10, 9, 0, 1], [10, 9, 0, 3], 1000)));
+    remote.flush();
+    // The central has traffic of its own too.
+    assert!(
+        central
+            .app
+            .store
+            .submit_packet(now, flow_packet([10, 0, 0, 1], [10, 0, 0, 2], 300))
+    );
+    central.app.store.flush();
+    let cfg = Federation {
+        central_url: base.clone(),
+        token,
+        dashboard_url: "https://ono.branch.example:8787".into(),
+        ..Default::default()
+    };
+    push_once(&cfg, &remote, 3_600_000, None).unwrap();
+    let (_, list) = get_json(
+        &format!("{base}/api/v1/federation/collectors"),
+        "viewer-tok",
+    );
+    let c = &list["collectors"][0];
+    assert_eq!(c["dashboard_url"], "https://ono.branch.example:8787");
+    let id = c["id"].as_i64().unwrap();
+
+    // Throughput: the collector alone, and everything together.
+    let sum = |v: &Value| -> i64 {
+        v.as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["bytes"].as_i64().unwrap())
+            .sum()
+    };
+    let (code, s) = get_json(
+        &format!("{base}/api/v1/traffic/series?source={id}"),
+        "viewer-tok",
+    );
+    assert_eq!((code, sum(&s)), (200, 5000));
+    let (_, s) = get_json(
+        &format!("{base}/api/v1/traffic/series?source=all"),
+        "viewer-tok",
+    );
+    assert_eq!(sum(&s), 5300);
+    let (_, s) = get_json(&format!("{base}/api/v1/traffic/series"), "viewer-tok");
+    assert_eq!(sum(&s), 300);
+    // A second report sends the same minutes again: nothing doubles.
+    push_once(&cfg, &remote, 3_600_000, Some(ono_store::now_ms())).unwrap();
+    let (_, s) = get_json(
+        &format!("{base}/api/v1/traffic/series?source={id}"),
+        "viewer-tok",
+    );
+    assert_eq!(sum(&s), 5000);
+    let (_, t) = get_json(
+        &format!("{base}/api/v1/federation/traffic?minutes=60"),
+        "viewer-tok",
+    );
+    assert_eq!(t["local"]["bytes"], 300);
+    assert_eq!(t["collectors"][0]["bytes"], 5000);
+
+    // Top lists as the collector reported them, without its device ids.
+    let (code, top) = get_json(
+        &format!("{base}/api/v1/traffic/top?source={id}&by=talkers"),
+        "viewer-tok",
+    );
+    assert_eq!(code, 200);
+    assert_eq!(top[0]["key"], "10.9.0.1");
+    assert_eq!(top[0]["bytes"], 5000);
+    assert_eq!(top[0]["label"], "branch-fw");
+    assert_eq!(top[0]["device_id"], Value::Null);
+    assert_eq!(top[0]["window_minutes"], 60);
+    let (_, top) = get_json(
+        &format!("{base}/api/v1/traffic/top?source={id}&by=conversations"),
+        "viewer-tok",
+    );
+    assert_eq!(top.as_array().unwrap().len(), 2);
+    let (code, _) = get_json(
+        &format!("{base}/api/v1/traffic/top?source=all"),
+        "viewer-tok",
+    );
+    assert_eq!(code, 400);
+    let (code, _) = get_json(
+        &format!("{base}/api/v1/traffic/top?source=999&by=talkers"),
+        "viewer-tok",
+    );
+    assert_eq!(code, 404);
+    let (code, _) = get_json(
+        &format!("{base}/api/v1/traffic/series?source=999"),
+        "viewer-tok",
+    );
+    assert_eq!(code, 404);
+    let (code, _) = get_json(
+        &format!("{base}/api/v1/traffic/series?source=x"),
+        "viewer-tok",
+    );
+    assert_eq!(code, 400);
+
+    // The map with the collector's devices, which never collide with local ids.
+    let (_, topo) = get_json(&format!("{base}/api/v1/topology?remote=true"), "viewer-tok");
+    let remote_nodes: Vec<&Value> = topo["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|n| n["collector"] == "branch-traffic")
+        .collect();
+    assert_eq!(remote_nodes.len(), 2);
+    assert!(remote_nodes.iter().all(|n| n["id"].as_i64().unwrap() < 0));
+    assert!(
+        remote_nodes
+            .iter()
+            .any(|n| n["site"] == "branch-traffic · Branch" && n["label"] == "branch-fw")
+    );
+    let (_, topo) = get_json(&format!("{base}/api/v1/topology"), "viewer-tok");
+    assert!(!topo.to_string().contains("branch-traffic"));
+
+    // Accounts limited to sites see none of it.
+    let ltd = central.app.store.create_user("ltd", "!", "viewer").unwrap();
+    central
+        .app
+        .store
+        .set_user_sites(ltd, Some(&["Branch".to_string()]))
+        .unwrap();
+    central
+        .app
+        .store
+        .create_token(ltd, "t", &crate::auth::sha256_hex("ltd-tok"), "viewer")
+        .unwrap();
+    for url in [
+        format!("{base}/api/v1/traffic/series?source={id}"),
+        format!("{base}/api/v1/traffic/top?source={id}"),
+        format!("{base}/api/v1/federation/traffic"),
+    ] {
+        assert_eq!(get_json(&url, "ltd-tok").0, 403, "{url}");
+    }
+    let (_, topo) = get_json(&format!("{base}/api/v1/topology?remote=true"), "ltd-tok");
+    assert!(!topo.to_string().contains("branch-traffic"));
+}
+
+#[test]
+fn dashboard_urls() {
+    for ok in [
+        "https://ono.example",
+        "http://10.0.0.5:8787/",
+        "https://[2001:db8::1]:8787/ono",
+    ] {
+        assert!(check_dashboard_url(ok).is_ok(), "{ok}");
+    }
+    for bad in [
+        "",
+        "ono.example",
+        "javascript:alert(1)",
+        "https://u:p@ono.example",
+        "https://",
+        "https://a b",
+        "https://a\"><x",
+    ] {
+        assert!(check_dashboard_url(bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn top_lists_are_cleaned() {
+    let long = "x".repeat(500);
+    let t = TopLists {
+        minutes: 0,
+        talkers: (0..80)
+            .map(|i| TopEntry {
+                key: format!("10.0.0.{i}\u{7}"),
+                label: Some(long.clone()),
+                port: Some(70_000),
+                protocol: Some(6),
+                bytes: -1,
+                ..Default::default()
+            })
+            .collect(),
+        ..Default::default()
+    }
+    .clean();
+    assert_eq!(t.minutes, 1);
+    assert_eq!(t.talkers.len(), 50);
+    assert_eq!(t.talkers[0].key, "10.0.0.0");
+    assert_eq!(t.talkers[0].label.as_ref().unwrap().len(), 200);
+    assert_eq!(
+        (t.talkers[0].port, t.talkers[0].protocol, t.talkers[0].bytes),
+        (None, Some(6), 0)
+    );
 }

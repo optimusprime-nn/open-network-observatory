@@ -4,7 +4,9 @@ Each site can run its own ONO: it discovers the local network, collects its flow
 devices, and keeps working when the link to head office is down. Any number of these **remote
 collectors** report to one **central** ONO, which shows:
 
-- every collector's devices
+- every collector's devices, in the device list and on the map next to its own
+- every collector's traffic: throughput over time and its top talkers, conversations, services
+  and protocols
 - whether each collector is reporting
 - all their events, delivered through the central's own alert channels (webhooks, ntfy, email)
 
@@ -18,12 +20,22 @@ It has not been run between separate machines or across a WAN yet.
 ## How it works
 
 - A remote collector sends a report every `interval_seconds` (default 60):
-  - its devices: name, address, type, vendor, site, up/down, last seen (up to 5000)
+  - its devices: name, address, type, vendor, site, tags, up/down, last seen (up to 5000)
+  - the map links between those devices (LLDP/CDP, switch ports, inferred), up to 20,000
   - a summary of its own counts: devices, flows, open alerts
+  - its traffic per minute since its last good report, from 5 minutes earlier for late flow
+    records (the last hour on its first report, at most a day after an outage)
+  - its top talkers, conversations, services and protocols over the last hour (20 each)
+  - its `dashboard_url`, when set, so the central can link to it
   - the events since its last report (up to 500 per report; more wait for the next one)
 - **Push, not pull.** The remote opens the connection, so a branch behind NAT only needs outbound
   HTTPS to the central.
-- **Devices.** The central replaces that collector's device list with each report.
+- **Devices and links.** The central replaces that collector's devices and links with each
+  report.
+- **Traffic.** Each minute is stored per collector. A minute sent again replaces the stored
+  one, so overlapping and retried reports never count traffic twice. Collector traffic is kept
+  as long as the central's own per-minute traffic (`storage` aggregate retention). The top
+  lists are replaced with each report; they always cover the collector's last hour.
 - **Events.**
   - Events are added to the central event stream, prefixed with the collector's name, for example
     `[branch-paris] core-sw (10.1.0.2) is down`. Alerts for them go out from the central.
@@ -51,6 +63,7 @@ It has not been run between separate machines or across a WAN yet.
    token_file = "C:/ProgramData/ONO/secrets/collector-token.txt"   # or token = "onoc_..."
    # ca_file = "C:/ProgramData/ONO/central-cert.pem"               # for a self-signed central
    # interval_seconds = 60
+   # dashboard_url = "https://ono.branch.example:8787"             # linked from the central
    ```
 
 3. The collector appears as **Reporting** within a minute.
@@ -74,8 +87,17 @@ It has not been run between separate machines or across a WAN yet.
 ## Where it shows
 
 - **Collectors** page: each collector's state, version, address, last report, devices (with the
-  number down) and its own open-alert count. **Devices** lists what it reported, and **All their
-  devices** searches every collector.
+  number down), traffic in the last hour, its own open-alert count and **Open ↗** to its own
+  dashboard. **Devices** opens the device list at that collector; **All their devices** searches
+  every collector.
+- **Devices:** **Where** chooses this ONO, **Everywhere**, or one collector. Remote devices
+  carry the collector's name and open a read-only panel (edit them on the collector). A search
+  on this ONO alone says when collectors have more matches.
+- **Network map:** **Remote collectors** adds every collector's devices and links. Their site is
+  shown as "collector · site", and the site filter has one choice per collector.
+- **Traffic:** the source can be this ONO, **Every site** (throughput added up, with a table by
+  source), or one collector (its throughput and its top lists, with when they were reported).
+  Raw flow records stay on each collector.
 - **Overview:** a Remote collectors tile (reporting, silent, devices there).
 - **Events:** forwarded events, plus Collector silent and Collector reporting again.
 - **Summary report:** a Remote collectors section.
@@ -93,8 +115,10 @@ It has not been run between separate machines or across a WAN yet.
 ## Limits
 
 - At most 200 collectors per central.
-- At most 20,000 devices and 1,000 events per report; a remote sends at most 5,000 devices and 500
-  events.
+- At most 20,000 devices, 20,000 links, 1,500 traffic minutes and 1,000 events per report, and
+  256 KiB of top lists; a remote sends at most 5,000 devices and 500 events.
+- The map can number devices from collectors with ids below 4096: a central where more than 4,095
+  collectors have ever been added shows the later ones in the device list, but not on the map.
 - A report body is at most 8 MiB.
 - Text from collectors is cleaned of control characters and shortened (names 200, subjects 300,
   messages 2000 characters).
@@ -102,8 +126,10 @@ It has not been run between separate machines or across a WAN yet.
 
 ## Not yet
 
-- Traffic from remote collectors (flows and top talkers) stays on each remote. The central shows
-  their flow totals in the summary only.
-- Remote devices are listed per collector and are not merged into the central inventory, map or
-  device search.
+- Raw flow records and per-device traffic stay on each collector; the central has the minute
+  totals and top lists.
+- Top lists from collectors cover their last hour only, whatever window the Traffic page shows.
+- Remote devices are not merged with local devices that have the same address, and are not in
+  the central's reports, metrics or site permissions (accounts limited to sites see no remote
+  data).
 - No measurements yet of many collectors or large reports.
