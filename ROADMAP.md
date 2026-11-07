@@ -8,7 +8,7 @@ All dates are intentionally unset. Capacity figures are targets until supported 
 | --- | --- |
 | 0. Baseline | Done: published to GitHub, hosted CI green on the imported commit |
 | 1. Collector correctness and bounded ingestion | Implemented with synthetic fixtures, mutation fuzzing and loopback tests; soak/load tests not yet run |
-| 2. SQLite persistence | Implemented (schema v1, batched writer, rollups, retention, size budget); killed-process recovery and full-database tests (see docs/STORAGE.md); power loss and a real full filesystem open |
+| 2. SQLite persistence | Implemented (schema v1, batched writer, rollups, retention, size budget); killed-process recovery (also during an upgrade), upgrades from every schema version and full-database tests (see docs/STORAGE.md); power loss and a real full filesystem open |
 | 3. Inventory and correlation | Implemented: MAC/name/address identity, address history, LLDP/CDP/FDB/ARP links, SNMP polling |
 | 4. API and dashboard | Implemented: REST API, embedded dashboard and network map, HTTPS, user accounts |
 | 5. FreeBSD and OPNsense | rc.d, pkg and OPNsense plugin written and built in CI; appliance testing open |

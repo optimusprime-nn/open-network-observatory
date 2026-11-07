@@ -115,7 +115,7 @@ fn killed_writer_leaves_a_consistent_database() {
     let path = dir.path().join("crash.db");
     let exe = std::env::current_exe().unwrap();
     for round in 1..=4u8 {
-        let mut child = std::process::Command::new(&exe)
+        let child = std::process::Command::new(&exe)
             .args([
                 "recovery_tests::crash_child",
                 "--exact",
@@ -129,7 +129,8 @@ fn killed_writer_leaves_a_consistent_database() {
             .stderr(std::process::Stdio::null())
             .spawn()
             .unwrap();
-        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        let mut child = KillOnDrop(child);
+        let mut lines = BufReader::new(child.0.stdout.take().unwrap()).lines();
         // Kill at a different point each round, after the writer is busy.
         let wanted = 5 + 7 * usize::from(round);
         let mut committed = 0u16;
@@ -146,8 +147,8 @@ fn killed_writer_leaves_a_consistent_database() {
         }
         assert_eq!(seen, wanted, "the child stopped early");
         std::thread::sleep(Duration::from_millis(u64::from(round) * 3));
-        child.kill().unwrap();
-        child.wait().unwrap();
+        child.0.kill().unwrap();
+        child.0.wait().unwrap();
 
         // The database opens and is intact.
         assert_eq!(integrity(&path), "ok", "round {round}");
@@ -302,4 +303,172 @@ fn a_failed_batch_does_not_poison_the_exporter_cache() {
     assert_eq!(st.write_errors, 1, "{st:?}");
     assert_eq!(st.flows_written, FLOWS_PER_PACKET as u64);
     assert_eq!(s.exporters().unwrap().len(), 1);
+}
+
+/// The schema as SQLite records it, for comparing two databases.
+fn schema_of(path: &Path) -> Vec<(String, String, Option<String>)> {
+    let c = Connection::open(path).unwrap();
+    let mut st = c
+        .prepare(
+            "SELECT type, name, sql FROM sqlite_master
+             WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name",
+        )
+        .unwrap();
+    st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect()
+}
+
+fn schema_version(path: &Path) -> i64 {
+    Connection::open(path)
+        .unwrap()
+        .query_row("SELECT MAX(version) FROM schema_migrations", [], |r| {
+            r.get(0)
+        })
+        .unwrap()
+}
+
+#[test]
+fn every_older_schema_upgrades_to_the_current_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let fresh = dir.path().join("fresh.db");
+    Store::open(&fresh, StoreConfig::default()).unwrap().close();
+    let newest = schema::MIGRATIONS.last().unwrap().0;
+    for k in 0..schema::MIGRATIONS.len() {
+        let path = dir.path().join(format!("v{k}.db"));
+        let mut c = Connection::open(&path).unwrap();
+        schema::migrate_with(&mut c, &schema::MIGRATIONS[..k], 1).unwrap();
+        drop(c);
+        Store::open(&path, StoreConfig::default()).unwrap().close();
+        assert_eq!(schema_version(&path), newest, "from version {k}");
+        assert_eq!(integrity(&path), "ok", "from version {k}");
+        assert_eq!(schema_of(&path), schema_of(&fresh), "from version {k}");
+    }
+}
+
+/// Migration 11's own SQL followed by a long write in the same transaction:
+/// a process killed during it has applied part of the migration.
+fn slow_last_migration() -> String {
+    let (_, sql) = schema::MIGRATIONS.last().unwrap();
+    format!(
+        "{sql}\nCREATE TABLE crash_filler(x BLOB);
+         WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM c LIMIT 50000000)
+         INSERT INTO crash_filler SELECT randomblob(200) FROM c;"
+    )
+}
+
+/// Child side of the migration crash test: upgrade the database with the
+/// slow last migration. Only runs when started by
+/// `a_migration_killed_part_way_is_rolled_back`.
+#[test]
+#[ignore = "started as a child process by the migration crash test"]
+fn migration_crash_child() {
+    let Ok(path) = std::env::var("ONO_MIGRATE_DB") else {
+        return;
+    };
+    let mut c = open_conn(Path::new(&path)).unwrap();
+    let slow = slow_last_migration();
+    let mut migrations = schema::MIGRATIONS.to_vec();
+    let last = migrations.len() - 1;
+    migrations[last].1 = &slow;
+    // libtest has printed "test ... " without a newline: start a line.
+    println!("\nmigrating");
+    schema::migrate_with(&mut c, &migrations, 2).unwrap();
+    println!("\nfinished");
+}
+
+#[test]
+fn a_migration_killed_part_way_is_rolled_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("upgrade.db");
+    let migrations = schema::MIGRATIONS;
+    let before = migrations[migrations.len() - 2].0;
+    let last = migrations.last().unwrap().0;
+    // A database one schema behind, with data in it.
+    {
+        let mut c = open_conn(&path).unwrap();
+        schema::migrate_with(&mut c, &migrations[..migrations.len() - 1], 1).unwrap();
+        c.execute(
+            "INSERT INTO collectors(name, token_hash, created_ms) VALUES ('branch', 'h', 1)",
+            [],
+        )
+        .unwrap();
+    }
+    let mut wal = path.clone().into_os_string();
+    wal.push("-wal");
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "recovery_tests::migration_crash_child",
+            "--exact",
+            "--ignored",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env("ONO_MIGRATE_DB", &path)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    // Killed even when an assertion below fails, so the filler cannot
+    // grow on.
+    let mut child = KillOnDrop(child);
+    let mut lines = BufReader::new(child.0.stdout.take().unwrap()).lines();
+    assert!(
+        lines
+            .by_ref()
+            .map_while(|l| l.ok())
+            .any(|l| l == "migrating"),
+        "the child did not start migrating"
+    );
+    // Kill once the migration has written a good part of its transaction.
+    let started = std::time::Instant::now();
+    while std::fs::metadata(&wal).map_or(0, |m| m.len()) < 8 << 20 {
+        assert!(
+            started.elapsed() < Duration::from_secs(60),
+            "the migration did not get going"
+        );
+        assert!(
+            child.0.try_wait().unwrap().is_none(),
+            "the migration finished before it could be killed"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    child.0.kill().unwrap();
+    child.0.wait().unwrap();
+    assert!(
+        !lines.map_while(|l| l.ok()).any(|l| l == "finished"),
+        "the migration finished"
+    );
+
+    // Nothing of the interrupted migration is left: still the old version,
+    // without its columns or the filler table.
+    assert_eq!(integrity(&path), "ok");
+    assert_eq!(schema_version(&path), before);
+    let names: Vec<String> = schema_of(&path).into_iter().map(|s| s.1).collect();
+    assert!(!names.iter().any(|n| n == "crash_filler"), "{names:?}");
+    assert!(!names.iter().any(|n| n == "collector_traffic"), "{names:?}");
+
+    // The normal upgrade then succeeds and keeps the data.
+    let s = Store::open(&path, StoreConfig::default()).unwrap();
+    let c = s.collectors().unwrap();
+    assert_eq!(c.len(), 1);
+    assert_eq!(c[0].name, "branch");
+    assert_eq!(c[0].dashboard_url, None);
+    s.close();
+    assert_eq!(schema_version(&path), last);
+    assert_eq!(integrity(&path), "ok");
+    let fresh = dir.path().join("fresh.db");
+    Store::open(&fresh, StoreConfig::default()).unwrap().close();
+    assert_eq!(schema_of(&path), schema_of(&fresh));
+}
+
+/// A child process that is killed when the test ends, however it ends.
+struct KillOnDrop(std::process::Child);
+
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
 }
