@@ -15,14 +15,19 @@ concurrency:
 jobs:
   plugin-lint:
     name: Plugin lint (PHP, XML, shell, template)
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, big]
+    container:
+      image: debian:bookworm
     timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
       - name: Install linters
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq php-cli libxml2-utils shellcheck
+          apt-get update -qq
+          apt-get install -y -qq php-cli libxml2-utils shellcheck python3 python3-jinja2
           php --version
           xmllint --version
           shellcheck --version
@@ -55,17 +60,21 @@ jobs:
             packaging/freebsd/ono packaging/freebsd/build-pkg.sh \
             opnsense/net-mgmt/ono/src/opnsense/scripts/OPNsense/ONO/*.sh \
             opnsense/net-mgmt/ono/+POST_INSTALL.post
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
       - name: Render ono.toml template against the CONFIG.md contract
+        run: python3 opnsense/net-mgmt/ono/test/render_ono_toml.py
+      # The container runs as root and writes into the runner's work folder.
+      - name: Give the workspace back to the runner user
+        if: always()
         run: |
-          python -m pip install --quiet jinja2
-          python opnsense/net-mgmt/ono/test/render_ono_toml.py
+          owner="$(stat -c '%u:%g' "$GITHUB_WORKSPACE/..")"
+          chown -R "$owner" "$GITHUB_WORKSPACE"
+          chown -R "$owner" "$RUNNER_TEMP" 2>/dev/null || true
 
   freebsd:
     name: FreeBSD 14.3 build, test and package
-    runs-on: ubuntu-latest
+    # The FreeBSD VM runs under QEMU on the runner itself (KVM when the host
+    # allows it), not in a container.
+    runs-on: [self-hosted, Linux, X64, big]
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
