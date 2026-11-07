@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::BTreeMap,
     net::{IpAddr, SocketAddr},
     path::{Path, PathBuf},
 };
@@ -20,6 +21,7 @@ pub struct Config {
     pub traps: Traps,
     pub reports: Reports,
     pub oidc: Oidc,
+    pub ldap: Ldap,
     pub backups: Backups,
     pub federation: Federation,
 }
@@ -121,6 +123,12 @@ pub struct Oidc {
     /// Members of any of these (and no admin group) sign in as viewers.
     /// Users in none of the groups are refused.
     pub viewer_groups: Vec<String>,
+    /// Group -> sites: members are limited to those sites (see
+    /// docs/LDAP.md, "Sites from groups"). Empty with `all_sites_groups`
+    /// empty = sites are not set from groups.
+    pub site_groups: BTreeMap<String, Vec<String>>,
+    /// Members see every site, whatever their site groups.
+    pub all_sites_groups: Vec<String>,
     /// Create an account on a user's first sign-in.
     pub create_users: bool,
     /// Sign-on session length.
@@ -142,6 +150,8 @@ impl Default for Oidc {
             groups_claim: "groups".into(),
             admin_groups: Vec::new(),
             viewer_groups: Vec::new(),
+            site_groups: BTreeMap::new(),
+            all_sites_groups: Vec::new(),
             create_users: true,
             session_hours: 8,
             button_label: "Sign in with single sign-on".into(),
@@ -215,6 +225,187 @@ impl Oidc {
         if self.button_label.chars().count() > 60 {
             e("button_label: at most 60 characters".into());
         }
+        check_site_groups(&self.site_groups, &mut e);
+    }
+}
+
+/// Shared checks for `site_groups`: at most 200 groups, each naming 1-100
+/// valid site names.
+fn check_site_groups(map: &BTreeMap<String, Vec<String>>, e: &mut impl FnMut(String)) {
+    if map.len() > 200 {
+        e("site_groups: at most 200 groups".into());
+    }
+    for (group, sites) in map {
+        if group.trim().is_empty() || group.len() > 1024 {
+            e("site_groups: group names must be 1-1024 characters".into());
+        }
+        if sites.is_empty() || sites.len() > 100 {
+            e(format!("site_groups.{group}: name 1-100 sites"));
+        }
+        for site in sites {
+            if let Err(x) = ono_store::check_site(site) {
+                e(format!("site_groups.{group}: {site}: {x}"));
+            }
+        }
+    }
+}
+
+/// Sign-in with a directory account (Active Directory, OpenLDAP, FreeIPA,
+/// Samba, ...) on the normal sign-in form. Local accounts keep working as the
+/// emergency path. `url`, `ca_file` and `bind_password_file` are config file
+/// only: they decide where passwords are sent.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Ldap {
+    pub enabled: bool,
+    /// "ldaps://dc1.corp.example" (port 636) or "ldap://dc1.corp.example"
+    /// with `starttls`. Plain ldap:// without StartTLS only to loopback.
+    pub url: String,
+    /// Upgrade an ldap:// connection with StartTLS.
+    pub starttls: bool,
+    /// PEM file with the CA (or certificate) the directory's certificate
+    /// must chain to. Empty = the operating system's trusted CAs.
+    pub ca_file: String,
+    /// Service account used to find users, e.g.
+    /// "CN=ono-svc,OU=Service,DC=corp,DC=example". Empty = bind as the user
+    /// with `bind_template` instead.
+    pub bind_dn: String,
+    pub bind_password: String,
+    /// File holding the service account password (preferred).
+    pub bind_password_file: String,
+    /// Without a service account: the name to bind as, with {user} for the
+    /// typed user name, e.g. "{user}@corp.example" (Active Directory) or
+    /// "uid={user},ou=people,dc=example,dc=org".
+    pub bind_template: String,
+    /// Where users are searched, e.g. "DC=corp,DC=example".
+    pub user_base: String,
+    /// Filter that finds exactly one user; {user} is the typed name.
+    pub user_filter: String,
+    /// Attribute of the user entry that lists its groups.
+    pub group_attribute: String,
+    /// Also search for groups that list the user, under this base.
+    /// Empty = only `group_attribute`.
+    pub group_base: String,
+    /// Filter for that search; {dn} is the user's DN, {user} the typed name.
+    pub group_filter: String,
+    /// Active Directory: include groups the user is in through other
+    /// groups (searches `group_base`, or `user_base` when it is empty).
+    pub nested_groups: bool,
+    /// Groups, as full DNs or just their name (the CN), compared without
+    /// regard to case. Members of any admin group are administrators.
+    pub admin_groups: Vec<String>,
+    /// Members of any of these (and no admin group) are viewers. Users in
+    /// none of the groups are refused.
+    pub viewer_groups: Vec<String>,
+    pub site_groups: BTreeMap<String, Vec<String>>,
+    pub all_sites_groups: Vec<String>,
+    /// Create an account on a user's first sign-in.
+    pub create_users: bool,
+    pub session_hours: u64,
+    /// Seconds for connecting and for each directory request (2-60).
+    pub timeout_seconds: u64,
+}
+
+impl Default for Ldap {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            url: String::new(),
+            starttls: false,
+            ca_file: String::new(),
+            bind_dn: String::new(),
+            bind_password: String::new(),
+            bind_password_file: String::new(),
+            bind_template: String::new(),
+            user_base: String::new(),
+            user_filter: crate::ldap::DEFAULT_USER_FILTER.into(),
+            group_attribute: "memberOf".into(),
+            group_base: String::new(),
+            group_filter: crate::ldap::DEFAULT_GROUP_FILTER.into(),
+            nested_groups: false,
+            admin_groups: Vec::new(),
+            viewer_groups: Vec::new(),
+            site_groups: BTreeMap::new(),
+            all_sites_groups: Vec::new(),
+            create_users: true,
+            session_hours: 8,
+            timeout_seconds: 10,
+        }
+    }
+}
+
+impl Ldap {
+    /// The service account password, from the file when one is set.
+    pub fn bind_password(&self) -> Result<String, String> {
+        if self.bind_password_file.is_empty() {
+            Ok(self.bind_password.clone())
+        } else {
+            read_secret_file(&self.bind_password_file)
+        }
+    }
+
+    pub fn session_ms(&self) -> i64 {
+        (self.session_hours.clamp(1, 168) * 3_600_000) as i64
+    }
+
+    fn validate(&self, errors: &mut Vec<String>) {
+        if !self.enabled {
+            return;
+        }
+        let mut e = |m: String| errors.push(format!("ldap.{m}"));
+        if let Err(x) = crate::ldap::check_url(&self.url, self.starttls) {
+            e(format!("url: {x}"));
+        }
+        let dn_ok = |v: &str| v.len() <= 1024 && !v.contains(['\0', '\n', '\r']);
+        if self.bind_dn.is_empty() {
+            if !self.bind_template.contains("{user}") {
+                e("bind_template: needs {user}, or set bind_dn for a service account".into());
+            }
+            if !self.bind_password.is_empty() || !self.bind_password_file.is_empty() {
+                e("bind_password: set only with bind_dn".into());
+            }
+        } else if self.bind_password.is_empty() && self.bind_password_file.is_empty() {
+            e("bind_password_file: required with bind_dn (or bind_password)".into());
+        }
+        for (k, v) in [
+            ("bind_dn", &self.bind_dn),
+            ("bind_template", &self.bind_template),
+            ("user_base", &self.user_base),
+            ("group_base", &self.group_base),
+        ] {
+            if !dn_ok(v) {
+                e(format!("{k}: at most 1024 characters on one line"));
+            }
+        }
+        if self.user_base.trim().is_empty() {
+            e("user_base: required, e.g. DC=corp,DC=example".into());
+        }
+        if let Err(x) = crate::ldap::check_filter(&self.user_filter, &["user"]) {
+            e(format!("user_filter: {x}"));
+        }
+        if !self.group_base.is_empty()
+            && let Err(x) = crate::ldap::check_filter(&self.group_filter, &["user", "dn"])
+        {
+            e(format!("group_filter: {x}"));
+        }
+        if !self.group_attribute.is_empty()
+            && !self
+                .group_attribute
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.')
+        {
+            e("group_attribute: an attribute name".into());
+        }
+        if self.admin_groups.is_empty() && self.viewer_groups.is_empty() {
+            e("admin_groups / viewer_groups: name at least one group; users in no listed group are refused".into());
+        }
+        if !(1..=168).contains(&self.session_hours) {
+            e("session_hours: 1..=168".into());
+        }
+        if !(2..=60).contains(&self.timeout_seconds) {
+            e("timeout_seconds: 2..=60".into());
+        }
+        check_site_groups(&self.site_groups, &mut e);
     }
 }
 
@@ -953,6 +1144,7 @@ impl Config {
             }
         }
         self.oidc.validate(&mut errors);
+        self.ldap.validate(&mut errors);
         if self.reports.schedules.len() > 16 {
             errors.push("reports.schedules: at most 16".into());
         }
@@ -1033,6 +1225,7 @@ impl Config {
         hide(&mut c.alerts.ntfy);
         hide(&mut c.alerts.email.password);
         hide(&mut c.oidc.client_secret);
+        hide(&mut c.ldap.bind_password);
         c.snmp.communities.iter_mut().for_each(hide);
         c.traps.communities.iter_mut().for_each(hide);
         for u in &mut c.traps.v3 {
@@ -1070,6 +1263,7 @@ impl Config {
             &current.alerts.email.password,
         );
         keep(&mut self.oidc.client_secret, &current.oidc.client_secret);
+        keep(&mut self.ldap.bind_password, &current.ldap.bind_password);
         keep(&mut self.federation.token, &current.federation.token);
         for (i, c) in self.traps.communities.iter_mut().enumerate() {
             if let Some(old) = current.traps.communities.get(i) {

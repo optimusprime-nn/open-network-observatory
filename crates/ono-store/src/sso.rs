@@ -120,6 +120,16 @@ impl Store {
         })
     }
 
+    /// Account id -> issuer ("ldap" for directory accounts) of accounts
+    /// bound to a sign-on identity.
+    pub fn sso_issuers(&self) -> Result<std::collections::HashMap<i64, String>> {
+        self.read(|c| {
+            c.prepare_cached("SELECT user_id, issuer FROM user_identities ORDER BY created_ms")?
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect()
+        })
+    }
+
     /// Ids of accounts bound to a sign-on identity.
     pub fn sso_user_ids(&self) -> Result<HashSet<i64>> {
         self.read(|c| {

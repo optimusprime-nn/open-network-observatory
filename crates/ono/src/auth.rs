@@ -185,9 +185,85 @@ pub fn clear_cookie(secure: bool) -> String {
     )
 }
 
+/// What a sign-on's groups say about an account's sites.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SiteDecision {
+    /// No site groups are configured: keep what the account has.
+    Unchanged,
+    /// Every site.
+    All,
+    /// Only these sites.
+    Only(Vec<String>),
+    /// Site groups are configured and the user is in none of them.
+    Refused,
+}
+
+/// Sites from `site_groups` (group -> sites) and `all_sites_groups`;
+/// `member` says whether the user is in a configured group name.
+pub fn sites_from_groups(
+    site_groups: &std::collections::BTreeMap<String, Vec<String>>,
+    all_sites_groups: &[String],
+    member: impl Fn(&str) -> bool,
+) -> SiteDecision {
+    if site_groups.is_empty() && all_sites_groups.is_empty() {
+        return SiteDecision::Unchanged;
+    }
+    if all_sites_groups.iter().any(|g| member(g)) {
+        return SiteDecision::All;
+    }
+    let mut sites: Vec<String> = Vec::new();
+    for (group, list) in site_groups {
+        if member(group) {
+            for s in list {
+                if !sites.iter().any(|x| x.eq_ignore_ascii_case(s)) {
+                    sites.push(s.clone());
+                }
+            }
+        }
+    }
+    if sites.is_empty() {
+        SiteDecision::Refused
+    } else {
+        sites.truncate(100);
+        SiteDecision::Only(sites)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sites_from_groups_cases() {
+        let mut map = std::collections::BTreeMap::new();
+        map.insert("paris".to_string(), vec!["Paris".to_string()]);
+        map.insert(
+            "west".to_string(),
+            vec!["paris".to_string(), "Lyon".to_string()],
+        );
+        let all = vec!["hq".to_string()];
+        let of = |gs: &'static [&'static str]| move |g: &str| gs.contains(&g);
+        assert_eq!(
+            sites_from_groups(&Default::default(), &[], of(&["paris"])),
+            SiteDecision::Unchanged
+        );
+        assert_eq!(
+            sites_from_groups(&map, &all, of(&["paris", "west"])),
+            SiteDecision::Only(vec!["Paris".into(), "Lyon".into()])
+        );
+        assert_eq!(
+            sites_from_groups(&map, &all, of(&["west", "hq"])),
+            SiteDecision::All
+        );
+        assert_eq!(
+            sites_from_groups(&map, &all, of(&["other"])),
+            SiteDecision::Refused
+        );
+        assert_eq!(
+            sites_from_groups(&Default::default(), &all, of(&["other"])),
+            SiteDecision::Refused
+        );
+    }
 
     #[test]
     fn password_round_trip() {

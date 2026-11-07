@@ -20,6 +20,9 @@ keep working alongside it as the emergency way in when the provider is unreachab
 - **Roles follow the provider:** the role is set from the groups at every sign-in. A change
   applies to all of that user's open sessions straight away. If you change the role in
   Settings → Accounts, the next sign-in sets it back.
+- **Sites:** `site_groups` and `all_sites_groups` can set each account's sites from its groups
+  at every sign-in; when they are used, people in no site group are refused. See "Sites from
+  groups" in [LDAP.md](LDAP.md).
 - **Disabling:** a disabled ONO account cannot sign in even when the provider allows it, and
   disabling it ends its sessions at once. Removing someone from the provider's groups takes
   effect at their next sign-in, or when their ONO session ends (`session_hours`, 8 by
