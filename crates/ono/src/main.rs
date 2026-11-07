@@ -19,12 +19,15 @@ mod reports;
 mod service;
 mod snmp;
 mod syslog;
+#[cfg(test)]
+mod test_api;
 mod tls;
 mod tools;
 mod traps;
 mod web;
 mod web_auth;
 mod web_backups;
+mod web_compliance;
 mod web_inventory;
 mod web_oidc;
 mod web_services;

@@ -38,6 +38,12 @@ values are Unix milliseconds (UTC). Counters are unsigned; values that were not 
 | GET | `/api/v1/config-backups/{id}/versions` | versions newest first: `{id, taken_ms, last_seen_ms, hash, size, lines, added, removed}` (no text) |
 | GET | `/api/v1/config-backups/versions/{vid}` | admin: `{version, job, text}`; `?download=true` returns the text as a file; every read is audited |
 | GET | `/api/v1/config-backups/versions/{vid}/diff` | admin: `?against=<older id>` (default the previous version), `?context=3` (0-50) → `{from, to, added, removed, approximate, hunks: [{old_start, old_len, new_start, new_len, lines: [[" "\|"-"\|"+", text]]}]}` |
+| GET | `/api/v1/compliance` | compliance rules with `passing`/`failing` counts, `enabled_rules`, `failing_results`, `failing_backups`, and the starter `templates` |
+| POST | `/api/v1/compliance/rules` | admin: `{name, kind: require\|forbid, patterns: [..], severity? (warning), description?, block?, unless?: [..], ignore_case?, scope_profile?, scope_site?, scope_tag?, scope_name?, enabled? (true)}` → `{id, check: {checked, failing, newly_failing}}`; checked at once, without events |
+| PUT/DELETE | `/api/v1/compliance/rules/{id}` | admin: replace (same body; re-checked) / delete with its results |
+| POST | `/api/v1/compliance/check` | admin: check every rule against every job's newest configuration → `{checked, failing, newly_failing}` |
+| POST | `/api/v1/compliance/test` | admin: `{backup_id, rule: {..}}` try an unsaved rule → `{ok, total, blocks, findings: [{line, text}]}` |
+| GET | `/api/v1/compliance/results` | `?rule=&backup=&device=&failing=true` → `{results: [{rule_id, rule_name, severity, backup_id, backup_name, device_id, device_name, version_id, ok, total, findings, checked_ms, since_ms}], findings_shown}`; `findings` (configuration lines) only for administrators |
 | GET | `/api/v1/events` | `?limit=&since=&kind=&device=&open=true&min=warning` → `{events, open_alerts}` |
 | POST | `/api/v1/events/ack` | `{ids:[...]}`; empty list acknowledges all |
 | GET | `/api/v1/events/export` | CSV of events `?since=&min=&limit=` (default 5000) |
