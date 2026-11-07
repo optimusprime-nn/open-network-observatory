@@ -72,11 +72,23 @@ jobs:
 
   freebsd:
     name: FreeBSD 14.3 build, test and package
-    # The FreeBSD VM runs under QEMU on the runner itself (KVM when the host
-    # allows it), not in a container.
+    # The runner account has no sudo, so the FreeBSD VM (QEMU) runs in a
+    # privileged container where the action can install what it needs as
+    # root; /dev/kvm is used when the host has it.
     runs-on: [self-hosted, Linux, X64, big]
-    timeout-minutes: 90
+    container:
+      image: ubuntu:24.04
+      options: --privileged
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
     steps:
+      - name: Tools the VM action expects
+        run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq sudo git ca-certificates curl python3 openssh-client rsync zstd
+          ls -l /dev/kvm 2>/dev/null || echo "no /dev/kvm: the VM runs without acceleration"
       - uses: actions/checkout@v4
       - name: Build, test and package in a FreeBSD VM
         uses: vmactions/freebsd-vm@v1.5.9
@@ -208,3 +220,10 @@ jobs:
             dist/*.pkg
             dist/os-ono-src.tar.gz
           if-no-files-found: warn
+      # The container runs as root and writes into the runner's work folder.
+      - name: Give the workspace back to the runner user
+        if: always()
+        run: |
+          owner="$(stat -c '%u:%g' "$GITHUB_WORKSPACE/..")"
+          chown -R "$owner" "$GITHUB_WORKSPACE"
+          chown -R "$owner" "$RUNNER_TEMP" 2>/dev/null || true

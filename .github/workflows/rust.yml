@@ -39,6 +39,9 @@ jobs:
         run: |
           apt-get update -qq
           apt-get install -y -qq openssh-server
+          # sshd started as root (as in this container) needs its privilege
+          # separation directory.
+          mkdir -p /run/sshd
           echo "ONO_REQUIRE_SSHD=1" >> "$GITHUB_ENV"
       - name: Unit and integration tests
         run: cargo +stable test --locked --workspace --all-targets
