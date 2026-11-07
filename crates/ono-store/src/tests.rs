@@ -1614,3 +1614,168 @@ fn site_limits_match_sites_case_insensitively_and_exactly() {
     s.set_user_sites(u, None).unwrap();
     assert_eq!(s.user_by_id(u).unwrap().unwrap().sites, None);
 }
+
+#[test]
+fn federation_reports_devices_events_cursor_and_silence() {
+    let (_d, s) = open();
+    assert!(s.create_collector(" ", "h0").is_err());
+    assert!(s.create_collector("a/b", "h0").is_err());
+    let id = s.create_collector("branch-1", "hash-1").unwrap();
+    assert!(
+        s.create_collector("BRANCH-1", "hash-2").is_err(),
+        "names are unique, any case"
+    );
+    assert_eq!(s.collector_by_token("hash-1").unwrap().unwrap().id, id);
+    assert!(s.collector_by_token("nope").unwrap().is_none());
+    let dev = |id: i64, name: &str, status: &str| RemoteDevice {
+        id,
+        name: name.into(),
+        kind: "switch".into(),
+        ip: Some(format!("10.1.0.{id}")),
+        status: status.into(),
+        last_seen: 5_000,
+        ..Default::default()
+    };
+    let ev = |id: i64, sev: &str| RemoteEvent {
+        id,
+        ts: 1_000 + id,
+        kind: "device_down".into(),
+        severity: sev.into(),
+        subject: format!("sw{id} down"),
+        message: "m\u{7}".into(),
+    };
+    let out = s
+        .record_report(
+            id,
+            IncomingReport {
+                version: "0.1.0",
+                source_ip: Some("192.0.2.10"),
+                summary: "{\"devices\":2}",
+                devices: &[
+                    dev(1, "sw1", "up"),
+                    dev(2, "sw2", "down"),
+                    dev(2, "dup", "up"),
+                ],
+                events: &[ev(11, "critical"), ev(10, "warning")],
+            },
+            10_000,
+        )
+        .unwrap();
+    assert_eq!(
+        out,
+        ReportOutcome {
+            ack: 11,
+            devices: 2,
+            events_added: 2
+        }
+    );
+    let c = s.collector(id).unwrap().unwrap();
+    assert_eq!((c.devices, c.down, c.last_event_id), (2, 1, 11));
+    assert_eq!(c.last_ip.as_deref(), Some("192.0.2.10"));
+    // Forwarded events are tagged, prefixed, ordered and cleaned.
+    let central: Vec<_> = s
+        .events(&EventQuery {
+            limit: 10,
+            ..Default::default()
+        })
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.kind == "device_down")
+        .collect();
+    assert_eq!(central.len(), 2);
+    assert_eq!(central[0].subject, "[branch-1] sw11 down");
+    assert_eq!(central[0].severity, "critical");
+    assert_eq!(central[0].message, "m");
+    // A retried report adds nothing; the device list is replaced.
+    let out = s
+        .record_report(
+            id,
+            IncomingReport {
+                version: "0.1.0",
+                source_ip: None,
+                summary: "{}",
+                devices: &[dev(3, "sw3", "up")],
+                events: &[ev(10, "warning"), ev(11, "critical")],
+            },
+            20_000,
+        )
+        .unwrap();
+    assert_eq!((out.ack, out.events_added, out.devices), (11, 0, 1));
+    let devices = s.collector_devices(Some(id), "").unwrap();
+    assert_eq!(devices.len(), 1);
+    assert_eq!(devices[0].device.name, "sw3");
+    assert_eq!(s.collector_devices(None, "10.1.0.3").unwrap().len(), 1);
+    assert!(s.collector_devices(None, "nothing").unwrap().is_empty());
+    // Too much in one report is refused.
+    let many: Vec<RemoteEvent> = (0..=MAX_REPORT_EVENTS as i64)
+        .map(|i| ev(100 + i, "info"))
+        .collect();
+    assert!(
+        s.record_report(
+            id,
+            IncomingReport {
+                version: "",
+                source_ip: None,
+                summary: "",
+                devices: &[],
+                events: &many
+            },
+            30_000
+        )
+        .is_err()
+    );
+    // Silence: once, then resumed when it reports again.
+    assert_eq!(s.sweep_collectors(60_000, 50_000).unwrap(), 0);
+    assert_eq!(s.sweep_collectors(60_000, 100_000).unwrap(), 1);
+    assert_eq!(s.sweep_collectors(60_000, 200_000).unwrap(), 0);
+    assert!(s.collector(id).unwrap().unwrap().silent);
+    s.record_report(
+        id,
+        IncomingReport {
+            version: "",
+            source_ip: None,
+            summary: "",
+            devices: &[],
+            events: &[],
+        },
+        210_000,
+    )
+    .unwrap();
+    let kinds: Vec<String> = s
+        .events(&EventQuery {
+            limit: 10,
+            ..Default::default()
+        })
+        .unwrap()
+        .into_iter()
+        .map(|e| e.kind)
+        .collect();
+    assert!(
+        kinds.contains(&"collector_silent".into()) && kinds.contains(&"collector_resumed".into())
+    );
+    // A never-reporting collector is not "silent".
+    let quiet = s.create_collector("never", "hash-3").unwrap();
+    s.sweep_collectors(1, 1_000_000).unwrap();
+    assert!(!s.collector(quiet).unwrap().unwrap().silent);
+    // Remote side: forwarded events are skipped but scanned past.
+    let (list, scanned) = s.events_after(0, 1000).unwrap();
+    assert!(list.iter().all(|e| !e.subject.starts_with('[')));
+    assert_eq!(scanned, s.last_event_id().unwrap());
+    assert_eq!(s.federation_cursor().unwrap(), None);
+    s.set_federation_cursor(42).unwrap();
+    s.set_federation_cursor(43).unwrap();
+    assert_eq!(s.federation_cursor().unwrap(), Some(43));
+    // Rotating the token; deleting removes devices, keeps events.
+    s.rotate_collector_token(id, "hash-9").unwrap();
+    assert!(s.collector_by_token("hash-1").unwrap().is_none());
+    assert!(s.delete_collector(id).unwrap());
+    assert!(s.collector_devices(Some(id), "").unwrap().is_empty());
+    assert!(
+        !s.events(&EventQuery {
+            limit: 50,
+            ..Default::default()
+        })
+        .unwrap()
+        .is_empty()
+    );
+}

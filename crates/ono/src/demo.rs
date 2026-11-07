@@ -517,6 +517,54 @@ snmp-server community ******** RO\nntp server 10.20.0.1\nlogging host 10.20.0.10
         let _ = store.record_backup(id, Ok(xml), now - 2 * 86_400_000, 100);
     }
     seed_compliance(store);
+    seed_collector(store);
+}
+
+/// A remote collector at a branch office, as if it had just reported.
+fn seed_collector(store: &Store) {
+    use ono_store::{RemoteDevice, RemoteEvent};
+    // A token nobody knows: the demo collector cannot really report.
+    let Ok(id) = store.create_collector("branch-office", "demo-not-a-token") else {
+        return;
+    };
+    let now = now_ms();
+    let dev = |id: i64, name: &str, kind: &str, ip: &str, status: &str| RemoteDevice {
+        id,
+        name: name.into(),
+        kind: kind.into(),
+        ip: Some(ip.into()),
+        site: Some("Branch office".into()),
+        status: status.into(),
+        last_seen: now - 30_000,
+        snmp: kind != "printer",
+        ..Default::default()
+    };
+    let devices = [
+        dev(1, "branch-fw", "firewall", "10.50.0.1", "up"),
+        dev(2, "branch-sw", "switch", "10.50.0.2", "up"),
+        dev(3, "branch-ap", "access_point", "10.50.0.3", "up"),
+        dev(4, "branch-printer", "printer", "10.50.0.20", "down"),
+    ];
+    let events = [RemoteEvent {
+        id: 1,
+        ts: now - 600_000,
+        kind: "device_down".into(),
+        severity: "warning".into(),
+        subject: "branch-printer (10.50.0.20) is down".into(),
+        message: "No answer for 3 checks.".into(),
+    }];
+    let summary = r#"{"devices":4,"devices_up":3,"open_alerts":1,"flows_last_hour":1200,"bytes_last_hour":48000000}"#;
+    let _ = store.record_report(
+        id,
+        ono_store::IncomingReport {
+            version: env!("CARGO_PKG_VERSION"),
+            source_ip: Some("192.0.2.50"),
+            summary,
+            devices: &devices,
+            events: &events,
+        },
+        now,
+    );
 }
 
 /// A few rules from the templates, checked against the demo backups: the

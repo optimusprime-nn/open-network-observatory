@@ -19,6 +19,8 @@ pub struct Report {
     pub config_backups: Vec<ReportBackup>,
     /// Enabled compliance rules, most failures first.
     pub compliance: Vec<ReportCompliance>,
+    /// Remote collectors (central side).
+    pub collectors: Vec<crate::CollectorRow>,
     pub events: ReportEvents,
     pub traffic: ReportTraffic,
 }
@@ -320,6 +322,7 @@ impl Store {
             services,
             config_backups,
             compliance,
+            collectors: self.collectors()?,
             events: ReportEvents {
                 total: events_counts.0,
                 critical: events_counts.1,
