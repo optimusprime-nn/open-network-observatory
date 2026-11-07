@@ -15,14 +15,19 @@ concurrency:
 jobs:
   plugin-lint:
     name: Plugin lint (PHP, XML, shell, template)
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, big]
+    container:
+      image: debian:bookworm
     timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
       - name: Install linters
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq php-cli libxml2-utils shellcheck
+          apt-get update -qq
+          apt-get install -y -qq php-cli libxml2-utils shellcheck python3 python3-jinja2
           php --version
           xmllint --version
           shellcheck --version
@@ -55,137 +60,64 @@ jobs:
             packaging/freebsd/ono packaging/freebsd/build-pkg.sh \
             opnsense/net-mgmt/ono/src/opnsense/scripts/OPNsense/ONO/*.sh \
             opnsense/net-mgmt/ono/+POST_INSTALL.post
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
       - name: Render ono.toml template against the CONFIG.md contract
+        run: python3 opnsense/net-mgmt/ono/test/render_ono_toml.py
+      # The container runs as root and writes into the runner's work folder.
+      - name: Give the workspace back to the runner user
+        if: always()
         run: |
-          python -m pip install --quiet jinja2
-          python opnsense/net-mgmt/ono/test/render_ono_toml.py
+          owner="$(stat -c '%u:%g' "$GITHUB_WORKSPACE/..")"
+          chown -R "$owner" "$GITHUB_WORKSPACE"
+          chown -R "$owner" "$RUNNER_TEMP" 2>/dev/null || true
 
   freebsd:
     name: FreeBSD 14.3 build, test and package
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
+    # The runner account has no sudo, so the FreeBSD VM (QEMU) runs in a
+    # privileged container where the action can install what it needs as
+    # root; /dev/kvm is used when the host has it.
+    runs-on: [self-hosted, Linux, X64, big]
+    container:
+      image: ubuntu:24.04
+      options: --privileged
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
     steps:
+      - name: Tools the VM action expects
+        run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq sudo git ca-certificates curl python3 openssh-client rsync zstd
+          ls -l /dev/kvm 2>/dev/null || echo "no /dev/kvm: the VM runs without acceleration"
+          # The VM action writes its ssh settings under $HOME (/github/home
+          # here); ssh run as root reads /root/.ssh.
+          mkdir -p "$HOME/.ssh"
+          if [ "$HOME" != /root ]; then rm -rf /root/.ssh; ln -s "$HOME/.ssh" /root/.ssh; fi
       - uses: actions/checkout@v4
-      - name: Build, test and package in a FreeBSD VM
+      - name: Start a FreeBSD VM
         uses: vmactions/freebsd-vm@v1.5.9
         with:
           release: "14.3"
+          # No image cache in the runner's shared actions folder.
+          disable-cache: true
+          # The action's file sync assumes GitHub's hosted folder layout
+          # ($HOME/work), which a job container does not have; the source is
+          # copied over ssh below instead.
+          sync: no
           prepare: |
             pkg install -y rust git python3
           run: |
-            set -eu
             freebsd-version -ku
-            uname -a
-            rustc --version --verbose
-            cargo --version
-            mkdir -p dist
-            # Keep build output out of the synced workspace (copied back to
-            # the runner afterwards); only dist/ is needed there.
-            export CARGO_TARGET_DIR=/var/tmp/ono-target
-
-            # --- Rust build and tests ------------------------------------
-            if cargo pkgid ono >/dev/null 2>&1; then
-              cargo build --locked --release -p ono
-              have_ono=1
-            else
-              echo "::notice title=No ono package::The workspace has no 'ono' package yet (daemon not landed); building the whole workspace and skipping the ono .pkg."
-              cargo build --locked --release --workspace
-              have_ono=0
-            fi
-            # sshd is in the base system; the backup test must not skip.
-            ONO_REQUIRE_SSHD=1 cargo test --locked --workspace
-
-            # --- rc.d script and package with a stub binary --------------
-            # Exercises build-pkg.sh, account creation, daemon(8) supervision,
-            # status/stop and deinstall independently of the real daemon.
-            # The stub package is NOT uploaded.
-            stubdir=$(mktemp -d)
-            cat > "$stubdir/stub.c" <<'EOF'
-            #include <signal.h>
-            #include <stdio.h>
-            #include <string.h>
-            #include <unistd.h>
-            static volatile sig_atomic_t done;
-            static void on_term(int s) { (void)s; done = 1; }
-            int main(int argc, char **argv) {
-                if (argc > 1 && strcmp(argv[1], "check-config") == 0) { puts("stub: config ok"); return 0; }
-                if (argc > 1 && strcmp(argv[1], "serve") == 0) {
-                    signal(SIGTERM, on_term);
-                    fprintf(stderr, "stub serve started as uid %d\n", (int)getuid());
-                    while (!done) pause();
-                    fprintf(stderr, "stub serve got SIGTERM\n");
-                    return 0;
-                }
-                return 2;
-            }
-            EOF
-            cc -O2 -o "$stubdir/ono" "$stubdir/stub.c"
-            sh packaging/freebsd/build-pkg.sh -b "$stubdir/ono" -v 0.0.0.stub -o "$stubdir/pkg"
-            pkg add "$stubdir/pkg/ono-0.0.0.stub.pkg"
-            id ono
-            ls -ld /var/db/ono /usr/local/etc/ono
-            ls -l /usr/local/etc/ono/
-            sysrc ono_enable=YES
-            service ono configtest
-            service ono start
-            sleep 2
-            service ono status
-            child=$(cat /var/run/ono.child.pid)
-            user=$(ps -o user= -p "$child" | tr -d ' ')
-            echo "stub child pid $child runs as '$user'"
-            test "$user" = "ono"
-            # crash recovery: kill the child, daemon(8) must restart it (-R 5)
-            kill -KILL "$child"
-            sleep 8
-            newchild=$(cat /var/run/ono.child.pid)
-            echo "restarted child pid $newchild"
-            test "$newchild" != "$child"
-            ps -o user= -p "$newchild" >/dev/null
-            service ono stop
-            if service ono status; then echo "still running after stop"; exit 1; fi
-            grep -h 'stub serve' /var/log/messages || echo "(no syslog lines found for the stub)"
-            pkg delete -y ono
-            test -d /var/db/ono
-            sysrc -x ono_enable
-            pw userdel ono
-            rm -rf /var/db/ono /usr/local/etc/ono
-
-            # --- real ono package -----------------------------------------
-            if [ "$have_ono" = 1 ]; then
-              sh packaging/freebsd/build-pkg.sh -b "$CARGO_TARGET_DIR/release/ono" -o dist
-              pkg add dist/ono-*.pkg
-              sysrc ono_enable=YES
-              service ono configtest
-              service ono start
-              sleep 5
-              service ono status
-              fetch -qo - http://127.0.0.1:8787/api/v1/health
-              echo
-              service ono stop
-              pkg delete -y ono
-            else
-              echo "Skipping ono .pkg: no ono binary."
-            fi
-
-            # --- OPNsense plugin package from the upstream plugins tree ---
-            # Builds os-ono with the official Mk/plugins.mk on plain FreeBSD.
-            # This checks packaging only; it does not install on OPNsense.
-            git clone --depth 1 https://github.com/opnsense/plugins.git "$stubdir/plugins"
-            cp -R opnsense/net-mgmt/ono "$stubdir/plugins/net-mgmt/ono"
-            rm -rf "$stubdir/plugins/net-mgmt/ono/test"
-            # The plugins master branch builds "-devel" packages by default;
-            # PLUGIN_DEVEL= produces the regular os-ono package name.
-            make -C "$stubdir/plugins/net-mgmt/ono" package PLUGIN_DEVEL=
-            cp "$stubdir"/plugins/net-mgmt/ono/work/pkg/*.pkg dist/
-            for p in dist/*.pkg; do
-              echo "== $p"
-              pkg info -F "$p"
-              pkg info -l -F "$p"
-            done
-            ls -l dist
+      - name: Build, test and package in the VM
+        run: |
+          tar -C "$GITHUB_WORKSPACE" --exclude=./target -cf - . | ssh freebsd 'rm -rf /root/src && mkdir -p /root/src && tar -C /root/src -xf -'
+          ssh freebsd 'cd /root/src && sh -eu .github/scripts/freebsd-ci.sh'
+      - name: Copy the packages back
+        if: always()
+        run: |
+          mkdir -p dist
+          ssh freebsd 'cd /root/src && [ -d dist ] && tar -cf - dist || true' | tar -xf - || true
+          ls -l dist
       - name: Plugin source tarball
         run: |
           mkdir -p dist
@@ -199,3 +131,19 @@ jobs:
             dist/*.pkg
             dist/os-ono-src.tar.gz
           if-no-files-found: warn
+      # The container runs as root. The VM action keeps its downloaded images
+      # in the runner's shared actions folder, which the runner deletes before
+      # every job (of any repository): root-owned files there make every later
+      # job on that runner fail. Hand everything back, even after a failure or
+      # a cancel.
+      - name: Give the work folders back to the runner user
+        if: always()
+        run: |
+          owner="$(stat -c '%u:%g' "$GITHUB_WORKSPACE/..")"
+          chown -R "$owner" "$GITHUB_WORKSPACE" /__w/_actions /__w/_temp 2>/dev/null || true
+          # The VM tool leaves read-only folders; the runner must be able to
+          # delete their contents.
+          chmod -R u+rwX "$GITHUB_WORKSPACE" /__w/_actions /__w/_temp 2>/dev/null || true
+          chown -R "$owner" "$RUNNER_TEMP" 2>/dev/null || true
+          left=$(find /__w/_actions /__w/_temp "$GITHUB_WORKSPACE" \( ! -user "${owner%%:*}" -o \( -type d ! -perm -u+w \) \) 2>/dev/null | head -5)
+          if [ -n "$left" ]; then echo "::error::still not owned by the runner user: $left"; exit 1; fi

@@ -99,7 +99,7 @@ version: "${version}"
 origin: net-mgmt/ono
 comment: "Open Network Observatory: discovery and NetFlow v9 monitoring"
 maintainer: "optimusprimeums@gmail.com"
-www: "https://github.com/Optimusprimeums/open-network-observatory"
+www: "https://github.com/optimusprime-nn/open-network-observatory"
 prefix: "${prefix}"
 categories: [ "net-mgmt" ]
 licenselogic: "single"
@@ -113,7 +113,7 @@ web dashboard/API in a single "ono" binary. This package installs the binary,
 an rc.d script that runs it as the unprivileged "ono" account under daemon(8),
 and a sample configuration.
 
-WWW: https://github.com/Optimusprimeums/open-network-observatory
+WWW: https://github.com/optimusprime-nn/open-network-observatory
 EOD
 EOF
 

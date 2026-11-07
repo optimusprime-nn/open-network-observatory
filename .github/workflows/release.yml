@@ -13,11 +13,41 @@ permissions:
   contents: read
 
 jobs:
-  windows:
-    runs-on: windows-latest
-    timeout-minutes: 40
+  # The Windows notices are generated on Linux, so the Windows runner needs
+  # no Python.
+  notices:
+    runs-on: [self-hosted, Linux, X64, big]
+    container:
+      image: rust:1-bookworm
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+      - run: |
+          mkdir -p notices
+          python3 packaging/third_party_notices.py --target x86_64-pc-windows-msvc --out notices/THIRD-PARTY-NOTICES.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-notices
+          path: notices/THIRD-PARTY-NOTICES.txt
+      # The container runs as root and writes into the runner's work folder.
+      - name: Give the workspace back to the runner user
+        if: always()
+        run: |
+          owner="$(stat -c '%u:%g' "$GITHUB_WORKSPACE/..")"
+          chown -R "$owner" "$GITHUB_WORKSPACE"
+          chown -R "$owner" "$RUNNER_TEMP" 2>/dev/null || true
+
+  windows:
+    needs: notices
+    runs-on: [self-hosted, Windows, X64, msvc]
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust (installed for the runner user when missing)
+        run: ./.github/scripts/ensure-rust.ps1
       - name: Version check
         id: v
         shell: pwsh
@@ -29,12 +59,16 @@ jobs:
       - run: cargo +stable test --locked --workspace
       - run: cargo +stable build --locked --release -p ono
       - name: Third-party notices
-        run: python packaging/third_party_notices.py --target x86_64-pc-windows-msvc --out target/THIRD-PARTY-NOTICES.txt
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-notices
+          path: target
       - name: Installer
         shell: pwsh
         run: |
-          choco install innosetup -y --no-progress
-          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /DVersion=${{ steps.v.outputs.version }} "/DSourceExe=$PWD\target\release\ono.exe" "/Odist" packaging\windows\ono.iss
+          $iscc = ./.github/scripts/ensure-innosetup.ps1
+          & $iscc /DVersion=${{ steps.v.outputs.version }} "/DSourceExe=$PWD\target\release\ono.exe" "/Odist" packaging\windows\ono.iss
+          if ($LASTEXITCODE) { throw "ISCC failed ($LASTEXITCODE)" }
       - name: Portable zip
         shell: pwsh
         run: |
@@ -47,7 +81,9 @@ jobs:
           path: dist/*.*
 
   linux:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, big]
+    container:
+      image: rust:1-bookworm
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -63,14 +99,24 @@ jobs:
         with:
           name: linux
           path: dist/*
+      # The container runs as root and writes into the runner's work folder.
+      - name: Give the workspace back to the runner user
+        if: always()
+        run: |
+          owner="$(stat -c '%u:%g' "$GITHUB_WORKSPACE/..")"
+          chown -R "$owner" "$GITHUB_WORKSPACE"
+          chown -R "$owner" "$RUNNER_TEMP" 2>/dev/null || true
 
   publish:
     if: github.ref_type == 'tag'
     needs: [windows, linux]
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, big]
+    container:
+      image: debian:bookworm
     permissions:
       contents: write
     steps:
+      - run: apt-get update -qq && apt-get install -y -qq gh ca-certificates
       - uses: actions/download-artifact@v4
         with:
           path: dist
@@ -79,3 +125,10 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
         run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes
+      # The container runs as root and writes into the runner's work folder.
+      - name: Give the workspace back to the runner user
+        if: always()
+        run: |
+          owner="$(stat -c '%u:%g' "$GITHUB_WORKSPACE/..")"
+          chown -R "$owner" "$GITHUB_WORKSPACE"
+          chown -R "$owner" "$RUNNER_TEMP" 2>/dev/null || true
