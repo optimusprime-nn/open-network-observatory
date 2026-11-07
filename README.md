@@ -22,7 +22,7 @@ Only scan networks you administer.
 | **Traffic** | NetFlow v5 and v9, IPFIX and sFlow v5 on UDP 2055, 4739 and 6343 (any protocol on any port; templates, options, sampling, sequence diagnostics; sFlow interface counters feed interface rates), bounded receive queue, per-minute rollups, top talkers / conversations / services / protocols / exporters, raw flow search | Counters are stored unextrapolated; sampling interval shown where exporters report it |
 | **Identification** | MAC vendor (built-in table, or the full IEEE `oui.csv` placed next to the database), NetBIOS names, mDNS services, UPnP/SSDP device descriptions, SSH and HTTP banners → type, OS and model guesses | Heuristics; see [crates/ono-identify](crates/ono-identify) |
 | **Accounts** | Optional sign-in with admin and read-only viewer roles, per-user API tokens, audit log; `ono user` for console recovery | Open until the first account is created |
-| **Several sites, one dashboard** | Remote ONO collectors at branch offices report their devices and events to a central ONO over HTTPS (push, works behind NAT); per-collector tokens, central alerting for every site, an alert when a collector goes quiet, devices per collector | [docs/FEDERATION.md](docs/FEDERATION.md); tested on loopback and with two processes on one PC |
+| **Several sites, one dashboard** | Remote ONO collectors at branch offices report to a central ONO over HTTPS (push, works behind NAT): their devices and links appear in the central's device list and map, their traffic on its Traffic page (each collector or every site together, with top talkers), their events in its alerts; per-collector tokens, an alert when a collector goes quiet, links to each collector's own dashboard | [docs/FEDERATION.md](docs/FEDERATION.md); tested on loopback and with two processes on one PC |
 | **Per-site permissions** | Limit any account to some sites: it then sees only those sites' devices with their events, logs, map, traffic, checks, backups and compliance results; a limited administrator edits only their own devices | Settings → Accounts, or `ono user sites`; see docs/SECURITY.md |
 | **Single sign-on** | OpenID Connect (authentik, Keycloak, Entra ID, Okta, ...): roles from the provider's groups, accounts created at first sign-in, local accounts kept as the emergency way in | [docs/SSO.md](docs/SSO.md); tested against a fake provider on loopback, not yet against a live authentik |
 | **Directory sign-in** | Active Directory, OpenLDAP, FreeIPA and Samba accounts on the normal sign-in form, over ldaps:// or StartTLS: roles from directory groups (nested groups in AD), accounts created at first sign-in, a step-by-step test in Settings; sites from groups for directory and single sign-on accounts | [docs/LDAP.md](docs/LDAP.md); tested against a fake directory on loopback, not yet against a real one |
@@ -41,8 +41,8 @@ Only scan networks you administer.
 | **Windows** | Service install/uninstall/start/stop, Inno Setup installer with firewall rule, portable zip | Installer built in CI; see [packaging/windows](packaging/windows) |
 | **FreeBSD / OPNsense** | rc.d service, pkg build, OPNsense MVC plugin | Built in CI on FreeBSD; **not yet tested on an appliance** — [docs/OPNSENSE_FREEBSD.md](docs/OPNSENSE_FREEBSD.md) |
 
-Not yet: IPv6 sweeps (IPv6 flows are decoded), traffic from remote collectors on the central
-dashboard, Kerberos (Windows integrated) sign-in. Measured capacity on one machine is in
+Not yet: IPv6 sweeps (IPv6 flows are decoded), raw flow records from remote collectors on the
+central dashboard, Kerberos (Windows integrated) sign-in. Measured capacity on one machine is in
 [docs/BENCHMARKS.md](docs/BENCHMARKS.md); [docs/VERIFICATION.md](docs/VERIFICATION.md) lists what has
 and has not been tested.
 

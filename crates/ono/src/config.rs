@@ -45,6 +45,9 @@ pub struct Federation {
     /// Central side: minutes without a report before a collector counts
     /// as silent and an alert is raised (2-1440).
     pub silent_after_minutes: u64,
+    /// Remote side: this ONO's dashboard address, shown on the central as a
+    /// link (e.g. "https://ono.branch.example:8787"). Empty = none.
+    pub dashboard_url: String,
 }
 
 impl Default for Federation {
@@ -56,6 +59,7 @@ impl Default for Federation {
             interval_seconds: 60,
             ca_file: String::new(),
             silent_after_minutes: 5,
+            dashboard_url: String::new(),
         }
     }
 }
@@ -79,6 +83,11 @@ impl Federation {
         }
         if !(2..=1440).contains(&self.silent_after_minutes) {
             errors.push("federation.silent_after_minutes: 2-1440".into());
+        }
+        if !self.dashboard_url.trim().is_empty()
+            && let Err(e) = crate::federation::check_dashboard_url(&self.dashboard_url)
+        {
+            errors.push(format!("federation.dashboard_url: {e}"));
         }
         for (key, path) in [
             ("federation.token_file", &self.token_file),

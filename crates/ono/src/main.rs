@@ -519,7 +519,11 @@ pub(crate) fn serve(
         let rcvbuf = (cfg.netflow.receive_buffer_kb.clamp(64, 262_144) * 1024) as usize;
         let sockets: std::io::Result<Vec<UdpSocket>> = std::iter::once(bind)
             .chain(extra.iter().copied())
-            .map(|addr| bind_udp(addr, rcvbuf))
+            // Name the port that failed: it may be one of the extra ports.
+            .map(|addr| {
+                bind_udp(addr, rcvbuf)
+                    .map_err(|e| std::io::Error::new(e.kind(), format!("udp/{addr}: {e}")))
+            })
             .collect();
         let started = sockets.and_then(|sockets| {
             Collector::start_with_sockets(c, sockets, move |event| match event {
@@ -543,7 +547,7 @@ pub(crate) fn serve(
                 *collector.lock().map_err(|e| e.to_string())? = Some(c);
             }
             Err(e) => {
-                let msg = format!("NetFlow listener udp/{bind}: {e}");
+                let msg = format!("NetFlow listener {e}");
                 log::warn(&msg);
                 collector_error = Some(msg);
             }

@@ -19,9 +19,9 @@ values are Unix milliseconds (UTC). Counters are unsigned; values that were not 
 | GET | `/api/v1/sites` | `{sites:[{site, devices, up, down}], tags:[{tag, devices}]}`; `site: null` is the group without a site |
 | GET | `/api/v1/devices/{id}` | one device: addresses, MACs, services, interfaces, neighbors, traffic summary |
 | PATCH | `/api/v1/devices/{id}` | set `label`, `kind`, `notes`, `site` (`""` clears), `tags` (replaces; 1-32 chars of letters, digits, `-_.:`, at most 16, stored lower-case), `monitored` (`true`, `false` or `"auto"`), `mute_minutes` (0 unmutes) |
-| GET | `/api/v1/topology` | `{nodes:[...], edges:[...]}` for the network map |
-| GET | `/api/v1/traffic/top` | `?minutes=60&by=talkers\|conversations\|ports\|protocols\|exporters&limit=20` |
-| GET | `/api/v1/traffic/series` | `?minutes=60&device={id}` per-minute bytes/packets |
+| GET | `/api/v1/topology` | `{nodes:[...], edges:[...]}` for the network map; `?remote=true` adds the collectors' devices (negative ids, with `collector`, `collector_id`, `remote_id`, site "collector · site") and links; ignored for accounts limited to sites |
+| GET | `/api/v1/traffic/top` | `?minutes=60&by=talkers\|conversations\|ports\|protocols\|exporters&limit=20`; `&source={collector id}` gives that collector's last reported list (no exporters; `device_id` null; `reported_ms`, `window_minutes`; `minutes` ignored) |
+| GET | `/api/v1/traffic/series` | `?minutes=60&device={id}` per-minute bytes/packets; `&source=local\|all\|{collector id}` (`all` adds up this ONO and every collector; not with `device`). Other sources: 403 for accounts limited to sites, 404 for an unknown collector |
 | GET | `/api/v1/flows` | recent raw flows `?minutes=5&ip=&port=&limit=200` |
 | GET | `/api/v1/exporters` | NetFlow exporters with sequence/template health |
 | GET | `/api/v1/devices/{id}/availability` | `?days=7` state, uptime %, hourly check buckets |
@@ -48,8 +48,9 @@ values are Unix milliseconds (UTC). Counters are unsigned; values that were not 
 | POST | `/api/v1/federation/collectors` | admin of all sites: `{name, central_url?}` → `{id, token, config}`; the token is shown only here |
 | POST | `/api/v1/federation/collectors/{id}/token` | admin of all sites: a new token `{token}`; the old one stops working |
 | DELETE | `/api/v1/federation/collectors/{id}` | admin of all sites: remove the collector and its devices (its events stay) |
-| GET | `/api/v1/federation/devices` | `?collector=&q=` devices the collectors last reported, with `collector` |
-| POST | `/api/v1/federation/report` | collector token only (`Authorization: Bearer onoc_...`, never a user's): `{version, summary, devices: [{id, name, kind, ip, mac, vendor, site, status, last_seen, snmp}], events: [{id, ts, kind, severity, subject, message}]}` → `{ack, devices, events_added}`; at most 8 MiB, 20,000 devices, 1,000 events |
+| GET | `/api/v1/federation/devices` | `?collector=&q=` devices the collectors last reported, with `collector`, `collector_id` and `tags`; `q` also matches tags and the collector's name |
+| GET | `/api/v1/federation/traffic` | `?minutes=` (default 60) this ONO's total `{local: {bytes, packets, flows}}` and each collector's `collectors: [{collector_id, collector, bytes, packets, flows}]` |
+| POST | `/api/v1/federation/report` | collector token only (`Authorization: Bearer onoc_...`, never a user's): `{version, summary, devices: [{id, name, kind, ip, mac, vendor, site, status, last_seen, snmp, tags}], links: [{from, to, kind, from_port, to_port, confidence, bytes_per_s}], traffic: {series: [{t, bytes, packets, flows}], top: {minutes, talkers, conversations, ports, protocols}}, dashboard_url, events: [{id, ts, kind, severity, subject, message}]}` → `{ack, devices, events_added}`; every part but `version` optional; at most 8 MiB, 20,000 devices and links, 1,500 minutes, 1,000 events |
 | GET | `/api/v1/events` | `?limit=&since=&kind=&device=&open=true&min=warning` → `{events, open_alerts}` |
 | POST | `/api/v1/events/ack` | `{ids:[...]}`; empty list acknowledges all |
 | GET | `/api/v1/events/export` | CSV of events `?since=&min=&limit=` (default 5000) |
