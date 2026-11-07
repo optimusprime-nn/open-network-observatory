@@ -60,7 +60,7 @@ values are Unix milliseconds (UTC). Counters are unsigned; values that were not 
 | POST | `/api/v1/alerts/test` | send a test message to every configured destination; per-destination results |
 | GET | `/api/v1/logs` | syslog and trap lines `?device=&ip=&max_severity=&q=&limit=` |
 | GET | `/api/v1/overview` | inventory, traffic and alert counts, monitored devices that are down |
-| POST | `/api/v1/discovery/run` | start a discovery pass now (`{networks?:[...]}`); 202 |
+| POST | `/api/v1/discovery/run` | start a discovery pass now (`{networks?:[...]}`, IPv4 or IPv6 addresses or CIDRs inside the configured or attached networks); 202 |
 | GET | `/api/v1/discovery/status` | running/idle, progress, last run |
 | GET | `/api/v1/auth/status` | `{accounts, authenticated, user, role, via, sso, directory}` — no auth required; `sso` is `{label}` when single sign-on is on, else null; `directory` is true when directory (LDAP) sign-in is on |
 | GET | `/api/v1/auth/oidc/start` | browser: redirect to the identity provider (sets a 5-minute browser-binding cookie) |

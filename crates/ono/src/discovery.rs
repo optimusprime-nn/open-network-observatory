@@ -191,25 +191,28 @@ pub fn run_pass(
     set(status, |s| s.total = hosts.len());
     let timeout = Duration::from_millis(d.timeout_ms.max(50));
     let local: Vec<IpAddr> = net::local_addresses();
+    let scope = net::Scope::new(&networks, &d.exclude);
+    let probe = |ip: IpAddr| -> (Option<Duration>, Vec<u16>) {
+        let rtt = if icmp { net::ping(ip, timeout) } else { None };
+        let ports = d
+            .tcp_ports
+            .iter()
+            .copied()
+            .filter(|&p| TcpStream::connect_timeout(&SocketAddr::new(ip, p), timeout).is_ok())
+            .collect();
+        (rtt, ports)
+    };
     let next = AtomicUsize::new(0);
     let probed = AtomicUsize::new(0);
     let found: Mutex<Vec<HostObservation>> = Mutex::new(Vec::new());
 
-    thread::scope(|scope| {
+    thread::scope(|s| {
         for _ in 0..d.workers.clamp(1, 1024).min(hosts.len().max(1)) {
-            scope.spawn(|| {
+            s.spawn(|| {
                 while !cancel.load(Ordering::Relaxed) {
                     let i = next.fetch_add(1, Ordering::Relaxed);
                     let Some(&ip) = hosts.get(i) else { break };
-                    let rtt = if icmp { net::ping(ip, timeout) } else { None };
-                    let ports: Vec<u16> = d
-                        .tcp_ports
-                        .iter()
-                        .copied()
-                        .filter(|&p| {
-                            TcpStream::connect_timeout(&SocketAddr::new(ip, p), timeout).is_ok()
-                        })
-                        .collect();
+                    let (rtt, ports) = probe(ip);
                     let n = probed.fetch_add(1, Ordering::Relaxed) + 1;
                     set(status, |s| s.probed = n);
                     if rtt.is_none() && ports.is_empty() {
@@ -228,25 +231,15 @@ pub fn run_pass(
         }
     });
     let mut found = found.into_inner().unwrap_or_default();
+    let mut index: HashMap<IpAddr, usize> =
+        found.iter().enumerate().map(|(i, o)| (o.ip, i)).collect();
 
     // Layer 2: the neighbor cache now holds MACs for everything that answered,
     // plus hosts that ignore ICMP/TCP but still answered ARP.
     if d.arp {
         set(status, |s| s.phase = "arp".into());
-        let ranges: Vec<(u32, u32)> = networks
-            .iter()
-            .filter_map(|n| net::parse_target(n).ok())
-            .collect();
-        let in_scope = |ip: &IpAddr| match ip {
-            IpAddr::V4(v4) => ranges
-                .iter()
-                .any(|&(a, b)| (a..=b).contains(&u32::from(*v4))),
-            IpAddr::V6(_) => false,
-        };
-        let mut index: HashMap<IpAddr, usize> =
-            found.iter().enumerate().map(|(i, o)| (o.ip, i)).collect();
         for (ip, mac) in net::arp_table() {
-            if !in_scope(&ip) {
+            if !scope.contains(ip) {
                 continue;
             }
             match index.get(&ip) {
@@ -262,16 +255,51 @@ pub fn run_pass(
         }
     }
 
-    // IPv6: neighbors whose MAC belongs to a host found above (so scope still
-    // follows the configured IPv4 networks) add that device's IPv6 addresses.
+    // IPv6 neighbors (global and unique-local): those inside an IPv6 network
+    // of the scope, and those whose MAC belongs to a host found above (a
+    // dual-stack device found over IPv4). Excluded addresses stay out. New
+    // ones are probed like swept hosts.
     if d.ipv6 {
+        set(status, |s| s.phase = "ipv6".into());
         let macs: std::collections::HashSet<_> = found.iter().filter_map(|o| o.mac).collect();
+        let mut fresh = Vec::new();
         for (ip, mac) in net::ipv6_neighbors() {
-            if macs.contains(&mac) {
-                let mut o = HostObservation::new(ip, ObservationSource::LocalArp, now_ms() as u64);
-                o.mac = Some(mac);
-                found.push(o);
+            if scope.excludes(ip) || !(scope.contains(ip) || macs.contains(&mac)) {
+                continue;
             }
+            match index.get(&ip) {
+                Some(&i) => found[i].mac = Some(mac),
+                None => {
+                    let mut o =
+                        HostObservation::new(ip, ObservationSource::LocalArp, now_ms() as u64);
+                    o.mac = Some(mac);
+                    index.insert(ip, found.len());
+                    fresh.push(found.len());
+                    found.push(o);
+                }
+            }
+        }
+        let next = AtomicUsize::new(0);
+        // (index into found, round trip, open ports)
+        type Probed = (usize, Option<Duration>, Vec<u16>);
+        let results: Mutex<Vec<Probed>> = Mutex::new(Vec::new());
+        thread::scope(|s| {
+            for _ in 0..d.workers.clamp(1, 256).min(fresh.len()) {
+                s.spawn(|| {
+                    while !cancel.load(Ordering::Relaxed) {
+                        let i = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(&f) = fresh.get(i) else { break };
+                        let (rtt, ports) = probe(found[f].ip);
+                        if let Ok(mut r) = results.lock() {
+                            r.push((f, rtt, ports));
+                        }
+                    }
+                });
+            }
+        });
+        for (f, rtt, ports) in results.into_inner().unwrap_or_default() {
+            found[f].rtt_ms = rtt.map(|r| r.as_millis() as u32);
+            found[f].open_tcp_ports = ports;
         }
     }
 
@@ -286,22 +314,12 @@ pub fn run_pass(
             .unwrap_or_default();
         let oui = crate::identify::load_oui(&dir);
         let mc = crate::identify::multicast_sweep(Duration::from_millis(1500));
-        let ranges: Vec<(u32, u32)> = networks
-            .iter()
-            .filter_map(|n| net::parse_target(n).ok())
-            .collect();
-        let known: std::collections::HashSet<IpAddr> = found.iter().map(|o| o.ip).collect();
         let mut extra: Vec<IpAddr> = mc.mdns.keys().chain(mc.ssdp.keys()).copied().collect();
         extra.sort();
         extra.dedup();
         for ip in extra {
-            let in_scope = match ip {
-                IpAddr::V4(v4) => ranges
-                    .iter()
-                    .any(|&(a, b)| (a..=b).contains(&u32::from(v4))),
-                IpAddr::V6(_) => false,
-            };
-            if in_scope && !known.contains(&ip) {
+            if scope.contains(ip) && !index.contains_key(&ip) {
+                index.insert(ip, found.len());
                 found.push(HostObservation::new(
                     ip,
                     ObservationSource::Probe,
@@ -320,6 +338,12 @@ pub fn run_pass(
         s.found = found.len();
     });
     let next = AtomicUsize::new(0);
+    // A dual-stack device is asked over SNMP once, at its IPv4 address.
+    let ipv4_macs: std::collections::HashSet<_> = found
+        .iter()
+        .filter(|o| o.ip.is_ipv4())
+        .filter_map(|o| o.mac)
+        .collect();
     let cells: Vec<Mutex<&mut HostObservation>> = found.iter_mut().map(Mutex::new).collect();
     thread::scope(|scope| {
         for _ in 0..d.workers.clamp(1, 64).min(cells.len().max(1)) {
@@ -336,6 +360,7 @@ pub fn run_pass(
                     }
                     if cfg.snmp.enabled
                         && !local.contains(&o.ip)
+                        && !(o.ip.is_ipv6() && o.mac.is_some_and(|m| ipv4_macs.contains(&m)))
                         && let Some(facts) = snmp::probe(o.ip, &cfg.snmp)
                     {
                         o.vendor = o.vendor.take().or_else(|| facts.vendor.clone());
@@ -367,4 +392,43 @@ pub fn run_pass(
         s.last_error = None;
     });
     found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A pass over an IPv6 target: ::1 with a listening TCP port is found,
+    /// with the port; excluded addresses and unlisted ports are not.
+    #[test]
+    fn sweeps_an_ipv6_target_on_loopback() {
+        let listener = std::net::TcpListener::bind("[::1]:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("d.db"), Default::default()).unwrap();
+        let mut cfg = Config::default();
+        let d = &mut cfg.discovery;
+        d.networks = vec!["::1/128".into(), "::2/127".into()];
+        d.exclude = vec!["::2/128".into()];
+        d.tcp_ports = vec![port];
+        d.icmp = false;
+        d.arp = false;
+        d.ipv6 = false;
+        d.identify = false;
+        d.reverse_dns = false;
+        d.timeout_ms = 300;
+        cfg.snmp.enabled = false;
+        let status = Mutex::new(Status::default());
+        let found = run_pass(&cfg, &store, &status, &AtomicBool::new(false), Vec::new());
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].ip, "::1".parse::<IpAddr>().unwrap());
+        assert_eq!(found[0].open_tcp_ports, vec![port]);
+        let st = status.lock().unwrap().clone();
+        // ::1, and ::3 of ::2/127 (::2 excluded).
+        assert_eq!((st.total, st.probed, st.found), (2, 2, 1));
+        store.flush();
+        let devices = store.devices("", 10, 0, 600_000).unwrap();
+        assert_eq!(devices.len(), 1);
+        assert_eq!(devices[0].ip.as_deref(), Some("::1"));
+    }
 }

@@ -58,7 +58,9 @@ Retention deletes in bounded batches; a size budget prunes the oldest raw flows.
 ## Discovery (ono::discovery)
 
 Per pass: expand targets (configured or attached subnets, minus exclusions, capped), probe each
-with ICMP and TCP using a worker pool, merge the OS neighbor cache, then resolve names and query
+with ICMP and TCP using a worker pool (IPv4, and IPv6 prefixes from /112; larger IPv6 prefixes
+only set the scope), merge the OS neighbor caches (ARP, then IPv6 neighbors inside the scope or
+sharing a MAC with a host already found, which are then probed too), then resolve names and query
 SNMP in parallel, and hand all observations to the store in one job. A separate poller refreshes
 SNMP interface counters for rates.
 

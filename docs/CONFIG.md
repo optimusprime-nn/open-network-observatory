@@ -47,8 +47,8 @@ receive_buffer_kb = 4096     # UDP receive buffer per socket; the OS default (64
 
 [discovery]
 enabled = true
-networks = []               # CIDRs to sweep; empty = auto-detect attached IPv4 subnets
-exclude = []                # addresses or CIDRs never probed
+networks = []               # IPv4/IPv6 CIDRs or addresses; empty = attached subnets (IPv4 and IPv6)
+exclude = []                # addresses or CIDRs (IPv4 or IPv6) never probed or reported
 interval_minutes = 30       # 0 = only on demand ("Scan now")
 max_hosts = 4096            # refuse larger sweeps
 icmp = true                 # echo probe (falls back to TCP if not permitted)
@@ -59,7 +59,7 @@ reverse_dns = true
 arp = true                  # read the local ARP/neighbor table
 identify = true             # fingerprint hosts: MAC vendor (IEEE oui.csv in the state dir if present),
                             #   NetBIOS, mDNS, UPnP/SSDP, SSH and HTTP banners
-ipv6 = true                 # add global/ULA IPv6 addresses from the neighbor cache (by MAC)
+ipv6 = true                 # IPv6 neighbors from the neighbor cache: inside an IPv6 network, or by MAC
 
 [snmp]
 enabled = true

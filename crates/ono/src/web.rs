@@ -1209,14 +1209,14 @@ async fn discovery_run(
         } else {
             configured
         };
-        let scope: Vec<(u32, u32)> = scope
+        let scope: Vec<crate::net::Range> = scope
             .iter()
             .filter_map(|s| crate::net::parse_target(s).ok())
             .collect();
         for t in n {
-            let (a, b) =
+            let target =
                 crate::net::parse_target(t).map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))?;
-            if !scope.iter().any(|&(lo, hi)| lo <= a && b <= hi) {
+            if !scope.iter().any(|s| s.covers(&target)) {
                 return Err(ApiError(
                     StatusCode::FORBIDDEN,
                     format!(
