@@ -2,100 +2,234 @@
 
 use ono_core::inventory::Mac;
 use std::{
-    net::{IpAddr, Ipv4Addr},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr},
     time::Duration,
 };
 
-/// An IPv4 address or CIDR as an inclusive (first, last) range of u32.
-pub fn parse_target(s: &str) -> Result<(u32, u32), String> {
-    let (first, last, prefix) = parse_block(s)?;
-    // Skip network and broadcast addresses for ordinary subnets.
-    if prefix <= 30 {
-        Ok((first + 1, last - 1))
-    } else {
-        Ok((first, last))
+/// IPv6 prefixes at least this long (/112 = 65,536 addresses) are swept
+/// address by address; shorter ones (a /64 has 2^64 addresses) only set the
+/// scope for addresses learned from neighbor tables, SNMP and multicast.
+pub const MIN_SWEEP_PREFIX_V6: u8 = 112;
+
+/// An inclusive range of addresses of one family, as numbers (IPv4 in the
+/// low 32 bits).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Range {
+    pub v6: bool,
+    pub first: u128,
+    pub last: u128,
+    pub prefix: u8,
+}
+
+fn ip_num(ip: IpAddr) -> (bool, u128) {
+    match ip {
+        IpAddr::V4(v4) => (false, u128::from(u32::from(v4))),
+        // An IPv4-mapped address is the IPv4 host.
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => (false, u128::from(u32::from(v4))),
+            None => (true, u128::from(v6)),
+        },
     }
+}
+
+fn num_ip(v6: bool, n: u128) -> IpAddr {
+    if v6 {
+        IpAddr::V6(Ipv6Addr::from(n))
+    } else {
+        IpAddr::V4(Ipv4Addr::from(n as u32))
+    }
+}
+
+impl Range {
+    pub fn contains(&self, ip: IpAddr) -> bool {
+        let (v6, n) = ip_num(ip);
+        v6 == self.v6 && (self.first..=self.last).contains(&n)
+    }
+
+    /// Whether `other` lies entirely inside this range.
+    pub fn covers(&self, other: &Range) -> bool {
+        self.v6 == other.v6 && self.first <= other.first && other.last <= self.last
+    }
+
+    /// Number of addresses (saturating for a whole IPv6 /0).
+    pub fn len(&self) -> u128 {
+        (self.last - self.first).saturating_add(1)
+    }
+
+    /// Whether a discovery pass probes every address of this range: always
+    /// for IPv4, for IPv6 only from /`MIN_SWEEP_PREFIX_V6`.
+    pub fn sweepable(&self) -> bool {
+        !self.v6 || self.prefix >= MIN_SWEEP_PREFIX_V6
+    }
+}
+
+/// An IPv4 or IPv6 address or CIDR as the hosts it covers. IPv4 subnets up
+/// to /30 leave out the network and broadcast addresses, IPv6 prefixes up
+/// to /126 the subnet-router anycast address (the all-zero host).
+pub fn parse_target(s: &str) -> Result<Range, String> {
+    let mut r = parse_block(s)?;
+    let bits = if r.v6 { 128 } else { 32 };
+    if r.prefix <= bits - 2 {
+        r.first += 1;
+        if !r.v6 {
+            r.last -= 1;
+        }
+    }
+    Ok(r)
 }
 
 /// The whole address block of a CIDR (used for exclusions).
-fn parse_block(s: &str) -> Result<(u32, u32, u32), String> {
+fn parse_block(s: &str) -> Result<Range, String> {
     let s = s.trim();
     let (addr, prefix) = match s.split_once('/') {
-        Some((a, p)) => (
-            a,
-            p.parse::<u32>().map_err(|_| format!("bad prefix in {s}"))?,
-        ),
-        None => (s, 32),
+        Some((a, p)) => (a, Some(p)),
+        None => (s, None),
     };
-    let ip: Ipv4Addr = addr
+    let ip: IpAddr = addr
         .parse()
-        .map_err(|_| format!("bad IPv4 address in {s}"))?;
-    if prefix > 32 {
+        .map_err(|_| format!("bad IPv4 or IPv6 address in {s}"))?;
+    let (v6, n) = match ip {
+        IpAddr::V4(v4) => (false, u128::from(u32::from(v4))),
+        IpAddr::V6(v6) => (true, u128::from(v6)),
+    };
+    let bits: u8 = if v6 { 128 } else { 32 };
+    let prefix = match prefix {
+        Some(p) => p.parse::<u8>().map_err(|_| format!("bad prefix in {s}"))?,
+        None => bits,
+    };
+    if prefix > bits {
         return Err(format!("prefix out of range in {s}"));
     }
-    let mask = if prefix == 0 {
-        0
+    let host_bits = u32::from(bits - prefix);
+    let host_mask: u128 = if host_bits == 128 {
+        u128::MAX
     } else {
-        u32::MAX << (32 - prefix)
+        (1u128 << host_bits) - 1
     };
-    let network = u32::from(ip) & mask;
-    Ok((network, network | !mask, prefix))
+    let first = n & !host_mask;
+    Ok(Range {
+        v6,
+        first,
+        last: first | host_mask,
+        prefix,
+    })
 }
 
-/// Expand targets minus exclusions, refusing more than `max` hosts.
+/// Addresses a pass may report: inside an included range and in no
+/// excluded block.
+#[derive(Debug, Clone, Default)]
+pub struct Scope {
+    include: Vec<Range>,
+    exclude: Vec<Range>,
+}
+
+impl Scope {
+    /// Unparseable entries are skipped (the config is validated on load).
+    pub fn new(targets: &[String], exclude: &[String]) -> Self {
+        Self {
+            include: targets
+                .iter()
+                .filter_map(|t| parse_target(t).ok())
+                .collect(),
+            exclude: exclude.iter().filter_map(|e| parse_block(e).ok()).collect(),
+        }
+    }
+
+    pub fn contains(&self, ip: IpAddr) -> bool {
+        self.include.iter().any(|r| r.contains(ip)) && !self.excludes(ip)
+    }
+
+    /// Whether an exclusion covers `ip`.
+    pub fn excludes(&self, ip: IpAddr) -> bool {
+        self.exclude.iter().any(|r| r.contains(ip))
+    }
+}
+
+/// Expand targets minus exclusions, refusing more than `max` hosts. IPv6
+/// prefixes shorter than /`MIN_SWEEP_PREFIX_V6` are not expanded (they only
+/// set the scope; see [`Scope`]).
 pub fn expand(targets: &[String], exclude: &[String], max: usize) -> Result<Vec<IpAddr>, String> {
-    let excluded: Vec<(u32, u32)> = exclude
+    let excluded: Vec<Range> = exclude
         .iter()
-        .map(|e| parse_block(e).map(|(a, b, _)| (a, b)))
+        .map(|e| parse_block(e))
         .collect::<Result<_, _>>()?;
-    let mut total: u64 = 0;
-    let ranges: Vec<(u32, u32)> = targets
+    let ranges: Vec<Range> = targets
         .iter()
         .map(|t| parse_target(t))
-        .collect::<Result<_, _>>()?;
-    for &(a, b) in &ranges {
-        total += u64::from(b - a) + 1;
-    }
-    if total > max as u64 {
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .filter(Range::sweepable)
+        .collect();
+    let total: u128 = ranges.iter().map(Range::len).fold(0, u128::saturating_add);
+    if total > max as u128 {
         return Err(format!(
             "{total} addresses requested; the limit is {max} (discovery.max_hosts)"
         ));
     }
-    let mut out: Vec<u32> = ranges
+    let mut out: Vec<(bool, u128)> = ranges
         .into_iter()
-        .flat_map(|(a, b)| a..=b)
-        .filter(|ip| !excluded.iter().any(|&(a, b)| (a..=b).contains(ip)))
+        .flat_map(|r| (r.first..=r.last).map(move |n| (r.v6, n)))
+        .filter(|&(v6, n)| {
+            !excluded
+                .iter()
+                .any(|r| r.v6 == v6 && (r.first..=r.last).contains(&n))
+        })
         .collect();
     out.sort_unstable();
     out.dedup();
-    Ok(out
-        .into_iter()
-        .map(|i| IpAddr::V4(Ipv4Addr::from(i)))
-        .collect())
+    Ok(out.into_iter().map(|(v6, n)| num_ip(v6, n)).collect())
 }
 
-/// IPv4 subnets of this host's active, non-loopback interfaces. Very large
-/// subnets are narrowed to the /24 around the host address.
+/// Subnets of this host's active, non-loopback interfaces: IPv4 (very large
+/// subnets narrowed to the /24 around the host address) and global or
+/// unique-local IPv6 prefixes (scope only unless /112 or longer).
 pub fn local_subnets() -> Vec<String> {
     let mut out = Vec::new();
     for iface in if_addrs::get_if_addrs().unwrap_or_default() {
         if iface.is_loopback() {
             continue;
         }
-        if let if_addrs::IfAddr::V4(v4) = &iface.addr {
-            if v4.ip.is_link_local() {
-                continue;
+        let cidr = match &iface.addr {
+            if_addrs::IfAddr::V4(v4) => {
+                if v4.ip.is_link_local() {
+                    continue;
+                }
+                let prefix = u32::from(v4.netmask).count_ones().max(24);
+                let mask = u32::MAX << (32 - prefix);
+                let net = Ipv4Addr::from(u32::from(v4.ip) & mask);
+                format!("{net}/{prefix}")
             }
-            let prefix = u32::from(v4.netmask).count_ones().max(24);
-            let mask = u32::MAX << (32 - prefix);
-            let net = Ipv4Addr::from(u32::from(v4.ip) & mask);
-            let cidr = format!("{net}/{prefix}");
-            if !out.contains(&cidr) {
-                out.push(cidr);
+            if_addrs::IfAddr::V6(v6) => {
+                if !ipv6_routable(v6.ip) {
+                    continue;
+                }
+                // Some systems report no prefix length: assume a /64.
+                let prefix = match u128::from(v6.netmask).count_ones() {
+                    0 => 64,
+                    p => p,
+                };
+                let mask = u128::MAX << (128 - prefix);
+                let net = Ipv6Addr::from(u128::from(v6.ip) & mask);
+                format!("{net}/{prefix}")
             }
+        };
+        if !out.contains(&cidr) {
+            out.push(cidr);
         }
     }
     out
+}
+
+/// Global or unique-local: an IPv6 address that names one interface beyond
+/// its link (not link-local, multicast, loopback, unspecified or
+/// IPv4-mapped).
+pub fn ipv6_routable(ip: Ipv6Addr) -> bool {
+    let link_local = ip.segments()[0] & 0xffc0 == 0xfe80;
+    !link_local
+        && !ip.is_multicast()
+        && !ip.is_loopback()
+        && !ip.is_unspecified()
+        && ip.to_ipv4_mapped().is_none()
 }
 
 /// This host's own addresses (excluded from "remote device" logic).
@@ -185,17 +319,11 @@ pub fn parse_ipv6_neighbors(text: &str) -> Vec<(IpAddr, Mac)> {
             .iter()
             .find_map(|t| t.split('%').next()?.parse::<std::net::Ipv6Addr>().ok());
         let mac = tokens.iter().find_map(|t| t.parse::<Mac>().ok());
-        if let (Some(ip), Some(mac)) = (ip, mac) {
-            let seg = ip.segments()[0];
-            let link_local = seg & 0xffc0 == 0xfe80;
-            if !link_local
-                && !ip.is_multicast()
-                && !ip.is_loopback()
-                && !ip.is_unspecified()
-                && mac.is_unicast()
-            {
-                out.push((IpAddr::V6(ip), mac));
-            }
+        if let (Some(ip), Some(mac)) = (ip, mac)
+            && ipv6_routable(ip)
+            && mac.is_unicast()
+        {
+            out.push((IpAddr::V6(ip), mac));
         }
     }
     out.sort();
@@ -226,11 +354,63 @@ pub fn icmp_available() -> bool {
 
 #[cfg(windows)]
 mod imp {
-    use std::{net::IpAddr, time::Duration};
-    use windows_sys::Win32::NetworkManagement::IpHelper::{
-        ICMP_ECHO_REPLY, IP_OPTION_INFORMATION, IP_TTL_EXPIRED_TRANSIT, IcmpCloseHandle,
-        IcmpCreateFile, IcmpSendEcho,
+    use std::{
+        net::{IpAddr, Ipv6Addr},
+        time::Duration,
     };
+    use windows_sys::Win32::{
+        NetworkManagement::IpHelper::{
+            ICMP_ECHO_REPLY, ICMPV6_ECHO_REPLY_LH, IP_OPTION_INFORMATION, IP_TTL_EXPIRED_TRANSIT,
+            Icmp6CreateFile, Icmp6SendEcho2, IcmpCloseHandle, IcmpCreateFile, IcmpSendEcho,
+        },
+        Networking::WinSock::{AF_INET6, SOCKADDR_IN6},
+    };
+
+    /// ICMPv6 echo through the IP Helper API (no administrator rights).
+    fn ping6(ip: Ipv6Addr, timeout: Duration) -> Option<Duration> {
+        // SAFETY: plain Win32 calls; both socket addresses and the reply
+        // buffer outlive the synchronous call, the reply is read unaligned
+        // from a buffer large enough for it, and the handle is closed on
+        // every path.
+        unsafe {
+            let handle = Icmp6CreateFile();
+            if handle.is_null() || handle as isize == -1 {
+                return None;
+            }
+            let source = SOCKADDR_IN6 {
+                sin6_family: AF_INET6,
+                ..Default::default()
+            };
+            let mut dest = SOCKADDR_IN6 {
+                sin6_family: AF_INET6,
+                ..Default::default()
+            };
+            dest.sin6_addr.u.Byte = ip.octets();
+            let payload = *b"ono-discovery-01";
+            let mut reply =
+                vec![0u8; std::mem::size_of::<ICMPV6_ECHO_REPLY_LH>() + payload.len() + 64];
+            let n = Icmp6SendEcho2(
+                handle,
+                std::ptr::null_mut(),
+                None,
+                std::ptr::null(),
+                &source,
+                &dest,
+                payload.as_ptr().cast(),
+                payload.len() as u16,
+                std::ptr::null(),
+                reply.as_mut_ptr().cast(),
+                reply.len() as u32,
+                timeout.as_millis().clamp(1, u32::MAX as u128) as u32,
+            );
+            IcmpCloseHandle(handle);
+            if n == 0 {
+                return None;
+            }
+            let r = std::ptr::read_unaligned(reply.as_ptr() as *const ICMPV6_ECHO_REPLY_LH);
+            (r.Status == 0).then(|| Duration::from_millis(u64::from(r.RoundTripTime)))
+        }
+    }
 
     pub fn hop(ip: IpAddr, ttl: u8, timeout: Duration) -> Option<(IpAddr, Duration, bool)> {
         let IpAddr::V4(v4) = ip else { return None };
@@ -279,7 +459,10 @@ mod imp {
     }
 
     pub fn ping(ip: IpAddr, timeout: Duration) -> Option<Duration> {
-        let IpAddr::V4(v4) = ip else { return None };
+        let v4 = match ip {
+            IpAddr::V4(v4) => v4,
+            IpAddr::V6(v6) => return ping6(v6, timeout),
+        };
         // SAFETY: plain Win32 calls with a correctly sized reply buffer; the
         // handle is closed on every path.
         unsafe {
@@ -342,10 +525,32 @@ mod imp {
         !(sum as u16)
     }
 
+    /// ICMPv6 echo on an unprivileged datagram socket. The kernel fills in
+    /// the checksum and identifier and strips the IPv6 header.
+    fn ping6(ip: IpAddr, timeout: Duration) -> Option<Duration> {
+        let s = Socket::new(Domain::IPV6, Type::DGRAM, Some(Protocol::ICMPV6)).ok()?;
+        s.set_read_timeout(Some(timeout)).ok()?;
+        let mut pkt = vec![128u8, 0, 0, 0, 0x4f, 0x4e, 0, 1];
+        pkt.extend_from_slice(b"ono-discovery-01");
+        let start = Instant::now();
+        s.send_to(&pkt, &SocketAddr::new(ip, 0).into()).ok()?;
+        let mut buf = [std::mem::MaybeUninit::<u8>::uninit(); 1500];
+        while start.elapsed() < timeout {
+            let (n, from) = s.recv_from(&mut buf).ok()?;
+            // SAFETY: recv_from initialized the first n bytes.
+            let kind = (n > 0).then(|| unsafe { buf[0].assume_init() });
+            if from.as_socket()?.ip() == ip && kind == Some(129) {
+                return Some(start.elapsed());
+            }
+        }
+        None
+    }
     /// Unprivileged ICMP datagram socket (Linux with ping_group_range,
     /// macOS). Not available on FreeBSD without privileges.
     pub fn ping(ip: IpAddr, timeout: Duration) -> Option<Duration> {
-        let IpAddr::V4(_) = ip else { return None };
+        if ip.is_ipv6() {
+            return ping6(ip, timeout);
+        }
         let s = socket()?;
         s.set_read_timeout(Some(timeout)).ok()?;
         let mut pkt = vec![8u8, 0, 0, 0, 0x4f, 0x4e, 0, 1];
@@ -441,5 +646,65 @@ fe80::1%igb0                         00:0d:b9:aa:bb:cc     igb0 permanent R
     #[test]
     fn ping_loopback_does_not_panic() {
         let _ = ping(IpAddr::from([127, 0, 0, 1]), Duration::from_millis(500));
+    }
+
+    #[test]
+    fn ipv6_ping_of_loopback() {
+        let r = ping(IpAddr::V6(Ipv6Addr::LOCALHOST), Duration::from_millis(1000));
+        // The IP Helper API needs no privileges; elsewhere an unprivileged
+        // ICMPv6 socket may not be allowed.
+        if cfg!(windows) {
+            assert!(r.is_some(), "no ICMPv6 echo reply from ::1");
+        }
+    }
+
+    #[test]
+    fn ipv6_targets_and_scope() {
+        let r = parse_target("2001:db8::/126").unwrap();
+        assert!(r.v6 && r.sweepable());
+        // The subnet-router anycast address is left out.
+        let hosts = expand(&["2001:db8::/126".into()], &[], 10).unwrap();
+        assert_eq!(
+            hosts,
+            ["2001:db8::1", "2001:db8::2", "2001:db8::3"].map(|s| s.parse::<IpAddr>().unwrap())
+        );
+        assert_eq!(expand(&["2001:db8::5".into()], &[], 1).unwrap().len(), 1);
+        // A /112 is swept (within max_hosts), a /64 only sets the scope.
+        assert_eq!(
+            expand(&["fd00::/112".into()], &["fd00::/113".into()], 70_000)
+                .unwrap()
+                .len(),
+            32_768
+        );
+        assert!(expand(&["fd00::/112".into()], &[], 1000).is_err());
+        assert!(!parse_target("2001:db8::/64").unwrap().sweepable());
+        assert!(
+            expand(&["2001:db8::/64".into(), "10.0.0.0/30".into()], &[], 10)
+                .unwrap()
+                .iter()
+                .all(IpAddr::is_ipv4)
+        );
+        let scope = Scope::new(
+            &["10.0.0.0/24".into(), "2001:db8:1::/64".into()],
+            &["2001:db8:1::99".into()],
+        );
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        assert!(scope.contains(ip("2001:db8:1::5")));
+        assert!(scope.contains(ip("10.0.0.7")));
+        assert!(scope.contains(ip("::ffff:10.0.0.7")));
+        assert!(!scope.contains(ip("2001:db8:2::5")));
+        assert!(!scope.contains(ip("2001:db8:1::99")));
+        assert!(scope.excludes(ip("2001:db8:1::99")));
+        assert!(!scope.contains(ip("10.0.1.1")));
+        // Covering, as the run-now API checks it.
+        let net = parse_target("2001:db8:1::/64").unwrap();
+        assert!(net.covers(&parse_target("2001:db8:1::/120").unwrap()));
+        assert!(!net.covers(&parse_target("2001:db8::/48").unwrap()));
+        assert!(!net.covers(&parse_target("10.0.0.1").unwrap()));
+        assert!(parse_target("2001:db8::/129").is_err());
+        assert!(parse_target("2001:db8::zz").is_err());
+        assert!(ipv6_routable("fd00::1".parse().unwrap()));
+        assert!(!ipv6_routable("fe80::1".parse().unwrap()));
+        assert!(!ipv6_routable("::ffff:10.0.0.1".parse().unwrap()));
     }
 }

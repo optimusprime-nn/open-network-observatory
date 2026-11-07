@@ -584,7 +584,11 @@ fn discovery(
         }
         tx.execute(
             "UPDATE devices SET last_seen = MAX(last_seen, ?2), hostname = COALESCE(?3, hostname),
-                vendor = COALESCE(vendor, ?4), primary_ip = COALESCE(primary_ip, ?5)
+                vendor = COALESCE(vendor, ?4),
+                -- The first address seen, except that IPv4 replaces IPv6.
+                primary_ip = CASE WHEN primary_ip IS NULL
+                    OR (instr(primary_ip, ':') > 0 AND instr(?5, ':') = 0)
+                    THEN ?5 ELSE primary_ip END
              WHERE id = ?1",
             params![device, now, o.hostname, o.vendor, o.ip.to_string()],
         )?;

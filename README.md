@@ -16,7 +16,7 @@ Only scan networks you administer.
 
 | Area | Implemented | Notes |
 | --- | --- | --- |
-| **Discovery** | Parallel ICMP echo + TCP-connect probes of your subnets (auto-detected or configured), local ARP table, reverse DNS, scheduled and on-demand | ICMP uses `IcmpSendEcho` on Windows; on Linux/FreeBSD it needs unprivileged ICMP, otherwise TCP + ARP are used |
+| **Discovery** | Parallel ICMP echo + TCP-connect probes of your subnets (auto-detected or configured, IPv4 and IPv6), local ARP and IPv6 neighbor tables, reverse DNS, scheduled and on-demand. IPv6 prefixes from /112 are swept; a /64 is covered through neighbor tables (this computer's, and routers' over SNMP), mDNS and SSDP | ICMP uses `IcmpSendEcho` / `Icmp6SendEcho2` on Windows; on Linux/FreeBSD it needs unprivileged ICMP, otherwise TCP + ARP are used |
 | **SNMP** | v1/v2c/v3 client; system info, interfaces and counters, IP addresses, ARP tables of routers, LLDP and CDP neighbors, bridge forwarding tables | See [crates/ono-snmp](crates/ono-snmp). Tested against an in-process agent, not yet against real vendor hardware |
 | **Topology** | Links from LLDP/CDP (high confidence), switch port tables (medium), router ARP/flows (low); identity by MAC → SNMP name → address, address reuse tracked | Map prefers physical links; inferred links can be hidden |
 | **Traffic** | NetFlow v5 and v9, IPFIX and sFlow v5 on UDP 2055, 4739 and 6343 (any protocol on any port; templates, options, sampling, sequence diagnostics; sFlow interface counters feed interface rates), bounded receive queue, per-minute rollups, top talkers / conversations / services / protocols / exporters, raw flow search | Counters are stored unextrapolated; sampling interval shown where exporters report it |
@@ -41,7 +41,7 @@ Only scan networks you administer.
 | **Windows** | Service install/uninstall/start/stop, Inno Setup installer with firewall rule, portable zip | Installer built in CI; see [packaging/windows](packaging/windows) |
 | **FreeBSD / OPNsense** | rc.d service, pkg build, OPNsense MVC plugin | Built in CI on FreeBSD; **not yet tested on an appliance** — [docs/OPNSENSE_FREEBSD.md](docs/OPNSENSE_FREEBSD.md) |
 
-Not yet: IPv6 sweeps (IPv6 flows are decoded), raw flow records from remote collectors on the
+Not yet: active IPv6 probing of whole /64 prefixes (too large to sweep; hosts there are found through neighbor tables), raw flow records from remote collectors on the
 central dashboard, Kerberos (Windows integrated) sign-in. Measured capacity on one machine is in
 [docs/BENCHMARKS.md](docs/BENCHMARKS.md); [docs/VERIFICATION.md](docs/VERIFICATION.md) lists what has
 and has not been tested.
@@ -65,7 +65,8 @@ OPNsense plugin are described in [docs/OPNSENSE_FREEBSD.md](docs/OPNSENSE_FREEBS
    Reporting → NetFlow; pfSense: softflowd; Cisco, MikroTik, Juniper and others natively). The
    Exporters page has per-vendor hints and health counters.
 3. **Several subnets:** list them in Settings → Discovery; routers' ARP tables (via SNMP) also
-   reveal hosts on subnets you don't sweep.
+   reveal hosts on subnets you don't sweep. IPv6 networks work the same way: a /64 such as
+   `2001:db8:1::/64` admits the IPv6 neighbors this computer and your routers know there.
 
 ## Commands
 

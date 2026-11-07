@@ -1057,7 +1057,9 @@ impl Config {
             .chain(&self.discovery.exclude)
         {
             if crate::net::parse_target(n).is_err() {
-                errors.push(format!("discovery: not an IPv4 address or CIDR: {n}"));
+                errors.push(format!(
+                    "discovery: not an IPv4 or IPv6 address or CIDR: {n}"
+                ));
             }
         }
         if self.discovery.workers == 0 || self.discovery.workers > 1024 {
