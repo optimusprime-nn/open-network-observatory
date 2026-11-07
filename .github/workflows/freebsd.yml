@@ -89,6 +89,10 @@ jobs:
           apt-get update -qq
           DEBIAN_FRONTEND=noninteractive apt-get install -y -qq sudo git ca-certificates curl python3 openssh-client rsync zstd
           ls -l /dev/kvm 2>/dev/null || echo "no /dev/kvm: the VM runs without acceleration"
+          # The VM action writes its ssh settings under $HOME (/github/home
+          # here); ssh run as root reads /root/.ssh.
+          mkdir -p "$HOME/.ssh"
+          if [ "$HOME" != /root ]; then rm -rf /root/.ssh; ln -s "$HOME/.ssh" /root/.ssh; fi
       - uses: actions/checkout@v4
       - name: Build, test and package in a FreeBSD VM
         uses: vmactions/freebsd-vm@v1.5.9
