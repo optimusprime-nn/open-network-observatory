@@ -61,17 +61,18 @@ values are Unix milliseconds (UTC). Counters are unsigned; values that were not 
 | GET | `/api/v1/overview` | inventory, traffic and alert counts, monitored devices that are down |
 | POST | `/api/v1/discovery/run` | start a discovery pass now (`{networks?:[...]}`); 202 |
 | GET | `/api/v1/discovery/status` | running/idle, progress, last run |
-| GET | `/api/v1/auth/status` | `{accounts, authenticated, user, role, via, sso}` — no auth required; `sso` is `{label}` when single sign-on is on, else null |
+| GET | `/api/v1/auth/status` | `{accounts, authenticated, user, role, via, sso, directory}` — no auth required; `sso` is `{label}` when single sign-on is on, else null; `directory` is true when directory (LDAP) sign-in is on |
 | GET | `/api/v1/auth/oidc/start` | browser: redirect to the identity provider (sets a 5-minute browser-binding cookie) |
-| GET | `/api/v1/auth/oidc/callback` | browser: the provider returns here; on success sets the session cookie and redirects to `/#/overview`, otherwise to `/?sso=<reason>` (`nogroup`, `noaccount`, `disabled`, `denied`, `expired`, `browser`, `token`, `provider`, `config`) |
+| GET | `/api/v1/auth/oidc/callback` | browser: the provider returns here; on success sets the session cookie and redirects to `/#/overview`, otherwise to `/?sso=<reason>` (`nogroup`, `nosite`, `noaccount`, `disabled`, `denied`, `expired`, `browser`, `token`, `provider`, `config`) |
 | POST | `/api/v1/auth/setup` | `{username, password}` first administrator; only while no account exists, from this machine or with the config token |
-| POST | `/api/v1/auth/login` | `{username, password}` → session cookie (HttpOnly, SameSite=Strict); 5 failures per 5 min per IP/user → 429 |
+| POST | `/api/v1/auth/login` | `{username, password}` → session cookie (HttpOnly, SameSite=Strict); 5 failures per 5 min per IP/user → 429. With directory sign-in on, names without a local password go to the directory: 401 wrong name or password, 403 not in an allowed group or site group / disabled / no account, 503 directory unreachable; success adds `via: "directory"` |
+| POST | `/api/v1/auth/ldap/test` | admin of all sites: `{username, password}` → `{ok, steps, dn, subject, groups, role, sites, verdict}` or `{ok: false, steps, kind: credentials\|directory, error}`; checks against the saved directory settings without signing in or creating an account |
 | POST | `/api/v1/auth/logout` | end the session |
 | GET | `/api/v1/auth/me` | current principal: `{user, role, via, id, sites}`; `sites` is null for every site, or the list the account is limited to |
 | POST | `/api/v1/auth/password` | `{current, new}`; ends all of the user's sessions |
 | GET/POST | `/api/v1/auth/tokens` | list (`?all=true` for admins) / create `{name}` → token shown once |
 | DELETE | `/api/v1/auth/tokens/{id}` | revoke |
-| GET/POST | `/api/v1/users` | admin of all sites: list (each with `sites` and `sso: true` when bound to a sign-on identity) / create `{username, password, role, sites?: [..]}` |
+| GET/POST | `/api/v1/users` | admin of all sites: list (each with `sites`, `sso: true` when bound to a sign-on identity and `directory: true` when that is a directory account) / create `{username, password, role, sites?: [..]}` |
 | PATCH/DELETE | `/api/v1/users/{id}` | admin of all sites: `{role, disabled, password, sites}` (`sites`: a list limits the account, `null` removes the limit) / delete (not the last admin of all sites, not yourself) |
 
 **Site-limited accounts** (any role) get only the routes below, each narrowed to the devices at their
