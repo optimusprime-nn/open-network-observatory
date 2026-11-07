@@ -176,6 +176,7 @@ known_hosts = ""            # host keys of backed-up devices (config file only);
 
 [federation]                # report to a central ONO; see docs/FEDERATION.md
 # dashboard_url = ""        # this ONO's dashboard address, linked from the central
+# answer_flow_searches = true  # let the central search this ONO's raw flow records
 central_url = ""            # e.g. "https://central.example:8787"; empty = off (config file only)
 token = ""                  # the collector token from the central (config file only)
 token_file = ""             # or read it from this file (config file only)

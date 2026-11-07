@@ -868,7 +868,11 @@ async function traffic() {
   // Source: this ONO, every site together, or one remote collector.
   const sourceF = h('select', { hidden: true, title: 'Whose traffic', onchange: () => { store.set('ono.traffic.source', sourceF.value); bar(); loadAll(); } });
   const note = h('span', { class: 'muted' });
-  const topCard = h('div', { class: 'card' }, tabBar, tableBox), flowsCard = h('div', { class: 'card' }, h('h2', {}, 'Recent flow records', h('span', { class: 'row' }, flowIp, flowPort)), flowsBox);
+  const topCard = h('div', { class: 'card' }, tabBar, tableBox), flowsTitle = h('span', {}, 'Recent flow records');
+  // A collector's flows are searched on demand (each search asks it once).
+  const searchBtn = h('button', { hidden: true, title: 'Ask the collector for its flow records', onclick: () => loadFlows(true) }, 'Search');
+  const flowsCard = h('div', { class: 'card' }, h('h2', {}, flowsTitle, h('span', { class: 'row' }, flowIp, flowPort, searchBtn)), flowsBox);
+  let flowsShownFor = null;
   const bySource = h('div', { class: 'card', hidden: true });
   view.append(h('div', { class: 'row', style: { marginBottom: '12px' } }, minutes, sourceF, note),
     h('div', { class: 'card' }, h('h2', {}, 'Throughput'), chart), h('div', { style: { height: '16px' } }),
@@ -891,7 +895,7 @@ async function traffic() {
     if (src() === 'all') return;
     const rows = await api(`/traffic/top?by=${tab}&minutes=${minutes.value}&limit=50${remoteSrc() ? '&source=' + src() : ''}`);
     note.textContent = remoteSrc() ? (rows[0] ? `Lists: the collector's last ${rows[0].window_minutes} minutes, reported ${ago(rows[0].reported_ms)}` : 'The collector has not reported traffic lists yet') : '';
-    tableBox.replaceChildren(topTable(rows, { columns: colsFor[tab], onclick: (r) => { if (r.device_id) showDevice(r.device_id); else if (!remoteSrc() && (tab === 'conversations' || tab === 'talkers')) { flowIp.value = r.key; loadFlows(); } } }));
+    tableBox.replaceChildren(topTable(rows, { columns: colsFor[tab], onclick: (r) => { if (r.device_id) showDevice(r.device_id); else if (tab === 'conversations' || tab === 'talkers') { flowIp.value = r.key; loadFlows(true); } } }));
   }
   async function loadBySource() {
     const t = await api('/federation/traffic?minutes=' + minutes.value);
@@ -901,11 +905,21 @@ async function traffic() {
       h('tbody', {}, rows.map((r) => h('tr', { class: 'click', title: 'Show only this source', onclick: () => { sourceF.value = r.value; store.set('ono.traffic.source', r.value); bar(); loadAll(); } },
         h('td', {}, r.name), h('td', { class: 'num' }, bytes(r.bytes)), h('td', { class: 'num' }, Math.round((r.bytes / total) * 100) + '%'), h('td', { class: 'num' }, num(r.flows)), h('td', { class: 'num' }, num(r.packets)))))));
   }
-  async function loadFlows() {
+  async function loadFlows(asked) {
+    const remote = remoteSrc();
     const p = new URLSearchParams({ minutes: Math.min(Number(minutes.value), 1440), limit: 200 });
     if (flowIp.value) p.set('ip', flowIp.value.trim());
     if (flowPort.value) p.set('port', flowPort.value);
-    const rows = await api('/flows?' + p);
+    flowsShownFor = src();
+    if (remote && !asked) {
+      flowsBox.replaceChildren(empty('Search this collector', 'Raw flow records stay on the collector. Search asks it for up to 200 records of the chosen period (at most 24 hours), filtered by IP and port; every search is logged.'));
+      return;
+    }
+    let rows;
+    if (remote) {
+      flowsBox.replaceChildren(h('p', { class: 'muted' }, 'Asking the collector…'));
+      try { rows = (await api(`/federation/collectors/${src()}/flows?` + p)).rows; } catch (e) { flowsBox.replaceChildren(empty('No answer', e.message)); return; }
+    } else rows = await api('/flows?' + p);
     flowsBox.replaceChildren(rows.length ? h('table', {}, h('thead', {}, h('tr', {}, ['Received', 'Exporter', 'Source', 'Destination', 'Proto', 'Bytes', 'Packets', 'Sampling'].map((t) => h('th', {}, t)))),
       h('tbody', {}, rows.map((f) => h('tr', {}, h('td', { class: 'muted' }, new Date(f.received_ms).toLocaleTimeString()), h('td', { class: 'mono' }, f.exporter),
         h('td', { class: 'mono' }, `${f.src || '–'}${f.src_port != null ? ':' + f.src_port : ''}`), h('td', { class: 'mono' }, `${f.dst || '–'}${f.dst_port != null ? ':' + f.dst_port : ''}`),
@@ -914,11 +928,14 @@ async function traffic() {
   }
   const loadAll = async () => {
     const s = src();
-    topCard.hidden = s === 'all'; bySource.hidden = s !== 'all'; flowsCard.hidden = s !== 'local';
+    topCard.hidden = s === 'all'; bySource.hidden = s !== 'all'; flowsCard.hidden = s === 'all';
+    searchBtn.hidden = !remoteSrc();
+    flowsTitle.textContent = remoteSrc() ? 'Flow records on the collector' : 'Recent flow records';
     if (s !== 'local') note.textContent = '';
     areaChart(chart, await api('/traffic/series?minutes=' + minutes.value + (s !== 'local' ? '&source=' + s : '')), { minutes: Number(minutes.value) });
     if (s === 'all') await loadBySource(); else await loadTop();
     if (s === 'local') await loadFlows();
+    else if (remoteSrc() && flowsShownFor !== s) await loadFlows(false);
   };
   const cs = await collectorsList();
   if (cs.length) {
@@ -929,7 +946,10 @@ async function traffic() {
     sourceF.hidden = false;
   }
   minutes.addEventListener('change', loadAll);
-  let t; [flowIp, flowPort].forEach((i) => i.addEventListener('input', () => { clearTimeout(t); t = setTimeout(loadFlows, 300); }));
+  let t; [flowIp, flowPort].forEach((i) => {
+    i.addEventListener('input', () => { if (remoteSrc()) return; clearTimeout(t); t = setTimeout(loadFlows, 300); });
+    i.addEventListener('keydown', (e) => { if (e.key === 'Enter' && remoteSrc()) loadFlows(true); });
+  });
   bar();
   every(30000, loadAll);
 }

@@ -143,7 +143,7 @@ pub struct SeriesPoint {
     pub flows: i64,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, serde::Deserialize)]
 pub struct FlowRow {
     pub received_ms: i64,
     pub exporter: String,

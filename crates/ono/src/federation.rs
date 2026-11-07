@@ -453,5 +453,7 @@ pub fn spawn(
         .expect("spawn federation thread");
 }
 
+pub mod queries;
+
 #[cfg(test)]
 mod tests;
