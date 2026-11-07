@@ -17,7 +17,7 @@ use crate::{
     config::{BackupProfile, Backups, Config},
     log,
 };
-use ono_store::{BackupOutcome, BackupRow, MAX_CONFIG_BYTES, Store, now_ms};
+use ono_store::{BackupOutcome, BackupRow, CheckReason, MAX_CONFIG_BYTES, Store, now_ms};
 use serde::Serialize;
 use std::{
     io::Read,
@@ -711,14 +711,23 @@ pub fn run_and_record(
     if let Err(e) = &result {
         log::warn(format!("backup {}: {e}", job.name));
     }
-    store
+    let outcome = store
         .record_backup(
             job.id,
             result.as_deref().map_err(String::as_str),
             now_ms(),
             cfg.keep_versions,
         )
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    if matches!(outcome, BackupOutcome::Changed { .. }) {
+        // A new configuration: check it against the compliance rules.
+        if let Err(e) =
+            store.check_compliance(Some(job.id), None, CheckReason::NewVersion, now_ms())
+        {
+            log::warn(format!("compliance check of {}: {e}", job.name));
+        }
+    }
+    Ok(outcome)
 }
 
 /// Known-hosts file: configured, else next to the database.

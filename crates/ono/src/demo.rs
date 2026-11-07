@@ -516,4 +516,36 @@ snmp-server community ******** RO\nntp server 10.20.0.1\nlogging host 10.20.0.10
         let xml = "<?xml version=\"1.0\"?>\n<opnsense>\n  <system>\n    <hostname>edge-fw</hostname>\n    <domain>demo.lan</domain>\n  </system>\n  <interfaces>\n    <lan><if>igb1</if><ipaddr>10.20.0.1</ipaddr><subnet>24</subnet></lan>\n  </interfaces>\n</opnsense>\n";
         let _ = store.record_backup(id, Ok(xml), now - 2 * 86_400_000, 100);
     }
+    seed_compliance(store);
+}
+
+/// A few rules from the templates, checked against the demo backups: the
+/// core switch passes NTP and syslog and breaks the Telnet-free rule.
+fn seed_compliance(store: &Store) {
+    use ono_store::{CheckReason, NewRule};
+    for id in [
+        "ios-ntp",
+        "ios-syslog",
+        "snmp-no-rw",
+        "ios-interface-descriptions",
+        "ios-ssh-v2",
+    ] {
+        let Some(t) = crate::web_compliance::TEMPLATES.iter().find(|t| t.id == id) else {
+            continue;
+        };
+        let _ = store.create_rule(&NewRule {
+            name: t.name.into(),
+            description: t.description.into(),
+            severity: t.severity.into(),
+            kind: t.kind.into(),
+            patterns: t.patterns.iter().map(|p| p.to_string()).collect(),
+            block: t.block.map(String::from),
+            unless: t.unless.iter().map(|p| p.to_string()).collect(),
+            ignore_case: t.ignore_case,
+            scope_name: "*running-config*".into(),
+            enabled: true,
+            ..Default::default()
+        });
+    }
+    let _ = store.check_compliance(None, None, CheckReason::RuleChanged, now_ms());
 }
