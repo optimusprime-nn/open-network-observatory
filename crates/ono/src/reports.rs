@@ -107,6 +107,24 @@ fn period(r: &Report) -> String {
     format!("{} to {}", local_time(r.from_ms), local_time(r.to_ms))
 }
 
+/// A remote collector's bytes in the report period (zero when it reported none).
+fn collector_bytes(r: &Report, id: i64) -> i64 {
+    r.collector_traffic
+        .iter()
+        .find(|t| t.collector_id == id)
+        .map_or(0, |t| t.bytes)
+}
+
+/// What the remote collectors carried in the period, when there are any:
+/// " Remote collectors: 1.2 GB more."
+fn remote_traffic(r: &Report) -> String {
+    if r.collectors.is_empty() {
+        return String::new();
+    }
+    let total: i64 = r.collector_traffic.iter().map(|t| t.bytes.max(0)).sum();
+    format!(" Remote collectors: {} more.", bytes(total))
+}
+
 fn top_name(t: &ono_store::TopRow) -> String {
     match &t.label {
         Some(l) => format!("{l} ({})", t.key),
@@ -150,9 +168,10 @@ pub fn render_text(r: &Report, title: &str) -> String {
     );
     let _ = writeln!(
         o,
-        "Traffic: {} in {} flows",
+        "Traffic: {} in {} flows.{}",
         bytes(r.traffic.bytes),
-        r.traffic.flows
+        r.traffic.flows,
+        remote_traffic(r)
     );
     let worst: Vec<_> = r
         .availability
@@ -190,7 +209,12 @@ pub fn render_text(r: &Report, title: &str) -> String {
             let state = match c.last_seen_ms {
                 None => "never reported".to_string(),
                 Some(_) if c.silent => "SILENT".to_string(),
-                Some(_) => format!("{} devices, {} down", c.devices, c.down),
+                Some(_) => format!(
+                    "{} devices, {} down, {} of traffic",
+                    c.devices,
+                    c.down,
+                    bytes(collector_bytes(r, c.id))
+                ),
             };
             let _ = writeln!(o, "  {}: {state}", c.name);
         }
@@ -381,7 +405,14 @@ th{{font-weight:600;color:#3f4853;background:#f6f8fa}}.bad{{color:#b42318}}\
         o.push_str("<h2>Remote collectors</h2>");
         table(
             &mut o,
-            &["Collector", "State", "Devices", "Down", "Last report"],
+            &[
+                "Collector",
+                "State",
+                "Devices",
+                "Down",
+                "Traffic",
+                "Last report",
+            ],
             r.collectors
                 .iter()
                 .map(|c| {
@@ -394,6 +425,7 @@ th{{font-weight:600;color:#3f4853;background:#f6f8fa}}.bad{{color:#b42318}}\
                         },
                         c.devices.to_string(),
                         c.down.to_string(),
+                        bytes(collector_bytes(r, c.id)),
                         c.last_seen_ms.map(local_time).unwrap_or_default(),
                     ]
                 })
@@ -513,10 +545,11 @@ th{{font-weight:600;color:#3f4853;background:#f6f8fa}}.bad{{color:#b42318}}\
     let t = &r.traffic;
     let _ = write!(
         o,
-        "<h2>Traffic</h2><p>{} in {} packets and {} flows.</p>",
+        "<h2>Traffic</h2><p>{} in {} packets and {} flows.{}</p>",
         esc(&bytes(t.bytes)),
         t.packets,
-        t.flows
+        t.flows,
+        esc(&remote_traffic(r))
     );
     o.push_str("<h3>Top talkers</h3>");
     table(
