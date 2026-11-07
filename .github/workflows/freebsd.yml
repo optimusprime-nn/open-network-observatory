@@ -95,7 +95,8 @@ jobs:
               cargo build --locked --release --workspace
               have_ono=0
             fi
-            cargo test --locked --workspace
+            # sshd is in the base system; the backup test must not skip.
+            ONO_REQUIRE_SSHD=1 cargo test --locked --workspace
 
             # --- rc.d script and package with a stub binary --------------
             # Exercises build-pkg.sh, account creation, daemon(8) supervision,

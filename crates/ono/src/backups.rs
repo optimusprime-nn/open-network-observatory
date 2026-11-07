@@ -39,6 +39,10 @@ pub struct Preset {
     pub label: &'static str,
     pub command: &'static str,
     pub ignore: &'static [&'static str],
+    /// Commands run first in an interactive session (paging off).
+    pub setup: &'static [&'static str],
+    /// The device needs an interactive session (no one-shot commands).
+    pub shell: bool,
 }
 
 pub const PRESETS: &[Preset] = &[
@@ -54,6 +58,8 @@ pub const PRESETS: &[Preset] = &[
             "! No configuration change since last restart*",
             "ntp clock-period *",
         ],
+        setup: &["terminal length 0", "terminal width 0"],
+        shell: false,
     },
     Preset {
         name: "cisco-nxos",
@@ -64,6 +70,8 @@ pub const PRESETS: &[Preset] = &[
             "!Running configuration last done at*",
             "!Time:*",
         ],
+        setup: &["terminal length 0"],
+        shell: false,
     },
     Preset {
         name: "arista-eos",
@@ -74,48 +82,93 @@ pub const PRESETS: &[Preset] = &[
             "! device: *",
             "! Time: *",
         ],
+        setup: &["terminal length 0"],
+        shell: false,
     },
     Preset {
         name: "juniper",
         label: "Juniper Junos (set format)",
         command: "show configuration | display set | no-more",
         ignore: &["## Last commit: *", "## Last changed: *"],
+        setup: &["set cli screen-length 0"],
+        shell: false,
     },
     Preset {
         name: "mikrotik",
         label: "MikroTik RouterOS",
         command: "/export",
         ignore: &["# * by RouterOS *", "# software id = *"],
+        setup: &[],
+        shell: false,
     },
     Preset {
         name: "vyos",
         label: "VyOS / EdgeOS",
         command: "/opt/vyatta/bin/vyatta-op-cmd-wrapper show configuration commands",
         ignore: &[],
+        setup: &[],
+        shell: false,
     },
     Preset {
         name: "fortigate",
         label: "FortiGate",
         command: "show",
         ignore: &["#conf_file_ver=*"],
+        setup: &[],
+        shell: false,
     },
     Preset {
         name: "pfsense",
         label: "pfSense (config.xml over SSH)",
         command: "cat /cf/conf/config.xml",
         ignore: &[],
+        setup: &[],
+        shell: false,
     },
     Preset {
         name: "opnsense",
         label: "OPNsense (config.xml over SSH)",
         command: "cat /conf/config.xml",
         ignore: &[],
+        setup: &[],
+        shell: false,
+    },
+    Preset {
+        name: "cisco-asa",
+        label: "Cisco ASA / FTD (interactive)",
+        command: "show running-config",
+        ignore: &[
+            ": Written by *",
+            ": Saved",
+            ": Serial Number:*",
+            ": Hardware:*",
+        ],
+        setup: &["terminal pager 0"],
+        shell: true,
+    },
+    Preset {
+        name: "aruba-switch",
+        label: "HPE Aruba / ProCurve switch (interactive)",
+        command: "show running-config",
+        ignore: &["Running configuration:"],
+        setup: &["no page"],
+        shell: true,
+    },
+    Preset {
+        name: "cisco-sb",
+        label: "Cisco Small Business / Ubiquiti EdgeSwitch (interactive)",
+        command: "show running-config",
+        ignore: &[],
+        setup: &["terminal datadump", "terminal length 0"],
+        shell: true,
     },
     Preset {
         name: "linux",
         label: "Linux / Unix server (set the command)",
         command: "",
         ignore: &[],
+        setup: &[],
+        shell: false,
     },
 ];
 
@@ -290,23 +343,22 @@ pub fn ssh_command(
     p: &BackupProfile,
     target: &str,
     secret: &str,
+    shell: bool,
 ) -> Result<Command, String> {
     let port = if p.port == 0 { 22 } else { p.port };
     let (host, port) = checks::host_port(target, Some(port))?;
     if host.starts_with('-') {
         return Err(format!("{target}: not a host name"));
     }
-    let command = if p.command.is_empty() {
-        preset(&p.preset).map_or("", |x| x.command)
-    } else {
-        p.command.as_str()
-    };
+    let command = main_command(p);
     if command.is_empty() {
         return Err(format!("profile {}: no command", p.name));
     }
     let secs = timeout(p).as_secs().clamp(5, 30);
     let mut c = Command::new(program);
-    c.args(["-F", "none", "-T", "-x", "-a"]);
+    // A shell session gets a terminal (-tt: even though stdin is a pipe);
+    // a single command gets none.
+    c.args(["-F", "none", if shell { "-tt" } else { "-T" }, "-x", "-a"]);
     let mut opt = |kv: String| {
         c.arg("-o").arg(kv);
     };
@@ -343,7 +395,13 @@ pub fn ssh_command(
     }
     c.arg("-p").arg(port.to_string());
     c.arg("-l").arg(&p.username);
-    c.arg("--").arg(host).arg(command);
+    c.arg("--").arg(host);
+    if shell {
+        // The device's own CLI starts; the command is typed (session.rs).
+        c.env("TERM", "vt100");
+    } else {
+        c.arg(command);
+    }
     if !secret.is_empty() {
         let exe = std::env::current_exe().map_err(|e| format!("askpass: {e}"))?;
         c.env("SSH_ASKPASS", exe)
@@ -358,6 +416,88 @@ pub fn ssh_command(
         c.env_remove("ONO_ASKPASS_SECRET");
     }
     Ok(c)
+}
+
+/// The command that shows the configuration.
+fn main_command(p: &BackupProfile) -> &str {
+    if p.command.is_empty() {
+        preset(&p.preset).map_or("", |x| x.command)
+    } else {
+        p.command.as_str()
+    }
+}
+
+/// Run an interactive session: type the profile's commands into the
+/// device's CLI and keep the configuration command's output.
+pub fn run_session(
+    mut c: Command,
+    script: &session::Script,
+    limit: Duration,
+    max: usize,
+) -> Result<Vec<u8>, String> {
+    c.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        c.creation_flags(0x0800_0000);
+    }
+    let program = c.get_program().to_string_lossy().into_owned();
+    let mut child = c.spawn().map_err(|e| format!("{program}: {e}"))?;
+    let mut stdin = child.stdin.take().expect("piped");
+    let mut stdout = child.stdout.take().expect("piped");
+    let err = bounded_reader(child.stderr.take().expect("piped"), 16 * 1024);
+    let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(64);
+    let reader = thread::spawn(move || {
+        let mut chunk = [0u8; 16 * 1024];
+        loop {
+            match stdout.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if tx.send(chunk[..n].to_vec()).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+    let result = session::drive(&rx, &mut stdin, script, Instant::now() + limit, max);
+    drop(stdin);
+    // Give the device a moment to log out, then make sure ssh is gone.
+    let stop = Instant::now() + Duration::from_secs(5);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break Some(s),
+            Ok(None) if Instant::now() < stop => {
+                // Keep draining so the device is never blocked on output.
+                while rx.try_recv().is_ok() {}
+                thread::sleep(Duration::from_millis(50));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+        }
+    };
+    drop(rx);
+    let _ = reader.join();
+    let (stderr, _) = err.join().unwrap_or_default();
+    result.map_err(|e| {
+        let msg = String::from_utf8_lossy(&stderr);
+        let last = msg
+            .lines()
+            .map(str::trim)
+            .rfind(|l| !l.is_empty())
+            .unwrap_or("");
+        match status.and_then(|s| s.code()) {
+            Some(code) if code != 0 && !last.is_empty() => {
+                format!("{e} (ssh exited with {code}: {last})")
+            }
+            _ => e,
+        }
+    })
 }
 
 /// Read a stream into memory up to `max` bytes, draining (and counting) the
@@ -497,8 +637,28 @@ pub fn fetch(
     let secret = p.secret()?;
     let limit = timeout(p);
     let raw = match p.kind.as_str() {
+        "ssh" if p.shell() => {
+            let enable = p.enable_secret()?;
+            let script = session::Script {
+                enable: p.enable.then_some(enable.as_str()),
+                setup: if p.setup_commands.is_empty() {
+                    preset(&p.preset).map_or(&[][..], |x| x.setup).to_vec()
+                } else {
+                    p.setup_commands.iter().map(String::as_str).collect()
+                },
+                command: main_command(p),
+                prompt: (!p.prompt.is_empty()).then_some(p.prompt.as_str()),
+                secrets: vec![&secret, &enable],
+            };
+            run_session(
+                ssh_command(&cfg.ssh_program, known_hosts, p, target, &secret, true)?,
+                &script,
+                limit,
+                MAX_CONFIG_BYTES,
+            )?
+        }
         "ssh" => run_bounded(
-            ssh_command(&cfg.ssh_program, known_hosts, p, target, &secret)?,
+            ssh_command(&cfg.ssh_program, known_hosts, p, target, &secret, false)?,
             limit,
             MAX_CONFIG_BYTES,
         )?,
@@ -612,6 +772,8 @@ pub fn spawn(
         })
         .expect("spawn backup thread");
 }
+
+pub mod session;
 
 #[cfg(test)]
 mod tests;
