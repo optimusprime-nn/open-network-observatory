@@ -88,7 +88,7 @@ Windows 11 x86_64 MSVC, Ryzen 9 9900X3D, Rust 1.99.1, release build, branch `ben
 | Maintenance / size budget | Pruning limited to 1,000,000 flows per 60 s; a 64 MiB budget ended at 414 MiB; 13.4 s commit stall during the prune pass (3.5 s without pruning) |
 | Inventory | 1,000 / 5,000 synthetic devices: discovery commit 82 / 427 ms; device list 1.5 / 7.2 ms; topology 1.1 / 5.6 ms |
 | UDP receive buffer | OS default 64 KiB; 0.22% loss on 500-datagram bursts, 0 at 256 KiB (measured on the bench's own socket2 receiver; the collector cannot set SO_RCVBUF) |
-| Not measured | Real exporters or NICs, Linux/FreeBSD/OPNsense hardware, runs longer than 125 s, 30-day aggregates, disk-full, power loss |
+| Not measured | Real exporters or NICs, Linux/FreeBSD/OPNsense hardware, runs longer than 125 s, 30-day aggregates, a real full filesystem (see the crash recovery round), power loss |
 
 ## Operations round (November 5, 2026)
 
@@ -252,3 +252,16 @@ Windows 11 x86_64 MSVC, Rust 1.99.1, branch `collector-traffic-reports` on `main
 | Loopback, in process | After a remote store's report (5000 bytes of NetFlow v9): the summary report lists the collector's 5000 bytes; the text report says "Remote collectors: 5.0 KB more." and "2 devices, 0 down, 5.0 KB of traffic"; the HTML report has a Traffic column; `/metrics` has `ono_collector_traffic_bytes_last_hour` 5000 and `ono_collector_last_report_seconds` for it |
 | `ono demo` in a browser | Reports page: a "remote traffic" tile and a Traffic column for the seeded branch collector; the text report and `/metrics` show the same collector's traffic |
 | Not tested | Separate machines and a WAN; many collectors (no capacity claims) |
+
+## Crash recovery and full-database round (November 7, 2026)
+
+Windows 11 x86_64 MSVC, Rust 1.99.1, branch `storage-crash-recovery` on `main` 987792a.
+
+| Check | Result |
+| --- | --- |
+| fmt, strict Clippy (workspace, all targets), `cargo test --workspace --all-targets` | Passed on Windows three times in a row; 392 tests, 2 ignored (the manual fake identity provider and the crash test's child) |
+| Killed writer | A child process (the test binary started again) writes numbered 8-flow NetFlow v9 packets in batches of up to 7 and reports each flush; it is killed four times on one database at a different point each time. Every time: the database passes `PRAGMA integrity_check` before and after reopening; every packet reported committed is present; no packet is partly stored; raw flow count and bytes equal the minute rollups and the exporter counters. The kills landed mid-write: 20 to 77 packets beyond the last reported commit were stored, all of them whole |
+| Full database | Page count capped with `PRAGMA max_page_count` on the writer's connection after 3,200 stored flows: the next failing batch is counted (`write_errors`, `flows_failed`, "database or disk is full"), no queue drops, written + lost equals submitted; the writer then pruned the oldest raw flows (`full_prunes`), and new traffic from a new exporter was stored again while still capped; rollups kept the whole written history; the database passes the integrity check and reopens |
+| Failed batch | A new exporter's packet in a batch that fails: nothing counted as written, its flows counted as lost, no exporter row left; the same exporter's next packet is stored with its own row |
+| Found and fixed (separate commits) | `flows_written` counted flows of batches that later failed; the exporter id cache was not cleared when only the commit failed; `flush()` could return before a failed batch was counted, because the failing batch dropped its later flush waiters |
+| Not tested | Power loss; a real filesystem running out of space (the WAL cannot grow either); a crash during a schema migration |

@@ -135,6 +135,18 @@ pub fn render(app: &App) -> Result<String, String> {
         "Failed storage batches.",
         st.write_errors,
     );
+    o.one(
+        "ono_store_flows_failed_total",
+        "counter",
+        "Flow records lost because their storage batch failed (for example on a full disk).",
+        st.flows_failed,
+    );
+    o.one(
+        "ono_store_full_prunes_total",
+        "counter",
+        "Times the oldest raw flows were pruned to make room after the disk was full.",
+        st.full_prunes,
+    );
     let window = 3_600_000;
     let ov = app.store.overview(window).map_err(|e| e.to_string())?;
     o.one(
