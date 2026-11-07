@@ -35,8 +35,16 @@ pub struct ListQ {
     device: Option<i64>,
 }
 
-pub async fn list(State(app): State<Shared>, Query(q): Query<ListQ>) -> ApiResult {
-    let rows = blocking(&app, move |a| a.store.services(q.device).map_err(s)).await?;
+pub async fn list(
+    State(app): State<Shared>,
+    axum::Extension(p): axum::Extension<crate::auth::Principal>,
+    Query(q): Query<ListQ>,
+) -> ApiResult {
+    let scope = crate::scope::scope(&app, &p).await?;
+    let mut rows = blocking(&app, move |a| a.store.services(q.device).map_err(s)).await?;
+    if let Some(scope) = scope {
+        rows.retain(|r| scope.device(r.device_id));
+    }
     Ok(Json(json!(rows.iter().map(view).collect::<Vec<_>>())))
 }
 
@@ -144,9 +152,17 @@ pub async fn delete(
 }
 
 /// Run a stored check now and record the result.
-pub async fn run(State(app): State<Shared>, Path(id): Path<i64>) -> ApiResult {
+pub async fn run(
+    State(app): State<Shared>,
+    axum::Extension(p): axum::Extension<crate::auth::Principal>,
+    Path(id): Path<i64>,
+) -> ApiResult {
+    let scope = crate::scope::scope(&app, &p).await?;
     let (r, row) = blocking(&app, move |a| {
         let row = a.store.service(id).map_err(s)?.ok_or("no such check")?;
+        if scope.as_ref().is_some_and(|sc| !sc.device(row.device_id)) {
+            return Err("no such check".into());
+        }
         let r = checks::run_and_record(&a.store, &row);
         Ok((r, a.store.service(id).map_err(s)?))
     })
@@ -182,9 +198,16 @@ pub struct HistoryQ {
 
 pub async fn history(
     State(app): State<Shared>,
+    axum::Extension(p): axum::Extension<crate::auth::Principal>,
     Path(id): Path<i64>,
     Query(q): Query<HistoryQ>,
 ) -> ApiResult {
+    if let Some(scope) = crate::scope::scope(&app, &p).await? {
+        let row = blocking(&app, move |a| a.store.service(id).map_err(s)).await?;
+        if !row.is_some_and(|r| scope.device(r.device_id)) {
+            return Err(crate::scope::not_found("check"));
+        }
+    }
     let days = q.days.unwrap_or(7);
     let points = blocking(&app, move |a| a.store.service_history(id, days).map_err(s)).await?;
     Ok(Json(json!({ "points": points })))

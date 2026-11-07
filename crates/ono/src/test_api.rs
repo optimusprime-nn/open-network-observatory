@@ -95,6 +95,11 @@ pub fn call(method: &str, url: &str, token: &str, body: Option<Value>) -> (u16, 
     let res = match (method, body) {
         ("GET", _) => agent.get(url).header("Authorization", &auth).call(),
         ("DELETE", _) => agent.delete(url).header("Authorization", &auth).call(),
+        ("PATCH", Some(b)) => agent
+            .patch(url)
+            .header("Authorization", &auth)
+            .header("Content-Type", "application/json")
+            .send(b.to_string()),
         ("PUT", Some(b)) => agent
             .put(url)
             .header("Authorization", &auth)

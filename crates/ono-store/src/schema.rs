@@ -393,6 +393,13 @@ CREATE TABLE compliance_results(
 CREATE INDEX compliance_results_backup ON compliance_results(backup_id);
 "#,
     ),
+    (
+        9,
+        r#"
+-- Per-site permissions: the sites a user may see, one per line; NULL = all.
+ALTER TABLE users ADD COLUMN sites TEXT;
+"#,
+    ),
 ];
 
 /// FNV-1a: stable across Rust versions, enough to detect edits.

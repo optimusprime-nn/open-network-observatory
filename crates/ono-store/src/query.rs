@@ -11,6 +11,8 @@ pub struct DeviceFilter<'a> {
     pub q: &'a str,
     pub site: Option<&'a str>,
     pub tag: Option<&'a str>,
+    /// Only devices at one of these sites (a site-limited user).
+    pub sites: Option<&'a [String]>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -344,11 +346,14 @@ impl Store {
                     OR EXISTS (SELECT 1 FROM addresses a WHERE a.device_id = d.id AND a.ip LIKE ?1))
                  AND (?4 IS NULL OR (?4 = '' AND d.site IS NULL) OR d.site = ?4 COLLATE NOCASE)
                  AND (?5 IS NULL OR d.tags LIKE ?5)
+                 AND {}
                  ORDER BY CASE d.kind WHEN 'router' THEN 0 WHEN 'firewall' THEN 0 WHEN 'switch' THEN 1
                     WHEN 'access_point' THEN 2 WHEN 'server' THEN 3 ELSE 4 END, d.primary_ip, d.id
-                 LIMIT ?2 OFFSET ?3"
+                 LIMIT ?2 OFFSET ?3",
+                crate::groups::site_in("?6", "d.site")
             ))?;
-            st.query_map(params![pattern, limit.clamp(1, 5000), offset.max(0), site, tag], |r| summary(r, online_after))?
+            let sites = crate::site_param(f.sites);
+            st.query_map(params![pattern, limit.clamp(1, 5000), offset.max(0), site, tag, sites], |r| summary(r, online_after))?
                 .collect()
         })
     }

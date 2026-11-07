@@ -430,7 +430,18 @@ async fn stats(State(app): State<Shared>) -> ApiResult {
     })))
 }
 
-async fn overview(State(app): State<Shared>) -> ApiResult {
+async fn overview(
+    State(app): State<Shared>,
+    axum::Extension(who): axum::Extension<crate::auth::Principal>,
+) -> ApiResult {
+    if let Some(sites) = who.sites.clone() {
+        let v = blocking(&app, move |a| {
+            let scope = a.store.site_scope(&sites).map_err(s)?;
+            crate::scope::overview(a, &sites, &scope)
+        })
+        .await?;
+        return Ok(Json(v));
+    }
     let w = app.online_window_ms();
     let v = blocking(&app, move |a| {
         let down = a
@@ -471,7 +482,13 @@ async fn overview(State(app): State<Shared>) -> ApiResult {
     Ok(Json(v))
 }
 
-async fn device(State(app): State<Shared>, Path(id): Path<i64>) -> ApiResult {
+async fn device(
+    State(app): State<Shared>,
+    axum::Extension(who): axum::Extension<crate::auth::Principal>,
+    Path(id): Path<i64>,
+) -> ApiResult {
+    let scope = crate::scope::scope(&app, &who).await?;
+    crate::scope::require_device(&scope, Some(id), "device")?;
     let w = app.online_window_ms();
     match blocking(&app, move |a| a.store.device(id, w).map_err(s)).await? {
         Some(d) => Ok(Json(json!(d))),
@@ -496,9 +513,21 @@ struct DevicePatch {
 
 async fn patch_device(
     State(app): State<Shared>,
+    axum::Extension(who): axum::Extension<crate::auth::Principal>,
     Path(id): Path<i64>,
     Json(p): Json<DevicePatch>,
 ) -> ApiResult {
+    let scope = crate::scope::scope(&app, &who).await?;
+    crate::scope::require_device(&scope, Some(id), "device")?;
+    if let Some(site) = &p.site
+        && who.sites.is_some()
+        && (site.trim().is_empty() || !crate::scope::may_assign_site(&who, site))
+    {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "you can only move devices to one of your sites".into(),
+        ));
+    }
     let monitored = match &p.monitored {
         None => None,
         Some(Value::Bool(b)) => Some(Some(*b)),
@@ -556,8 +585,30 @@ fn parse_ip(s: &str) -> Result<std::net::IpAddr, ApiError> {
         .map_err(|_| ApiError(StatusCode::BAD_REQUEST, format!("not an IP address: {s}")))
 }
 
-async fn tool_ping(State(app): State<Shared>, Json(b): Json<TargetBody>) -> ApiResult {
+/// Site-limited users may only reach their own devices' addresses.
+async fn reachable(
+    app: &Shared,
+    who: &crate::auth::Principal,
+    ip: std::net::IpAddr,
+) -> Result<(), ApiError> {
+    if let Some(scope) = crate::scope::scope(app, who).await?
+        && !scope.ip(Some(&ip.to_string()))
+    {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "you can only reach the devices at your sites".into(),
+        ));
+    }
+    Ok(())
+}
+
+async fn tool_ping(
+    State(app): State<Shared>,
+    axum::Extension(who): axum::Extension<crate::auth::Principal>,
+    Json(b): Json<TargetBody>,
+) -> ApiResult {
     let ip = parse_ip(&b.ip)?;
+    reachable(&app, &who, ip).await?;
     let r = blocking(&app, move |_| {
         Ok(crate::tools::ping(ip, b.count.unwrap_or(4), &[]))
     })
@@ -565,13 +616,24 @@ async fn tool_ping(State(app): State<Shared>, Json(b): Json<TargetBody>) -> ApiR
     Ok(Json(json!(r)))
 }
 
-async fn tool_traceroute(State(app): State<Shared>, Json(b): Json<TargetBody>) -> ApiResult {
+async fn tool_traceroute(
+    State(app): State<Shared>,
+    axum::Extension(who): axum::Extension<crate::auth::Principal>,
+    Json(b): Json<TargetBody>,
+) -> ApiResult {
     let ip = parse_ip(&b.ip)?;
+    reachable(&app, &who, ip).await?;
     let hops = blocking(&app, move |_| crate::tools::traceroute(ip)).await?;
     Ok(Json(json!({ "hops": hops })))
 }
 
-async fn wake(State(app): State<Shared>, Path(id): Path<i64>) -> ApiResult {
+async fn wake(
+    State(app): State<Shared>,
+    axum::Extension(who): axum::Extension<crate::auth::Principal>,
+    Path(id): Path<i64>,
+) -> ApiResult {
+    let scope = crate::scope::scope(&app, &who).await?;
+    crate::scope::require_device(&scope, Some(id), "device")?;
     let sent = blocking(&app, move |a| {
         let d = a.store.device(id, 1).map_err(s)?.ok_or("no such device")?;
         let mac: ono_core::inventory::Mac = d
@@ -595,9 +657,12 @@ struct ScanBody {
 
 async fn scan_device(
     State(app): State<Shared>,
+    axum::Extension(who): axum::Extension<crate::auth::Principal>,
     Path(id): Path<i64>,
     body: Option<Json<ScanBody>>,
 ) -> ApiResult {
+    let scope = crate::scope::scope(&app, &who).await?;
+    crate::scope::require_device(&scope, Some(id), "device")?;
     let range = body.and_then(|b| b.0.range).unwrap_or_else(|| "top".into());
     let open = blocking(&app, move |a| {
         let d = a.store.device(id, 1).map_err(s)?.ok_or("no such device")?;
@@ -632,9 +697,12 @@ struct AvailQ {
 
 async fn availability(
     State(app): State<Shared>,
+    axum::Extension(who): axum::Extension<crate::auth::Principal>,
     Path(id): Path<i64>,
     Query(q): Query<AvailQ>,
 ) -> ApiResult {
+    let scope = crate::scope::scope(&app, &who).await?;
+    crate::scope::require_device(&scope, Some(id), "device")?;
     let v = blocking(&app, move |a| {
         a.store.availability(id, q.days.unwrap_or(7)).map_err(s)
     })
@@ -652,7 +720,11 @@ struct EventsQ {
     min: Option<String>,
 }
 
-async fn events(State(app): State<Shared>, Query(q): Query<EventsQ>) -> ApiResult {
+async fn events(
+    State(app): State<Shared>,
+    axum::Extension(who): axum::Extension<crate::auth::Principal>,
+    Query(q): Query<EventsQ>,
+) -> ApiResult {
     let query = ono_store::EventQuery {
         since_ms: q.since,
         device_id: q.device,
@@ -660,12 +732,25 @@ async fn events(State(app): State<Shared>, Query(q): Query<EventsQ>) -> ApiResul
         unacknowledged: q.open.unwrap_or(false),
         min_severity: q.min.as_deref().and_then(ono_store::Severity::parse),
         limit: q.limit.unwrap_or(200),
+        sites: who.sites.clone(),
     };
+    let sites = who.sites.clone();
     let (rows, open) = blocking(&app, move |a| {
-        Ok((
-            a.store.events(&query).map_err(s)?,
-            a.store.open_alerts().map_err(s)?,
-        ))
+        let open = match sites {
+            None => a.store.open_alerts().map_err(s)?,
+            Some(sites) => a
+                .store
+                .events(&ono_store::EventQuery {
+                    unacknowledged: true,
+                    min_severity: Some(ono_store::Severity::Warning),
+                    limit: 5000,
+                    sites: Some(sites),
+                    ..Default::default()
+                })
+                .map_err(s)?
+                .len() as i64,
+        };
+        Ok((a.store.events(&query).map_err(s)?, open))
     })
     .await?;
     Ok(Json(json!({ "events": rows, "open_alerts": open })))
@@ -680,13 +765,18 @@ struct LogsQ {
     limit: Option<i64>,
 }
 
-async fn logs(State(app): State<Shared>, Query(q): Query<LogsQ>) -> ApiResult {
+async fn logs(
+    State(app): State<Shared>,
+    axum::Extension(who): axum::Extension<crate::auth::Principal>,
+    Query(q): Query<LogsQ>,
+) -> ApiResult {
     let query = ono_store::LogQuery {
         device_id: q.device,
         source_ip: q.ip.filter(|i| !i.is_empty()),
         max_severity: q.max_severity,
         text: q.q,
         limit: q.limit.unwrap_or(300),
+        sites: who.sites.clone(),
     };
     let rows = blocking(&app, move |a| a.store.logs(&query).map_err(s)).await?;
     Ok(Json(json!(rows)))
@@ -698,8 +788,36 @@ struct AckBody {
     ids: Vec<i64>,
 }
 
-async fn ack_events(State(app): State<Shared>, Json(b): Json<AckBody>) -> ApiResult {
-    let n = blocking(&app, move |a| a.store.ack_events(&b.ids).map_err(s)).await?;
+async fn ack_events(
+    State(app): State<Shared>,
+    axum::Extension(who): axum::Extension<crate::auth::Principal>,
+    Json(b): Json<AckBody>,
+) -> ApiResult {
+    let sites = who.sites.clone();
+    let n = blocking(&app, move |a| {
+        let Some(sites) = sites else {
+            return a.store.ack_events(&b.ids).map_err(s);
+        };
+        // Only the user's own open events; an empty list means all of them.
+        let open: Vec<i64> = a
+            .store
+            .events(&ono_store::EventQuery {
+                unacknowledged: true,
+                limit: 5000,
+                sites: Some(sites),
+                ..Default::default()
+            })
+            .map_err(s)?
+            .into_iter()
+            .map(|e| e.id)
+            .filter(|id| b.ids.is_empty() || b.ids.contains(id))
+            .collect();
+        if open.is_empty() {
+            return Ok(0);
+        }
+        a.store.ack_events(&open).map_err(s)
+    })
+    .await?;
     Ok(Json(json!({ "acknowledged": n })))
 }
 
@@ -752,6 +870,8 @@ async fn delete_device(
     axum::Extension(p): axum::Extension<crate::auth::Principal>,
     Path(id): Path<i64>,
 ) -> ApiResult {
+    let scope = crate::scope::scope(&app, &p).await?;
+    crate::scope::require_device(&scope, Some(id), "device")?;
     let ok = blocking(&app, move |a| a.store.delete_device(id).map_err(s)).await?;
     if ok {
         app.store
@@ -765,10 +885,22 @@ struct TopoQ {
     minutes: Option<i64>,
 }
 
-async fn topology(State(app): State<Shared>, Query(q): Query<TopoQ>) -> ApiResult {
+async fn topology(
+    State(app): State<Shared>,
+    axum::Extension(who): axum::Extension<crate::auth::Principal>,
+    Query(q): Query<TopoQ>,
+) -> ApiResult {
     let w = app.online_window_ms();
+    let scope = crate::scope::scope(&app, &who).await?;
     let v = blocking(&app, move |a| {
-        a.store.topology(w, q.minutes.unwrap_or(5)).map_err(s)
+        let mut t = a.store.topology(w, q.minutes.unwrap_or(5)).map_err(s)?;
+        if let Some(scope) = scope {
+            // Their devices and the links between them; no outside node.
+            t.nodes.retain(|n| scope.devices.contains(&n.id));
+            t.edges
+                .retain(|e| scope.devices.contains(&e.from) && scope.devices.contains(&e.to));
+        }
+        Ok(t)
     })
     .await?;
     Ok(Json(json!(v)))
@@ -781,17 +913,38 @@ struct TopQ {
     limit: Option<i64>,
 }
 
-async fn top(State(app): State<Shared>, Query(q): Query<TopQ>) -> ApiResult {
+async fn top(
+    State(app): State<Shared>,
+    axum::Extension(who): axum::Extension<crate::auth::Principal>,
+    Query(q): Query<TopQ>,
+) -> ApiResult {
     let by = TopBy::parse(q.by.as_deref().unwrap_or("talkers")).ok_or_else(|| {
         ApiError(
             StatusCode::BAD_REQUEST,
             "by must be talkers|conversations|ports|protocols|exporters".into(),
         )
     })?;
+    let scope = crate::scope::scope(&app, &who).await?;
     let v = blocking(&app, move |a| {
-        a.store
-            .top(by, q.minutes.unwrap_or(60), q.limit.unwrap_or(20))
-            .map_err(s)
+        let limit = q.limit.unwrap_or(20).clamp(1, 1000);
+        let Some(scope) = scope else {
+            return a.store.top(by, q.minutes.unwrap_or(60), limit).map_err(s);
+        };
+        // Rows that involve the user's devices, from a wider ranking.
+        // Port, protocol and exporter totals cover all traffic, so a
+        // site-limited user gets none.
+        if !matches!(by, TopBy::Talkers | TopBy::Conversations) {
+            return Ok(Vec::new());
+        }
+        let mut rows = a
+            .store
+            .top(by, q.minutes.unwrap_or(60), (limit * 20).min(5000))
+            .map_err(s)?;
+        rows.retain(|r| {
+            scope.device(r.device_id) || scope.ip(Some(&r.key)) || scope.ip(r.peer.as_deref())
+        });
+        rows.truncate(limit as usize);
+        Ok(rows)
     })
     .await?;
     Ok(Json(json!(v)))
@@ -803,9 +956,41 @@ struct SeriesQ {
     device: Option<i64>,
 }
 
-async fn series(State(app): State<Shared>, Query(q): Query<SeriesQ>) -> ApiResult {
+async fn series(
+    State(app): State<Shared>,
+    axum::Extension(who): axum::Extension<crate::auth::Principal>,
+    Query(q): Query<SeriesQ>,
+) -> ApiResult {
+    let scope = crate::scope::scope(&app, &who).await?;
+    if q.device.is_some() {
+        crate::scope::require_device(&scope, q.device, "device")?;
+    }
     let v = blocking(&app, move |a| {
-        a.store.series(q.minutes.unwrap_or(60), q.device).map_err(s)
+        let minutes = q.minutes.unwrap_or(60);
+        match (scope, q.device) {
+            (Some(scope), None) => {
+                // The sum over the user's devices.
+                let mut ids: Vec<i64> = scope.devices.into_iter().collect();
+                ids.sort_unstable();
+                ids.truncate(500);
+                let mut sum: Vec<ono_store::SeriesPoint> = Vec::new();
+                for id in ids {
+                    for p in a.store.series(minutes, Some(id)).map_err(s)? {
+                        match sum.iter_mut().find(|x| x.t == p.t) {
+                            Some(x) => {
+                                x.bytes += p.bytes;
+                                x.packets += p.packets;
+                                x.flows += p.flows;
+                            }
+                            None => sum.push(p),
+                        }
+                    }
+                }
+                sum.sort_by_key(|p| p.t);
+                Ok(sum)
+            }
+            (_, device) => a.store.series(minutes, device).map_err(s),
+        }
     })
     .await?;
     Ok(Json(json!(v)))
@@ -819,17 +1004,34 @@ struct FlowsQ {
     limit: Option<i64>,
 }
 
-async fn flows(State(app): State<Shared>, Query(q): Query<FlowsQ>) -> ApiResult {
+async fn flows(
+    State(app): State<Shared>,
+    axum::Extension(who): axum::Extension<crate::auth::Principal>,
+    Query(q): Query<FlowsQ>,
+) -> ApiResult {
+    let scope = crate::scope::scope(&app, &who).await?;
     let v = blocking(&app, move |a| {
         let ip = q.ip.filter(|i| !i.is_empty());
-        a.store
+        let limit = q.limit.unwrap_or(200).clamp(1, 5000);
+        let Some(scope) = scope else {
+            return a
+                .store
+                .flows(q.minutes.unwrap_or(5), ip.as_deref(), q.port, limit)
+                .map_err(s);
+        };
+        // Flows to or from the user's devices, from a wider window.
+        let mut rows = a
+            .store
             .flows(
                 q.minutes.unwrap_or(5),
                 ip.as_deref(),
                 q.port,
-                q.limit.unwrap_or(200),
+                (limit * 20).min(20_000),
             )
-            .map_err(s)
+            .map_err(s)?;
+        rows.retain(|f| scope.ip(f.src.as_deref()) || scope.ip(f.dst.as_deref()));
+        rows.truncate(limit as usize);
+        Ok(rows)
     })
     .await?;
     Ok(Json(json!(v)))

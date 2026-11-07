@@ -15,6 +15,7 @@ mod monitor;
 mod net;
 mod oidc;
 mod reports;
+mod scope;
 #[cfg(windows)]
 mod service;
 mod snmp;
@@ -190,6 +191,12 @@ enum UserAction {
     List,
     Delete {
         name: String,
+    },
+    /// Limit an account to some sites (it then sees only their devices);
+    /// with no sites, remove the limit
+    Sites {
+        name: String,
+        sites: Vec<String>,
     },
 }
 
@@ -395,12 +402,40 @@ fn user_cmd(config_path: &std::path::Path, action: UserAction) -> Result<(), Str
         UserAction::List => {
             for u in store.users().map_err(|e| e.to_string())? {
                 println!(
-                    "{:<24} {:<7} {}",
+                    "{:<24} {:<7} {:<9} {}",
                     u.username,
                     u.role,
-                    if u.disabled { "disabled" } else { "" }
+                    if u.disabled { "disabled" } else { "" },
+                    u.sites.map_or_else(
+                        || "all sites".to_string(),
+                        |s| format!("sites: {}", s.join(" | "))
+                    )
                 );
             }
+        }
+        UserAction::Sites { name, sites } => {
+            let u = find(&name)?;
+            if !sites.is_empty()
+                && u.role == "admin"
+                && !u.disabled
+                && u.sites.is_none()
+                && store.admin_count().map_err(|e| e.to_string())? <= 1
+            {
+                return Err(format!(
+                    "{name} is the last administrator of all sites; create another first"
+                ));
+            }
+            let list = (!sites.is_empty()).then_some(sites.as_slice());
+            store
+                .set_user_sites(u.id, list)
+                .map_err(|e| e.to_string())?;
+            let what = if sites.is_empty() {
+                "all sites".to_string()
+            } else {
+                sites.join(" | ")
+            };
+            store.audit("cli", "user_updated", &format!("{name} sites={what}"), None);
+            println!("{name}: {what}");
         }
         UserAction::Delete { name } => {
             let u = find(&name)?;
