@@ -337,6 +337,23 @@ fn sflow_counters(tx: &Transaction, p: &Packet, now: i64, util_pct: u64) -> rusq
     Ok(())
 }
 
+/// Whether an address an SNMP agent reports can identify one host: not
+/// loopback, unspecified, multicast or broadcast, and for IPv6 not
+/// link-local (fe80::/10 repeats on every link).
+fn names_one_host(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            !v4.is_loopback() && !v4.is_unspecified() && !v4.is_multicast() && !v4.is_broadcast()
+        }
+        IpAddr::V6(v6) => {
+            v6.segments()[0] & 0xffc0 != 0xfe80
+                && !v6.is_loopback()
+                && !v6.is_unspecified()
+                && !v6.is_multicast()
+        }
+    }
+}
+
 fn source_name(s: ObservationSource) -> &'static str {
     match s {
         ObservationSource::Probe => "probe",
@@ -651,14 +668,14 @@ fn snmp(
         }
     }
     for &a in &s.addresses {
-        if a != ip && !a.is_loopback() {
+        if a != ip && names_one_host(a) {
             attach_address(tx, device, a, None, None, ObservationSource::Snmp, now)?;
         }
     }
 
     // ARP table: every host this device has talked to at layer 2.
     for &(host_ip, host_mac) in &s.arp {
-        if !host_mac.is_unicast() || host_ip.is_loopback() {
+        if !host_mac.is_unicast() || !names_one_host(host_ip) {
             continue;
         }
         let host = resolve(tx, Some(host_ip), Some(host_mac), None, now)?;
