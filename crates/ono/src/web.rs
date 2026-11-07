@@ -43,6 +43,8 @@ pub struct App {
     pub limiter: crate::auth::Limiter,
     /// Single sign-on flows in progress.
     pub oidc: crate::oidc::Flows,
+    /// Host keys of backed-up devices.
+    pub known_hosts: PathBuf,
 }
 
 /// Host names the server answers to: loopback, the listen address (or every
@@ -211,6 +213,27 @@ pub fn router(app: Shared) -> Router {
         )
         .route("/services/{id}/run", post(crate::web_services::run))
         .route("/services/{id}/history", get(crate::web_services::history))
+        .route(
+            "/config-backups",
+            get(crate::web_backups::list).post(crate::web_backups::create),
+        )
+        .route(
+            "/config-backups/{id}",
+            axum::routing::put(crate::web_backups::update).delete(crate::web_backups::delete),
+        )
+        .route("/config-backups/{id}/run", post(crate::web_backups::run))
+        .route(
+            "/config-backups/{id}/versions",
+            get(crate::web_backups::versions),
+        )
+        .route(
+            "/config-backups/versions/{vid}",
+            get(crate::web_backups::version),
+        )
+        .route(
+            "/config-backups/versions/{vid}/diff",
+            get(crate::web_backups::diff),
+        )
         .route("/topology", get(topology))
         .route("/traffic/top", get(top))
         .route("/traffic/series", get(series))
@@ -423,15 +446,17 @@ async fn overview(State(app): State<Shared>) -> ApiResult {
             down,
             a.store.service_counts(14 * 86_400_000).map_err(s)?,
             services_down,
+            a.store.backup_counts(86_400_000).map_err(s)?,
         ))
     })
     .await?;
-    let (v, open, down, svc, services_down) = (v.0, v.1, v.2, v.3, v.4);
+    let (v, open, down, svc, services_down, bk) = (v.0, v.1, v.2, v.3, v.4, v.5);
     let mut v = json!(v);
     v["open_alerts"] = json!(open);
     v["down"] = json!(down);
     v["services"] = json!({ "total": svc.0, "down": svc.1, "certs_expiring": svc.2 });
     v["services_down"] = json!(services_down);
+    v["config_backups"] = json!({ "total": bk.0, "failing": bk.1, "changed_24h": bk.2 });
     Ok(Json(v))
 }
 
@@ -894,6 +919,17 @@ async fn put_config(
             &current.oidc.client_secret_file,
             &new.oidc.client_secret_file,
         ),
+        // A program the service runs, and where it trusts host keys.
+        (
+            "backups.ssh_program",
+            &current.backups.ssh_program,
+            &new.backups.ssh_program,
+        ),
+        (
+            "backups.known_hosts",
+            &current.backups.known_hosts,
+            &new.backups.known_hosts,
+        ),
     ] {
         if old != now {
             return Err(ApiError(
@@ -901,6 +937,14 @@ async fn put_config(
                 format!("{key} can only be changed in the config file"),
             ));
         }
+    }
+    // Backup profiles hold credentials, key and password file paths and
+    // commands run on devices.
+    if new.backups.profiles != current.backups.profiles {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "backups.profiles can only be changed in the config file".into(),
+        ));
     }
     new.save(&app.config_path)
         .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e))?;

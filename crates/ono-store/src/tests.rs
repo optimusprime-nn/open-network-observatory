@@ -1195,3 +1195,130 @@ fn service_checks_state_history_and_events() {
     assert!(s.service_history(id, 1).unwrap().is_empty());
     assert_eq!(s.services(None).unwrap().len(), 1);
 }
+
+#[test]
+fn config_backups_versions_events_and_retention() {
+    let (_d, s) = open();
+    s.import_devices(&[ImportRow {
+        ip: ip("10.0.0.2"),
+        label: Some("core-sw".into()),
+        kind: None,
+        site: None,
+        tags: None,
+        notes: None,
+        monitored: None,
+    }])
+    .unwrap();
+    let dev = s.devices("", 10, 0, 3_600_000).unwrap()[0].id;
+    let new = NewBackup {
+        device_id: Some(dev),
+        name: "running-config".into(),
+        profile: "cisco".into(),
+        target: "10.0.0.2".into(),
+        interval_hours: 24,
+        enabled: true,
+    };
+    for bad in [
+        NewBackup {
+            name: "".into(),
+            ..new.clone()
+        },
+        NewBackup {
+            interval_hours: 0,
+            ..new.clone()
+        },
+        NewBackup {
+            device_id: Some(999),
+            ..new.clone()
+        },
+    ] {
+        assert!(s.create_backup(&bad).is_err(), "{bad:?}");
+    }
+    let id = s.create_backup(&new).unwrap();
+    assert_eq!(s.due_backups(now_ms()).unwrap().len(), 1);
+    let t0 = now_ms();
+    let v1 = "hostname core-sw\ninterface Gi0/1\n shutdown\nend\n";
+    assert_eq!(
+        s.record_backup(id, Ok(v1), t0, 3).unwrap(),
+        BackupOutcome::Changed {
+            version: s.backup(id).unwrap().unwrap().latest_version.unwrap(),
+            first: true
+        }
+    );
+    // Unchanged: no new version, last seen moves.
+    assert!(matches!(
+        s.record_backup(id, Ok(v1), t0 + 1000, 3).unwrap(),
+        BackupOutcome::Unchanged { .. }
+    ));
+    let vs = s.config_versions(id).unwrap();
+    assert_eq!(vs.len(), 1);
+    assert_eq!((vs[0].taken_ms, vs[0].last_seen_ms), (t0, t0 + 1000));
+    assert_eq!((vs[0].lines, vs[0].added), (4, None));
+    // Not due until the interval passes; a failure retries after an hour.
+    assert!(s.due_backups(t0 + 3_600_000).unwrap().is_empty());
+    assert_eq!(s.due_backups(t0 + 1000 + 86_400_000).unwrap().len(), 1);
+    s.record_backup(id, Err("ssh: connection refused"), t0 + 2000, 3)
+        .unwrap();
+    s.record_backup(id, Err("ssh: connection refused"), t0 + 3000, 3)
+        .unwrap();
+    let b = s.backup(id).unwrap().unwrap();
+    assert!(b.failing && b.last_ok == Some(false));
+    assert_eq!(s.due_backups(t0 + 3000 + 3_600_000).unwrap().len(), 1);
+    assert_eq!(s.backup_counts(86_400_000).unwrap(), (1, 1, 0));
+    // A change: diff counts on the version and the event.
+    let v2 = "hostname core-sw\ninterface Gi0/1\n description uplink\nend\n";
+    s.record_backup(id, Ok(v2), t0 + 4000, 3).unwrap();
+    let vs = s.config_versions(id).unwrap();
+    assert_eq!(vs.len(), 2);
+    assert_eq!((vs[0].added, vs[0].removed), (Some(1), Some(1)));
+    assert_eq!(s.previous_config_version(vs[0].id).unwrap(), Some(vs[1].id));
+    assert_eq!(s.previous_config_version(vs[1].id).unwrap(), None);
+    assert_eq!(s.config_version(vs[0].id).unwrap().unwrap().1, v2);
+    assert_eq!(s.backup_counts(86_400_000).unwrap(), (1, 0, 1));
+    let kinds: Vec<String> = s
+        .events(&EventQuery {
+            limit: 50,
+            ..Default::default()
+        })
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.kind.contains("backup") || e.kind == "config_changed")
+        .map(|e| e.kind)
+        .collect();
+    // Newest first; the second failure raised nothing, the first version
+    // is not a change.
+    assert_eq!(
+        kinds,
+        vec!["backup_recovered", "config_changed", "backup_failed"]
+    );
+    // Retention keeps the newest three.
+    for (i, v) in ["a\n", "b\n", "c\n"].iter().enumerate() {
+        s.record_backup(id, Ok(v), t0 + 5000 + i as i64, 3).unwrap();
+    }
+    let vs = s.config_versions(id).unwrap();
+    assert_eq!(vs.len(), 3);
+    assert_eq!(s.config_version(vs[2].id).unwrap().unwrap().1, "a\n");
+    // Oversized configurations are refused as a failure.
+    let big = "x".repeat(MAX_CONFIG_BYTES + 1);
+    assert_eq!(
+        s.record_backup(id, Ok(&big), t0 + 9000, 3).unwrap(),
+        BackupOutcome::Failed
+    );
+    // Editing the target clears the last result but keeps versions.
+    s.update_backup(
+        id,
+        &NewBackup {
+            target: "10.0.0.3".into(),
+            ..new.clone()
+        },
+    )
+    .unwrap();
+    let b = s.backup(id).unwrap().unwrap();
+    assert!(b.last_ms.is_none() && !b.failing && b.versions == 3);
+    assert!(s.delete_backup(id).unwrap());
+    assert!(s.config_version(vs[0].id).unwrap().is_none());
+    assert_eq!(
+        s.record_backup(id, Ok("x"), t0, 3).unwrap(),
+        BackupOutcome::Gone
+    );
+}

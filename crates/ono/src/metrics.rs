@@ -268,6 +268,38 @@ pub fn render(app: &App) -> Result<String, String> {
             );
         }
     }
+    let jobs = app.store.backups(None).map_err(|e| e.to_string())?;
+    let jobs: Vec<_> = jobs.iter().filter(|j| j.enabled).collect();
+    o.metric(
+        "ono_config_backup_ok",
+        "gauge",
+        "1 when the last configuration backup succeeded, 0 when it failed; absent until run.",
+    );
+    for j in &jobs {
+        if let Some(ok) = j.last_ok {
+            let id = j.id.to_string();
+            o.value(
+                "ono_config_backup_ok",
+                &[("backup", j.name.as_str()), ("id", id.as_str())],
+                u8::from(ok),
+            );
+        }
+    }
+    o.metric(
+        "ono_config_last_change_seconds",
+        "gauge",
+        "Unix time when the newest stored configuration version was first fetched.",
+    );
+    for j in &jobs {
+        if let Some(t) = j.last_change_ms {
+            let id = j.id.to_string();
+            o.value(
+                "ono_config_last_change_seconds",
+                &[("backup", j.name.as_str()), ("id", id.as_str())],
+                t / 1000,
+            );
+        }
+    }
     Ok(o.0)
 }
 

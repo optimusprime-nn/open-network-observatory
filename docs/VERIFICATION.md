@@ -135,3 +135,21 @@ Windows 11 x86_64 MSVC, Rust 1.99.1, branch `service-checks` on `main` 4cdc953.
 | `ono demo` | Seeded checks (dashboard health, port, localhost DNS, a refused port) and history; list, overview counts and failing list, test without saving, validation errors (400), create, run now, history, Prometheus series, `service_down` event, report text and HTML sections |
 | UI in a browser | Services page fits a 1024 px window, add-check form with Test (HTTP 200 with required text) and Save, overview tile, device drawer section, Reports page section |
 | Not tested | Real services on the LAN or the internet (public CA trust path), IPv6 targets, long-running scheduling under many checks |
+
+## Configuration backups round (November 6, 2026)
+
+Windows 11 x86_64 MSVC, Rust 1.99.1, branch `config-backups` on `main` 054d059.
+
+| Check | Result |
+| --- | --- |
+| fmt, strict Clippy (workspace, all targets), `cargo test --workspace` | Passed; 330 tests, 1 ignored (the manual fake identity provider). The Unix-only stand-in SSH test runs in Linux and FreeBSD CI |
+| Line diff (`ono-core::textdiff`) | Edit distance equals a plain LCS table on 300 pseudo-random pairs; hunks with context merge and split like `diff -u`; CRLF and final-newline handling; bounded edit distance falls back to replace-all and says so |
+| Store | Validation; first version, unchanged fetch (last seen moves, no version), change (diff counts, `config_changed`), failure once (`backup_failed`) then `backup_recovered`, failed jobs due again after an hour, retention keeps the newest N, 8 MiB limit, editing the target clears the last result but keeps versions, deletion removes versions |
+| Normalising and presets | Cisco IOS sample with CRLF, terminal escapes, bell, invalid UTF-8 and timestamps: two fetches with different timestamps compare equal; glob matching; profile ignore lines add to the preset's |
+| SSH command line | Options, key and password variants, IPv6 target with port, `--` before the host, `-oProxyCommand=x` and `-v` targets refused, password only in the askpass environment; the askpass helper answers password prompts only |
+| Installed OpenSSH clients | Every option ONO passes (including the legacy algorithms) accepted by Git for Windows' OpenSSH 10.3 and Windows' built-in OpenSSH 9.5 against a closed loopback port. Found and fixed: `LogLevel=ERROR` made the Windows client print no reason at all |
+| `run_bounded` | Output, exit code with the last stderr line, timeout kills the child, missing program |
+| OPNsense API on a loopback HTTP server | Basic authentication header, 401 reported as refused credentials, a login page refused as not a configuration, redirects not followed |
+| API on a loopback server | Viewers list jobs and profile names (no secrets) and cannot create jobs, read, download or diff versions; unknown profile and credentials in the URL refused; download file name; diff hunks; run now against a closed loopback port recorded as a failure; `PUT /config` keeps profile secrets from the redacted copy and refuses changes to profiles, `ssh_program` and `known_hosts` |
+| `ono demo` in a browser | Backups page with two seeded jobs, versions dialog with diff to the previous version and between any two, ▶ against the loopback-only demo profile (failure shown and `backup_failed` event), overview tile, device panel section, Settings → Config backups tab, add-backup form |
+| Not tested | Real switches, routers and firewalls; a real SSH server (password prompt path, host-key change); the OPNsense API on an appliance; `opnsense-local` on OPNsense |

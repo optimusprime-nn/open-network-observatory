@@ -290,6 +290,7 @@ mod tests {
             frame_ancestors: "'none'".into(),
             limiter: crate::auth::Limiter::default(),
             oidc: crate::oidc::Flows::default(),
+            known_hosts: std::path::PathBuf::from("backup_known_hosts"),
         });
         let router = crate::web::router(app.clone());
         std::thread::spawn(move || {

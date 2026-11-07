@@ -319,6 +319,43 @@ CREATE TABLE service_history(
 ) WITHOUT ROWID;
 "#,
     ),
+    (
+        7,
+        r#"
+-- Configuration backups of routers, switches and servers: what to fetch
+-- (credentials live in the config file's [[backups.profiles]], referenced by
+-- name) and every distinct version fetched.
+CREATE TABLE config_backups(
+    id INTEGER PRIMARY KEY,
+    device_id INTEGER REFERENCES devices(id) ON DELETE SET NULL,
+    name TEXT NOT NULL,
+    profile TEXT NOT NULL,
+    target TEXT NOT NULL,
+    interval_hours INTEGER NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_ms INTEGER NOT NULL,
+    last_ms INTEGER,
+    last_ok INTEGER,
+    last_detail TEXT,
+    last_change_ms INTEGER,
+    failing INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX config_backups_device ON config_backups(device_id);
+CREATE TABLE config_versions(
+    id INTEGER PRIMARY KEY,
+    backup_id INTEGER NOT NULL REFERENCES config_backups(id) ON DELETE CASCADE,
+    taken_ms INTEGER NOT NULL,
+    last_seen_ms INTEGER NOT NULL,
+    hash TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    lines INTEGER NOT NULL,
+    added INTEGER,
+    removed INTEGER,
+    content TEXT NOT NULL
+);
+CREATE INDEX config_versions_backup ON config_versions(backup_id, taken_ms);
+"#,
+    ),
 ];
 
 /// FNV-1a: stable across Rust versions, enough to detect edits.

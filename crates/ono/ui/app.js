@@ -161,7 +161,7 @@ function siteOptions(list, { all = 'All sites', none = 'No site' } = {}) {
 let timers = [];
 let cleanup = [];
 function every(ms, fn) { fn(); timers.push(setInterval(fn, ms)); }
-const pages = { overview, map, devices, device: deviceDetail, traffic, events, services, logs, tools, exporters, discovery, reports, settings };
+const pages = { overview, map, devices, device: deviceDetail, traffic, events, services, backups, logs, tools, exporters, discovery, reports, settings };
 function route() {
   timers.forEach(clearInterval); timers = [];
   cleanup.forEach((f) => f()); cleanup = [];
@@ -172,7 +172,7 @@ function route() {
   view.className = page === 'map' ? 'full' : '';
   view.replaceChildren();
   $('#title').textContent = { overview: 'Overview', map: 'Network map', devices: 'Devices', device: 'Device', traffic: 'Traffic',
-    events: 'Events and alerts', services: 'Service checks', logs: 'Syslog', tools: 'Tools', exporters: 'NetFlow exporters', discovery: 'Discovery', reports: 'Reports', settings: 'Settings' }[page] || 'Overview';
+    events: 'Events and alerts', services: 'Service checks', backups: 'Configuration backups', logs: 'Syslog', tools: 'Tools', exporters: 'NetFlow exporters', discovery: 'Discovery', reports: 'Reports', settings: 'Settings' }[page] || 'Overview';
   fn(arg).catch((e) => view.replaceChildren(empty('Could not load this page', e.message)));
 }
 window.addEventListener('hashchange', route);
@@ -301,6 +301,10 @@ async function overview() {
         h('div', { class: 'l' }, 'Service checks'),
         o.services_down.length ? h('div', { class: 's down-list' }, o.services_down.slice(0, 4).map((c) => h('span', { class: 'pill', title: c.detail || '' }, h('span', { class: 'dot down' }), c.name)))
           : h('div', { class: 's' }, o.services.certs_expiring ? `${o.services.certs_expiring} certificate(s) expiring soon` : `${num(o.services.total)} checks passing`)) : '',
+      o.config_backups && o.config_backups.total > 0 ? h('a', { href: '#/backups', class: 'card stat', style: { color: 'inherit', borderColor: o.config_backups.failing ? 'var(--bad)' : '' } },
+        h('div', { class: 'v', style: { color: o.config_backups.failing ? 'var(--bad)' : '' } }, o.config_backups.failing ? `${o.config_backups.failing} failing` : `${num(o.config_backups.total)} ok`),
+        h('div', { class: 'l' }, 'Configuration backups'),
+        h('div', { class: 's' }, o.config_backups.changed_24h ? `${o.config_backups.changed_24h} changed in the last 24 h` : 'no changes in the last 24 h')) : '',
       stat(num(o.devices), 'Devices', `${num(o.devices_up)} up`),
       stat(num(o.snmp_devices), 'Managed (SNMP)', `${num(o.links)} links mapped`),
       stat(bytes(o.bytes_last_hour), 'Traffic, last hour', `${num(o.flows_last_hour)} flows`),
@@ -645,6 +649,7 @@ function deviceBody(d, { full = false } = {}) {
         h('td', { class: 'num' }, rate(i.in_bps)), h('td', { class: 'num' }, rate(i.out_bps))))))],
     h('h3', {}, 'Monitoring'), monitorBox(d),
     h('h3', {}, 'Service checks'), deviceChecks(d),
+    h('h3', {}, 'Configuration backups'), deviceBackups(d),
     h('h3', {}, 'Recent logs'), deviceLogs(d),
     h('h3', {}, 'Tools'), deviceTools(d),
     h('h3', {}, 'Edit'),
@@ -912,6 +917,8 @@ const FIELDS = {
     ['viewer_groups', 'list', 'Viewer groups', 'Members are read-only viewers. Users in none of the groups are refused.'],
     ['create_users', 'bool', 'Create accounts on first sign-in', 'Off = only users who have signed in before'],
     ['session_hours', 'num', 'Session length (hours)'], ['button_label', 'text', 'Button text']],
+  backups: [['enabled', 'bool', 'Scheduled configuration backups', 'Fetch each backup job at its interval. Off = only when you press ▶.'],
+    ['keep_versions', 'num', 'Versions kept per backup', 'Only changed configurations add a version; the oldest go first']],
   backup: 'custom',
   server: [['listen', 'text', 'Dashboard address', 'Use 0.0.0.0:8787 to allow other machines (a token is then required); restart required'], ['token', 'secret', 'Access token'],
     ['tls', 'bool', 'HTTPS', 'Serve the dashboard over HTTPS; restart required'], ['cert', 'text', 'Certificate file (PEM)', 'blank = generate a self-signed certificate next to the config file'], ['key', 'text', 'Private key file (PEM)']],
@@ -927,7 +934,7 @@ async function settings() {
       h('label', { class: 'pill' }, 'Theme ', h('select', { onchange: (e) => { store.set('ono.theme', e.target.value); applyTheme(); } },
         ['auto', 'light', 'dark'].map((t) => h('option', { value: t, selected: (store.get('ono.theme') || 'auto') === t }, t)))))));
   function render() {
-    tabBar.replaceChildren(...Object.keys(FIELDS).map((t) => h('button', { class: t === tab ? 'on' : '', onclick: () => { tab = t; render(); } }, ({ snmp: 'SNMP', netflow: 'NetFlow', 'alerts.email': 'Email', accounts: 'Accounts', oidc: 'Single sign-on', backup: 'Backup' })[t] || t[0].toUpperCase() + t.slice(1))));
+    tabBar.replaceChildren(...Object.keys(FIELDS).map((t) => h('button', { class: t === tab ? 'on' : '', onclick: () => { tab = t; render(); } }, ({ snmp: 'SNMP', netflow: 'NetFlow', 'alerts.email': 'Email', accounts: 'Accounts', oidc: 'Single sign-on', backups: 'Config backups', backup: 'Backup' })[t] || t[0].toUpperCase() + t.slice(1))));
     if (tab === 'alerts' || tab === 'alerts.email') {
       const out = h('div', { class: 'help', style: { gridColumn: '1 / -1' } });
       queueMicrotask(() => form.append(h('div', { style: { gridColumn: '1 / -1' }, class: 'row' },
@@ -959,6 +966,7 @@ async function settings() {
       else input = h('input', { type: type === 'secret' ? 'password' : 'text', value: v, oninput: (e) => (sec[key] = e.target.value) });
       return [h('label', {}, label), input, help && h('div', { class: 'help' }, help)].filter(Boolean);
     }));
+    if (tab === 'backups') form.append(h('div', { class: 'help', style: { gridColumn: '1 / -1' } }, `Backup profiles (logins, keys, commands): ${config.backups.profiles.length} configured. They are edited in the config file under [[backups.profiles]], not here. `, h('a', { href: '#/backups' }, 'Open configuration backups →')));
     if (tab === 'snmp') form.append(h('div', { class: 'help', style: { gridColumn: '1 / -1' } }, `SNMPv3 users: ${config.snmp.v3.length} configured (edit [[snmp.v3]] in the config file).`));
   }
   async function save() {
@@ -1007,7 +1015,8 @@ function monitorBox(d) {
 const EVENT_LABEL = { device_down: 'Device down', device_up: 'Device up', new_device: 'New device', interface_down: 'Interface down',
   interface_up: 'Interface up', exporter_silent: 'Exporter silent', exporter_resumed: 'Exporter resumed', inventory: 'Inventory', syslog: 'Syslog', trap: 'SNMP trap', test: 'Test',
   interface_high: 'Interface busy', interface_normal: 'Interface normal', traffic_high: 'High traffic', traffic_normal: 'Traffic normal',
-  service_down: 'Service failing', service_up: 'Service working', cert_expiring: 'Certificate expiring' };
+  service_down: 'Service failing', service_up: 'Service working', cert_expiring: 'Certificate expiring',
+  config_changed: 'Configuration changed', backup_failed: 'Backup failed', backup_recovered: 'Backup working' };
 async function events() {
   const kind = h('select', {}, h('option', { value: '' }, 'All events'), Object.entries(EVENT_LABEL).map(([k, v]) => h('option', { value: k }, v)));
   const sev = h('select', {}, [['', 'Any severity'], ['warning', 'Warning and above'], ['critical', 'Critical only']].map(([v, t]) => h('option', { value: v }, t)));
@@ -1154,6 +1163,9 @@ async function reports() {
           h('td', {}, x.name, h('div', { class: 'muted' }, x.device || x.target)), h('td', {}, x.state === 'unknown' ? '–' : statusDot(x.state)),
           h('td', { class: 'num', style: { color: x.uptime != null && x.uptime < 99 ? 'var(--bad)' : '' } }, pct(x.uptime)),
           h('td', { class: 'num' }, x.avg_rtt_ms == null ? '–' : x.avg_rtt_ms.toFixed(0) + ' ms'))))),
+        r.config_backups.some((b) => b.failing || b.changes > 0) && h('div', {}, h('h3', {}, 'Configuration backups'), table(['Backup', 'Changes', 'Last fetch'], r.config_backups.filter((b) => b.failing || b.changes > 0).slice(0, 25).map((b) => h('tr', {},
+          h('td', {}, b.name, h('div', { class: 'muted' }, b.device || '')), h('td', { class: 'num' }, num(b.changes)),
+          h('td', { style: { color: b.failing ? 'var(--bad)' : '' } }, b.failing ? 'failing: ' + (b.last_detail || '') : (b.last_ms ? ago(b.last_ms) : '–')))))),
         h('div', {}, h('h3', {}, 'Down now'), table(['Device', 'Address', 'Last seen'], i.down_devices.slice(0, 25).map((d) => h('tr', { class: 'click', onclick: () => showDevice(d.id) },
           h('td', {}, d.name), h('td', { class: 'mono' }, d.ip || ''), h('td', { class: 'muted' }, ago(d.last_seen)))))),
         h('div', {}, h('h3', {}, 'New devices'), table(['Device', 'Address', 'Type', 'First seen'], i.new_devices.slice(0, 25).map((d) => h('tr', { class: 'click', onclick: () => showDevice(d.id) },
@@ -1365,6 +1377,167 @@ function deviceChecks(d) {
     box.replaceChildren(list.length ? checkTable(list, load, true) : h('div', { class: 'muted' }, 'No service checks for this device.'),
       canEdit() && h('div', { class: 'row', style: { marginTop: '6px' } },
         h('button', { onclick: () => checkForm(null, load, { device_id: d.id, target: guess }) }, 'Add a check')));
+  };
+  load();
+  return box;
+}
+
+// ---------- configuration backups ----------
+function backupState(j) {
+  if (!j.enabled) return h('span', { class: 'muted' }, 'Paused');
+  if (j.last_ok == null) return h('span', { class: 'muted' }, 'Not run yet');
+  return h('span', { class: 'pill' }, statusDot(j.failing ? 'down' : 'up'), j.failing ? 'Failing' : 'OK');
+}
+function backupActions(j, reload) {
+  return [h('button', { onclick: () => versionsDialog(j), title: 'Versions and changes' }, `${j.versions} version${j.versions === 1 ? '' : 's'}`),
+    canEdit() && [' ', h('button', { onclick: async (e) => {
+      const b = e.currentTarget; b.disabled = true; b.textContent = '…';
+      try {
+        const r = await api(`/config-backups/${j.id}/run`, { method: 'POST', body: '{}' });
+        toast(r.result.ok ? (r.result.changed ? (r.result.first ? '✓ First version stored' : '✓ Changed: new version stored') : '✓ Unchanged') : '✗ ' + (r.job?.last_detail || 'failed'));
+      } catch (err) { toast(err.message); }
+      reload();
+    }, title: 'Back up now' }, '▶'), ' ', h('button', { onclick: () => backupForm(j, reload), title: 'Edit' }, '✎')]];
+}
+function backupTable(jobs, reload, compact = false) {
+  if (!jobs.length) return empty('No configuration backups yet', 'Add one to keep every version of a router, switch or firewall configuration and see what changed.');
+  const result = (j) => [h('div', { style: { color: j.last_ok === false ? 'var(--bad)' : '' } }, j.last_detail || '–'),
+    j.last_ms && h('div', { class: 'muted' }, ago(j.last_ms))];
+  if (compact) {
+    return h('table', {}, h('tbody', {}, jobs.map((j) => h('tr', { class: j.enabled ? '' : 'acked' },
+      h('td', {}, backupState(j)),
+      h('td', {}, h('div', {}, j.name), h('div', { class: 'muted' }, j.last_change_ms ? 'changed ' + ago(j.last_change_ms) : j.profile)),
+      h('td', { style: { wordBreak: 'break-word' } }, ...result(j)),
+      h('td', { style: { whiteSpace: 'nowrap' } }, backupActions(j, reload))))));
+  }
+  return h('div', { style: { overflowX: 'auto' } }, h('table', {}, h('thead', {}, h('tr', {}, ['', 'Backup', 'Last fetch', 'Last change', ''].map((t) => h('th', {}, t)))),
+    h('tbody', {}, jobs.map((j) => h('tr', { class: j.enabled ? '' : 'acked' },
+      h('td', {}, backupState(j)),
+      h('td', {}, h('div', {}, j.name, j.device_id && [h('span', { class: 'muted' }, ' on '),
+          h('a', { href: '#', onclick: (e) => { e.preventDefault(); showDevice(j.device_id); } }, j.device_name || 'device')]),
+        h('div', { class: 'muted mono', style: { wordBreak: 'break-all' } }, `${j.profile} · ${j.target}`)),
+      h('td', {}, ...result(j)),
+      h('td', { style: { whiteSpace: 'nowrap' } }, j.last_change_ms ? [h('div', {}, ago(j.last_change_ms)), h('div', { class: 'muted' }, `every ${j.interval_hours} h`)] : '–'),
+      h('td', { style: { whiteSpace: 'nowrap' } }, backupActions(j, reload)))))));
+}
+async function backups() {
+  const body = h('div'), note = h('div');
+  const filter = h('select', {}, [['', 'All backups'], ['failing', 'Failing'], ['changed', 'Changed in the last 7 days']].map(([v, t]) => h('option', { value: v }, t)));
+  let profiles = [];
+  view.append(h('div', { class: 'card' }, h('div', { class: 'row', style: { marginBottom: '12px' } }, filter,
+    h('span', { class: 'muted' }, 'Configurations are fetched from this computer and kept whenever they change.'),
+    h('span', { class: 'spacer' }), canEdit() && h('button', { class: 'primary', onclick: () => backupForm(null, load, {}, profiles) }, 'Add backup')), note, body));
+  async function load() {
+    const r = await api('/config-backups');
+    profiles = r.profiles;
+    note.replaceChildren(...[
+      !r.enabled && h('div', { class: 'help', style: { marginBottom: '8px' } }, 'Scheduled backups are switched off (Settings → Config backups); ▶ still backs up now.'),
+      !r.profiles.length && h('div', { class: 'help', style: { marginBottom: '8px' } }, 'No backup profiles yet. Add one to the config file under [[backups.profiles]] (login, SSH key or OPNsense API key); see docs/BACKUPS.md.')].filter(Boolean));
+    const f = filter.value, week = Date.now() - 7 * 86400000;
+    body.replaceChildren(backupTable(r.jobs.filter((j) => !f || (f === 'failing' ? j.failing : (j.last_change_ms || 0) >= week && j.versions > 1)), load));
+  }
+  filter.addEventListener('change', load);
+  every(30000, load);
+}
+async function backupForm(j, done, preset = {}, profiles = null) {
+  if (!profiles) profiles = (await api('/config-backups').catch(() => ({ profiles: [] }))).profiles;
+  const v = j ? { ...j } : { name: '', profile: profiles[0]?.name || '', target: '', interval_hours: 24, enabled: true, device_id: null, ...preset };
+  const m = $('#modal');
+  const fields = h('div', { class: 'form' });
+  const out = h('div', { class: 'muted', style: { minHeight: '1.4em', marginTop: '8px' } });
+  const input = (key, attrs = {}) => h('input', { type: 'text', value: v[key] ?? '', ...attrs,
+    oninput: (e) => { v[key] = attrs.type === 'number' ? Number(e.target.value) : e.target.value; } });
+  const row = (label, el, help) => [h('label', {}, label), el, help ? h('div', { class: 'help' }, help) : null].filter(Boolean);
+  const kindOf = () => profiles.find((p) => p.name === v.profile)?.kind || '';
+  const placeholder = { ssh: '192.168.1.2 or switch.lan:2222', opnsense: 'firewall.lan or https://192.168.1.1:8443', http: 'https://nas.lan/backup/config', 'opnsense-local': '' };
+  const targetHelp = { ssh: 'host[:port]; the profile decides the login and the command', opnsense: 'The firewall web interface address', http: 'The URL that returns the configuration (no credentials in the URL)' };
+  function draw() {
+    const kind = kindOf();
+    const prof = h('select', { onchange: (e) => { v.profile = e.target.value; draw(); } },
+      profiles.map((p) => h('option', { value: p.name, selected: p.name === v.profile }, `${p.name} (${p.label || p.kind})`)));
+    fields.replaceChildren(
+      ...row('Profile', profiles.length ? prof : h('span', { class: 'muted' }, 'No profiles: add [[backups.profiles]] to the config file'), 'Login and device type, from the config file'),
+      ...row('Name', input('name', { placeholder: 'e.g. core-sw running-config' })),
+      ...(kind === 'opnsense-local' ? row('Target', h('span', { class: 'muted' }, 'This machine: /conf/config.xml')) : row('Target', input('target', { placeholder: placeholder[kind] || '' }), targetHelp[kind])),
+      ...row('Back up every (hours)', input('interval_hours', { type: 'number', min: 1, max: 720 }), 'A failed fetch is retried after an hour'),
+      ...row('Enabled', h('input', { type: 'checkbox', checked: !!v.enabled, onchange: (e) => (v.enabled = e.target.checked) })));
+  }
+  draw();
+  const say = (text, ok) => { out.textContent = text; out.style.color = ok == null ? '' : ok ? 'var(--accent-2)' : 'var(--bad)'; };
+  const close = () => { m.hidden = true; if (done) done(); };
+  const body = () => JSON.stringify({ name: (v.name || '').trim() || v.target || v.profile, profile: v.profile, target: v.target || '', interval_hours: v.interval_hours, enabled: v.enabled, device_id: v.device_id });
+  m.replaceChildren(h('div', { class: 'box', style: { width: 'min(620px, 94vw)' } }, h('h2', {}, j ? 'Edit configuration backup' : 'Add a configuration backup'), fields, out,
+    h('div', { class: 'row', style: { marginTop: '12px' } },
+      j && h('button', { class: 'danger', onclick: async () => { if (confirm(`Delete "${j.name}" and all ${j.versions} stored versions?`)) { try { await api('/config-backups/' + j.id, { method: 'DELETE' }); close(); } catch (e) { say(e.message, false); } } } }, 'Delete'),
+      h('span', { class: 'spacer' }),
+      h('button', { onclick: () => { m.hidden = true; } }, 'Cancel'),
+      h('button', { class: 'primary', onclick: async () => {
+        try { await api(j ? '/config-backups/' + j.id : '/config-backups', { method: j ? 'PUT' : 'POST', body: body() }); toast('Saved. Use ▶ to back up now.'); close(); }
+        catch (e) { say(e.message, false); }
+      } }, 'Save'))));
+  m.hidden = false;
+}
+function diffView(d) {
+  if (!d.hunks.length) return h('div', { class: 'muted' }, d.from ? 'No differences.' : 'Empty.');
+  return h('div', { class: 'diff mono' }, d.hunks.map((hk) => [
+    h('div', { class: 'diff-hunk' }, `@@ -${hk.old_start},${hk.old_len} +${hk.new_start},${hk.new_len} @@`),
+    hk.lines.map(([op, t]) => h('div', { class: op === '+' ? 'diff-add' : op === '-' ? 'diff-del' : '' }, op + ' ' + t))]));
+}
+async function versionsDialog(j) {
+  const m = $('#modal');
+  const list = h('div', {}, h('span', { class: 'muted' }, 'Loading…'));
+  const pane = h('div', { style: { marginTop: '12px' } });
+  m.replaceChildren(h('div', { class: 'box', style: { width: 'min(980px, 96vw)', maxHeight: '90vh', overflow: 'auto' } },
+    h('div', { class: 'row' }, h('h2', { style: { margin: 0 } }, j.name), h('span', { class: 'muted' }, `${j.profile} · ${j.target}`), h('span', { class: 'spacer' }),
+      h('button', { onclick: () => { m.hidden = true; } }, 'Close')),
+    list, pane));
+  m.hidden = false;
+  const { versions } = await api(`/config-backups/${j.id}/versions`);
+  if (!versions.length) { list.replaceChildren(h('div', { class: 'muted', style: { marginTop: '8px' } }, 'No versions yet: nothing has been fetched successfully.')); return; }
+  const admin = canEdit();
+  const label = (v) => `${when(v.taken_ms)}${v.added != null ? ` (+${v.added} −${v.removed})` : ' (first)'}`;
+  const showDiff = async (to, from) => {
+    pane.replaceChildren(h('span', { class: 'muted' }, 'Loading…'));
+    try {
+      const d = await api(`/config-backups/versions/${to}/diff${from ? '?against=' + from : ''}`);
+      pane.replaceChildren(h('div', { class: 'row', style: { marginBottom: '6px' } },
+        h('b', {}, d.from ? `Changes from ${when(d.from.taken_ms)} to ${when(d.to.taken_ms)}` : `First version, ${when(d.to.taken_ms)}`),
+        h('span', { style: { color: 'var(--accent-2)' } }, `+${d.added}`), h('span', { style: { color: 'var(--bad)' } }, `−${d.removed}`),
+        d.approximate && h('span', { class: 'muted' }, '(many changes: shown as removed and re-added)')), diffView(d));
+    } catch (e) { pane.replaceChildren(h('div', { style: { color: 'var(--bad)' } }, e.message)); }
+  };
+  const showText = async (id) => {
+    pane.replaceChildren(h('span', { class: 'muted' }, 'Loading…'));
+    try {
+      const r = await api(`/config-backups/versions/${id}`);
+      pane.replaceChildren(h('div', { class: 'muted', style: { marginBottom: '6px' } }, `${r.version.lines} lines, ${bytes(r.version.size)}, fetched ${when(r.version.taken_ms)}, last seen ${ago(r.version.last_seen_ms)}`),
+        h('pre', { class: 'diff mono' }, r.text));
+    } catch (e) { pane.replaceChildren(h('div', { style: { color: 'var(--bad)' } }, e.message)); }
+  };
+  const a = h('select', {}, versions.map((v, i) => h('option', { value: v.id, selected: i === 1 }, label(v))));
+  const b = h('select', {}, versions.map((v, i) => h('option', { value: v.id, selected: i === 0 }, label(v))));
+  list.replaceChildren(
+    h('table', { style: { marginTop: '8px' } }, h('thead', {}, h('tr', {}, ['Fetched', 'Last seen', 'Lines', 'Change', ''].map((t) => h('th', {}, t)))),
+      h('tbody', {}, versions.map((v) => h('tr', {},
+        h('td', {}, when(v.taken_ms)), h('td', { class: 'muted' }, ago(v.last_seen_ms)), h('td', { class: 'num' }, num(v.lines)),
+        h('td', {}, v.added == null ? h('span', { class: 'muted' }, 'first') : [h('span', { style: { color: 'var(--accent-2)' } }, `+${v.added}`), ' ', h('span', { style: { color: 'var(--bad)' } }, `−${v.removed}`)]),
+        h('td', { style: { whiteSpace: 'nowrap' } }, admin ? [
+          h('button', { onclick: () => showDiff(v.id) }, 'Changes'), ' ',
+          h('button', { onclick: () => showText(v.id) }, 'View'), ' ',
+          h('button', { onclick: () => download(`/config-backups/versions/${v.id}?download=true`, 'config.txt').catch((e) => toast(e.message)), title: 'Download as a text file' }, '⇩')]
+          : h('span', { class: 'muted' }, 'administrators only')))))),
+    admin && versions.length > 1 && h('div', { class: 'row', style: { marginTop: '10px' } }, 'Compare', a, 'with', b,
+      h('button', { onclick: () => showDiff(b.value, a.value) }, 'Show differences')));
+  if (admin) showDiff(versions[0].id);
+}
+function deviceBackups(d) {
+  const box = h('div', {}, h('span', { class: 'muted' }, 'Loading…'));
+  const load = async () => {
+    const r = await api('/config-backups?device=' + d.id).catch(() => ({ jobs: [], profiles: [] }));
+    const ip = d.ip || (d.addresses || [])[0]?.ip || '';
+    box.replaceChildren(r.jobs.length ? backupTable(r.jobs, load, true) : h('div', { class: 'muted' }, 'No configuration backups for this device.'),
+      canEdit() && r.profiles.length > 0 && h('div', { class: 'row', style: { marginTop: '6px' } },
+        h('button', { onclick: () => backupForm(null, load, { device_id: d.id, target: ip, name: `${d.label || d.sys_name || d.hostname || ip} config` }, r.profiles) }, 'Back up its configuration')));
   };
   load();
   return box;

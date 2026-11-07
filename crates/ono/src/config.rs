@@ -20,6 +20,7 @@ pub struct Config {
     pub traps: Traps,
     pub reports: Reports,
     pub oidc: Oidc,
+    pub backups: Backups,
 }
 
 /// Single sign-on with an OpenID Connect provider (authentik, Keycloak,
@@ -83,21 +84,7 @@ impl Oidc {
             }
             return Ok(self.client_secret.clone());
         }
-        use std::io::Read;
-        let f = std::fs::File::open(&self.client_secret_file)
-            .map_err(|e| format!("{}: {e}", self.client_secret_file))?;
-        let mut s = String::new();
-        f.take(4097)
-            .read_to_string(&mut s)
-            .map_err(|e| format!("{}: {e}", self.client_secret_file))?;
-        if s.len() > 4096 {
-            return Err(format!("{}: larger than 4 KiB", self.client_secret_file));
-        }
-        let s = s.trim().to_string();
-        if s.is_empty() {
-            return Err(format!("{} is empty", self.client_secret_file));
-        }
-        Ok(s)
+        read_secret_file(&self.client_secret_file)
     }
 
     pub fn session_ms(&self) -> i64 {
@@ -153,6 +140,153 @@ impl Oidc {
         if self.button_label.chars().count() > 60 {
             e("button_label: at most 60 characters".into());
         }
+    }
+}
+
+/// Configuration backups. Profiles hold credentials and are edited in the
+/// config file only; backup jobs (in the database) name a profile.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Backups {
+    /// Fetch due backups (jobs can still be run by hand when off).
+    pub enabled: bool,
+    /// Versions kept per job (1-10000); unchanged fetches add none.
+    pub keep_versions: usize,
+    /// OpenSSH client used for `ssh` profiles.
+    pub ssh_program: String,
+    /// Host keys of backed-up devices (trust on first use); empty = next to
+    /// the database as `backup_known_hosts`.
+    pub known_hosts: String,
+    pub profiles: Vec<BackupProfile>,
+}
+
+impl Default for Backups {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            keep_versions: 100,
+            ssh_program: "ssh".into(),
+            known_hosts: String::new(),
+            profiles: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default, deny_unknown_fields)]
+pub struct BackupProfile {
+    /// What jobs refer to.
+    pub name: String,
+    /// `ssh`, `opnsense` (HTTPS API), `http` (GET a URL) or `opnsense-local`
+    /// (this machine's /conf/config.xml).
+    pub kind: String,
+    /// ssh: device type for the default command and volatile lines (see
+    /// docs/BACKUPS.md); empty = `command` must be set.
+    pub preset: String,
+    /// ssh: command run on the device, instead of the preset's.
+    pub command: String,
+    /// ssh login, opnsense API key, or http basic-auth user.
+    pub username: String,
+    /// ssh password, opnsense API secret, or http basic-auth password.
+    pub password: String,
+    /// Read the password from this file instead.
+    pub password_file: String,
+    /// ssh private key (no passphrase); used before the password.
+    pub key_file: String,
+    /// ssh port when the job's target has none; 0 = 22.
+    pub port: u16,
+    /// ssh: also offer ssh-rsa and SHA-1 key exchange for old devices.
+    pub legacy_algorithms: bool,
+    /// opnsense/http: accept an untrusted HTTPS certificate.
+    pub insecure: bool,
+    /// Lines to leave out before comparing (`*` matches anything), on top
+    /// of the preset's.
+    pub ignore_lines: Vec<String>,
+    /// Per fetch; 0 = 60.
+    pub timeout_seconds: u64,
+}
+
+impl Backups {
+    fn validate(&self, errors: &mut Vec<String>) {
+        if !(1..=10_000).contains(&self.keep_versions) {
+            errors.push("backups.keep_versions: 1-10000".into());
+        }
+        if self.ssh_program.trim().is_empty() {
+            errors.push("backups.ssh_program: must not be empty".into());
+        }
+        for (key, path) in [
+            ("backups.ssh_program", &self.ssh_program),
+            ("backups.known_hosts", &self.known_hosts),
+        ] {
+            if path.starts_with("\\\\") || path.starts_with("//") {
+                errors.push(format!("{key}: network (UNC) paths are not allowed"));
+            }
+        }
+        let mut names = std::collections::HashSet::new();
+        for p in &self.profiles {
+            let e = |m: &str| format!("backups.profiles \"{}\": {m}", p.name);
+            if p.name.is_empty() || p.name.len() > 100 {
+                errors.push("backups.profiles.name: 1-100 characters".into());
+            }
+            if !names.insert(p.name.as_str()) {
+                errors.push(e("duplicate name"));
+            }
+            if !BACKUP_KINDS.contains(&p.kind.as_str()) {
+                errors.push(e("kind must be ssh, opnsense, http or opnsense-local"));
+            }
+            if p.kind == "ssh" {
+                if p.username.is_empty() {
+                    errors.push(e("username is required for ssh"));
+                }
+                if p.command.is_empty() && p.preset.is_empty() {
+                    errors.push(e("set preset or command"));
+                }
+                if !p.preset.is_empty()
+                    && !crate::backups::PRESETS.iter().any(|x| x.name == p.preset)
+                {
+                    errors.push(e(&format!("unknown preset {}", p.preset)));
+                }
+                if p.username.starts_with('-') || p.username.contains(char::is_whitespace) {
+                    errors.push(e("username must not start with - or contain spaces"));
+                }
+            }
+            if p.kind == "opnsense"
+                && (p.username.is_empty() || (p.password.is_empty() && p.password_file.is_empty()))
+            {
+                errors.push(e(
+                    "opnsense needs the API key as username and the secret as password",
+                ));
+            }
+            if !p.password.is_empty() && !p.password_file.is_empty() {
+                errors.push(e("set password or password_file, not both"));
+            }
+            for path in [&p.password_file, &p.key_file] {
+                if path.starts_with("\\\\") || path.starts_with("//") {
+                    errors.push(e("network (UNC) paths are not allowed"));
+                }
+            }
+            if p.timeout_seconds > 3600 {
+                errors.push(e("timeout_seconds: at most 3600"));
+            }
+            if p.ignore_lines.len() > 100 {
+                errors.push(e("at most 100 ignore_lines"));
+            }
+        }
+    }
+
+    pub fn profile(&self, name: &str) -> Option<&BackupProfile> {
+        self.profiles.iter().find(|p| p.name == name)
+    }
+}
+
+pub const BACKUP_KINDS: [&str; 4] = ["ssh", "opnsense", "http", "opnsense-local"];
+
+impl BackupProfile {
+    pub fn secret(&self) -> Result<String, String> {
+        if self.password_file.is_empty() {
+            return Ok(self.password.clone());
+        }
+        read_secret_file(&self.password_file)
     }
 }
 
@@ -732,6 +866,7 @@ impl Config {
                 errors.push(format!("snmp.v3.priv_protocol: {}", u.priv_protocol));
             }
         }
+        self.backups.validate(&mut errors);
         if errors.is_empty() {
             Ok(())
         } else {
@@ -762,11 +897,19 @@ impl Config {
             hide(&mut u.auth_password);
             hide(&mut u.priv_password);
         }
+        for p in &mut c.backups.profiles {
+            hide(&mut p.password);
+        }
         c
     }
 
     /// Apply an edited config from the API, keeping secrets the UI left redacted.
     pub fn merge_secrets(mut self, current: &Config) -> Self {
+        // Profiles are not editable over the API; an unchanged (redacted)
+        // copy stands for the stored one.
+        if self.backups.profiles == current.redacted().backups.profiles {
+            self.backups.profiles = current.backups.profiles.clone();
+        }
         let keep = |new: &mut String, old: &str| {
             if new == REDACTED {
                 *new = old.to_string();
@@ -823,6 +966,25 @@ impl Config {
             .filter(|p| !p.as_os_str().is_empty())
             .map_or_else(|| PathBuf::from("ono.db"), |p| p.join("ono.db"))
     }
+}
+
+/// A secret kept in its own file: at most 4 KiB, surrounding whitespace
+/// removed, not empty.
+pub fn read_secret_file(path: &str) -> Result<String, String> {
+    use std::io::Read;
+    let f = std::fs::File::open(path).map_err(|e| format!("{path}: {e}"))?;
+    let mut s = String::new();
+    f.take(4097)
+        .read_to_string(&mut s)
+        .map_err(|e| format!("{path}: {e}"))?;
+    if s.len() > 4096 {
+        return Err(format!("{path}: larger than 4 KiB"));
+    }
+    let s = s.trim().to_string();
+    if s.is_empty() {
+        return Err(format!("{path} is empty"));
+    }
+    Ok(s)
 }
 
 /// Write a file readable by its owner only on Unix (the config holds the API

@@ -464,3 +464,56 @@ pub fn seed_services(store: &Store, listen: SocketAddr) {
         }
     }
 }
+
+/// Profile the demo's backup jobs use: loopback only, so "Run now" fails
+/// harmlessly instead of reaching a real network.
+pub fn demo_backup_profile() -> crate::config::BackupProfile {
+    crate::config::BackupProfile {
+        name: "demo (loopback only)".into(),
+        kind: "http".into(),
+        ..Default::default()
+    }
+}
+
+/// Configuration backups with a few invented versions.
+pub fn seed_backups(store: &Store) {
+    use ono_store::NewBackup;
+    let devices = store.devices("", 500, 0, 3_600_000).unwrap_or_default();
+    let of = |kind: &str| devices.iter().find(|d| d.kind == kind).map(|d| d.id);
+    let job = |name: &str, device: Option<i64>| {
+        store
+            .create_backup(&NewBackup {
+                device_id: device,
+                name: name.into(),
+                profile: demo_backup_profile().name,
+                target: "http://127.0.0.1:9/config".into(),
+                interval_hours: 24,
+                enabled: true,
+            })
+            .ok()
+    };
+    let base = "hostname core-sw\n!\nvlan 10\n name users\nvlan 20\n name servers\n!\n\
+interface Te1/0/1\n description uplink edge-fw\n switchport mode trunk\n!\n\
+interface Te1/0/2\n description access-sw1\n switchport mode trunk\n!\n\
+interface Gi1/0/10\n switchport access vlan 10\n shutdown\n!\n\
+snmp-server community ******** RO\nntp server 10.20.0.1\nlogging host 10.20.0.10\nend\n";
+    let v2 = base.replace(
+        "interface Gi1/0/10\n switchport access vlan 10\n shutdown\n",
+        "interface Gi1/0/10\n description printer-2\n switchport access vlan 10\n",
+    );
+    let v3 = v2.replace(
+        "vlan 20\n name servers\n",
+        "vlan 20\n name servers\nvlan 30\n name cameras\n",
+    );
+    let now = now_ms();
+    if let Some(id) = job("core-sw running-config", of("switch")) {
+        for (days, text) in [(9, base.to_string()), (4, v2), (0, v3)] {
+            let t = now - days * 86_400_000 - 5 * 3_600_000;
+            let _ = store.record_backup(id, Ok(&text), t, 100);
+        }
+    }
+    if let Some(id) = job("edge-fw config.xml", of("firewall")) {
+        let xml = "<?xml version=\"1.0\"?>\n<opnsense>\n  <system>\n    <hostname>edge-fw</hostname>\n    <domain>demo.lan</domain>\n  </system>\n  <interfaces>\n    <lan><if>igb1</if><ipaddr>10.20.0.1</ipaddr><subnet>24</subnet></lan>\n  </interfaces>\n</opnsense>\n";
+        let _ = store.record_backup(id, Ok(xml), now - 2 * 86_400_000, 100);
+    }
+}
