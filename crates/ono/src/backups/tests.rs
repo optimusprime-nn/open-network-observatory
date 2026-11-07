@@ -694,6 +694,7 @@ done
              AuthorizedKeysFile {ak}\nStrictModes no\nUsePAM no\n\
              PasswordAuthentication no\nKbdInteractiveAuthentication no\n\
              PubkeyAuthentication yes\nAllowUsers {user}\nPermitTTY yes\n\
+             PermitRootLogin prohibit-password\n\
              ForceCommand /bin/sh {dev}\nLogLevel ERROR\n",
             hk = d.join("host_key").display(),
             pid = d.join("sshd.pid").display(),
