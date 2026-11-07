@@ -74,6 +74,19 @@ impl Writer {
         counters: &Counters,
         waiters: &mut Vec<std::sync::mpsc::Sender<()>>,
     ) -> rusqlite::Result<()> {
+        // Flush waiters are answered after the whole batch, also when it
+        // fails part-way, so a flush always sees the batch's outcome
+        // counted.
+        let jobs: Vec<Job> = jobs
+            .into_iter()
+            .filter_map(|j| match j {
+                Job::Flush(w) => {
+                    waiters.push(w);
+                    None
+                }
+                j => Some(j),
+            })
+            .collect();
         // Counted once the batch is committed; a failed batch loses them all.
         let batch_flows: u64 = jobs
             .iter()
