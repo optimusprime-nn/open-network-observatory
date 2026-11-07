@@ -19,8 +19,10 @@ All dates are intentionally unset. Capacity figures are targets until supported 
 | 10. Sign-on and release hygiene | Implemented: OpenID Connect single sign-on with group-mapped roles (fake-provider tests; live authentik acceptance open); generated third-party notices in every package and a license policy check in CI |
 | 11. Service monitoring | Implemented: HTTP(S), TCP, TLS certificate and DNS checks with history, alerts, reports and metrics (loopback tests) |
 | 12. Configuration backups | Implemented: SSH (presets for common vendors), interactive SSH sessions (paging, `enable`), OPNsense API and HTTP fetches, change-only versions, diffs, change/failure events, reports and metrics (loopback stand-ins and a loopback OpenSSH server in CI; real devices open) |
+| 13. Configuration compliance | Implemented: require/forbid rules with blocks and scopes, templates, dry-run test, results with offending lines (admins only), transition events, overview, device panel, reports and metrics (synthetic configurations) |
 
-Next candidates: live authentik acceptance, LDAP sign-in, backups of real devices, multi-collector federation, per-site permissions, soak tests on real exporters and on an
+Next (in this order): per-site permissions, multi-collector federation. Later enhancement: LDAP /
+Active Directory sign-in. Other candidates: live authentik acceptance, backups of real devices, soak tests on real exporters and on an
 OPNsense appliance.
 
 ## 0. Establish the imported development baseline

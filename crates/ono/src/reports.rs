@@ -184,6 +184,24 @@ pub fn render_text(r: &Report, title: &str) -> String {
             );
         }
     }
+    let broken: Vec<_> = r.compliance.iter().filter(|c| c.failing > 0).collect();
+    if !broken.is_empty() {
+        let _ = writeln!(o, "\nCompliance:");
+        for c in broken.iter().take(10) {
+            let _ = writeln!(
+                o,
+                "  {} ({}): {} failing{}",
+                c.name,
+                c.severity,
+                c.failing,
+                if c.failing_names.is_empty() {
+                    String::new()
+                } else {
+                    format!(": {}", c.failing_names.join(", "))
+                }
+            );
+        }
+    }
     let backups: Vec<_> = r
         .config_backups
         .iter()
@@ -343,6 +361,26 @@ th{{font-weight:600;color:#3f4853;background:#f6f8fa}}.bad{{color:#b42318}}\
                         s.cert_expires_ms
                             .map(|t| format!("expires {}", local_time(t)))
                             .unwrap_or_default(),
+                    ]
+                })
+                .collect(),
+        );
+    }
+    if !r.compliance.is_empty() {
+        o.push_str("<h2>Compliance</h2>");
+        table(
+            &mut o,
+            &["Rule", "Severity", "Passing", "Failing", "Failing devices"],
+            r.compliance
+                .iter()
+                .take(100)
+                .map(|c| {
+                    vec![
+                        c.name.clone(),
+                        c.severity.clone(),
+                        c.passing.to_string(),
+                        c.failing.to_string(),
+                        c.failing_names.join(", "),
                     ]
                 })
                 .collect(),

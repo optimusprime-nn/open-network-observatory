@@ -161,7 +161,7 @@ function siteOptions(list, { all = 'All sites', none = 'No site' } = {}) {
 let timers = [];
 let cleanup = [];
 function every(ms, fn) { fn(); timers.push(setInterval(fn, ms)); }
-const pages = { overview, map, devices, device: deviceDetail, traffic, events, services, backups, logs, tools, exporters, discovery, reports, settings };
+const pages = { overview, map, devices, device: deviceDetail, traffic, events, services, backups, compliance, logs, tools, exporters, discovery, reports, settings };
 function route() {
   timers.forEach(clearInterval); timers = [];
   cleanup.forEach((f) => f()); cleanup = [];
@@ -172,7 +172,7 @@ function route() {
   view.className = page === 'map' ? 'full' : '';
   view.replaceChildren();
   $('#title').textContent = { overview: 'Overview', map: 'Network map', devices: 'Devices', device: 'Device', traffic: 'Traffic',
-    events: 'Events and alerts', services: 'Service checks', backups: 'Configuration backups', logs: 'Syslog', tools: 'Tools', exporters: 'NetFlow exporters', discovery: 'Discovery', reports: 'Reports', settings: 'Settings' }[page] || 'Overview';
+    events: 'Events and alerts', services: 'Service checks', backups: 'Configuration backups', compliance: 'Compliance', logs: 'Syslog', tools: 'Tools', exporters: 'NetFlow exporters', discovery: 'Discovery', reports: 'Reports', settings: 'Settings' }[page] || 'Overview';
   fn(arg).catch((e) => view.replaceChildren(empty('Could not load this page', e.message)));
 }
 window.addEventListener('hashchange', route);
@@ -305,6 +305,10 @@ async function overview() {
         h('div', { class: 'v', style: { color: o.config_backups.failing ? 'var(--bad)' : '' } }, o.config_backups.failing ? `${o.config_backups.failing} failing` : `${num(o.config_backups.total)} ok`),
         h('div', { class: 'l' }, 'Configuration backups'),
         h('div', { class: 's' }, o.config_backups.changed_24h ? `${o.config_backups.changed_24h} changed in the last 24 h` : 'no changes in the last 24 h')) : '',
+      o.compliance && o.compliance.rules > 0 ? h('a', { href: '#/compliance', class: 'card stat', style: { color: 'inherit', borderColor: o.compliance.violations ? 'var(--bad)' : '' } },
+        h('div', { class: 'v', style: { color: o.compliance.violations ? 'var(--bad)' : '' } }, o.compliance.violations ? `${num(o.compliance.violations)} violation${o.compliance.violations === 1 ? '' : 's'}` : '✓ compliant'),
+        h('div', { class: 'l' }, 'Compliance'),
+        h('div', { class: 's' }, o.compliance.violations ? `on ${o.compliance.failing_backups} backup${o.compliance.failing_backups === 1 ? '' : 's'}, ${o.compliance.rules} rules` : `${o.compliance.rules} rules checked`)) : '',
       stat(num(o.devices), 'Devices', `${num(o.devices_up)} up`),
       stat(num(o.snmp_devices), 'Managed (SNMP)', `${num(o.links)} links mapped`),
       stat(bytes(o.bytes_last_hour), 'Traffic, last hour', `${num(o.flows_last_hour)} flows`),
@@ -650,6 +654,7 @@ function deviceBody(d, { full = false } = {}) {
     h('h3', {}, 'Monitoring'), monitorBox(d),
     h('h3', {}, 'Service checks'), deviceChecks(d),
     h('h3', {}, 'Configuration backups'), deviceBackups(d),
+    h('h3', {}, 'Compliance'), deviceCompliance(d),
     h('h3', {}, 'Recent logs'), deviceLogs(d),
     h('h3', {}, 'Tools'), deviceTools(d),
     h('h3', {}, 'Edit'),
@@ -1016,7 +1021,8 @@ const EVENT_LABEL = { device_down: 'Device down', device_up: 'Device up', new_de
   interface_up: 'Interface up', exporter_silent: 'Exporter silent', exporter_resumed: 'Exporter resumed', inventory: 'Inventory', syslog: 'Syslog', trap: 'SNMP trap', test: 'Test',
   interface_high: 'Interface busy', interface_normal: 'Interface normal', traffic_high: 'High traffic', traffic_normal: 'Traffic normal',
   service_down: 'Service failing', service_up: 'Service working', cert_expiring: 'Certificate expiring',
-  config_changed: 'Configuration changed', backup_failed: 'Backup failed', backup_recovered: 'Backup working' };
+  config_changed: 'Configuration changed', backup_failed: 'Backup failed', backup_recovered: 'Backup working',
+  compliance_failed: 'Compliance rule broken', compliance_passed: 'Compliance rule met' };
 async function events() {
   const kind = h('select', {}, h('option', { value: '' }, 'All events'), Object.entries(EVENT_LABEL).map(([k, v]) => h('option', { value: k }, v)));
   const sev = h('select', {}, [['', 'Any severity'], ['warning', 'Warning and above'], ['critical', 'Critical only']].map(([v, t]) => h('option', { value: v }, t)));
@@ -1163,6 +1169,9 @@ async function reports() {
           h('td', {}, x.name, h('div', { class: 'muted' }, x.device || x.target)), h('td', {}, x.state === 'unknown' ? '–' : statusDot(x.state)),
           h('td', { class: 'num', style: { color: x.uptime != null && x.uptime < 99 ? 'var(--bad)' : '' } }, pct(x.uptime)),
           h('td', { class: 'num' }, x.avg_rtt_ms == null ? '–' : x.avg_rtt_ms.toFixed(0) + ' ms'))))),
+        (r.compliance || []).some((c) => c.failing > 0) && h('div', {}, h('h3', {}, 'Compliance'), table(['Rule', 'Failing', 'Devices'], r.compliance.filter((c) => c.failing > 0).slice(0, 25).map((c) => h('tr', {},
+          h('td', {}, c.name, h('div', { class: 'muted' }, c.severity)), h('td', { class: 'num', style: { color: 'var(--bad)' } }, num(c.failing)),
+          h('td', { style: { wordBreak: 'break-word' } }, c.failing_names.join(', ')))))),
         r.config_backups.some((b) => b.failing || b.changes > 0) && h('div', {}, h('h3', {}, 'Configuration backups'), table(['Backup', 'Changes', 'Last fetch'], r.config_backups.filter((b) => b.failing || b.changes > 0).slice(0, 25).map((b) => h('tr', {},
           h('td', {}, b.name, h('div', { class: 'muted' }, b.device || '')), h('td', { class: 'num' }, num(b.changes)),
           h('td', { style: { color: b.failing ? 'var(--bad)' : '' } }, b.failing ? 'failing: ' + (b.last_detail || '') : (b.last_ms ? ago(b.last_ms) : '–')))))),
@@ -1540,6 +1549,168 @@ function deviceBackups(d) {
         h('button', { onclick: () => backupForm(null, load, { device_id: d.id, target: ip, name: `${d.label || d.sys_name || d.hostname || ip} config` }, r.profiles) }, 'Back up its configuration')));
   };
   load();
+  return box;
+}
+
+// ---------- compliance ----------
+const postJson = (path, body) => api(path, { method: 'POST', body: JSON.stringify(body || {}) });
+const SEVERITY_COLOR = { critical: 'var(--bad)', warning: 'var(--warn, #c80)', info: 'var(--muted, #888)' };
+function severityPill(sev) {
+  return h('span', { class: 'pill', style: { color: SEVERITY_COLOR[sev] || '' } }, sev);
+}
+function ruleSummary(r) {
+  const pats = r.patterns.join('  |  ');
+  const what = r.kind === 'require' ? (r.block ? 'each block needs' : 'needs a line') : (r.block ? 'no block may have' : 'no line may be');
+  return [h('span', { class: 'muted' }, r.block ? `In "${r.block}"${r.unless.length ? ` (unless ${r.unless.join(' | ')})` : ''}: ${what} ` : `${what} `), h('span', { class: 'mono' }, pats)];
+}
+function ruleScope(r) {
+  const parts = [r.scope_profile && `profile ${r.scope_profile}`, r.scope_site && `site ${r.scope_site}`, r.scope_tag && `tag ${r.scope_tag}`, r.scope_name && `name ${r.scope_name}`].filter(Boolean);
+  return parts.length ? parts.join(', ') : 'all backups';
+}
+function complianceState(x) {
+  return h('span', { class: 'pill' }, statusDot(x.ok ? 'up' : 'down'), x.ok ? 'Pass' : 'Fail');
+}
+function findingsView(x, shown) {
+  if (x.ok) return h('span', { class: 'muted' }, 'passes');
+  if (!shown) return h('span', { class: 'muted' }, x.total ? `${x.total} offending line${x.total === 1 ? '' : 's'} (administrators see them)` : 'no line matches');
+  if (!x.findings.length) return h('span', { class: 'muted' }, 'no line matches');
+  return h('div', {}, h('div', { class: 'diff mono' }, x.findings.map((f) => h('div', { class: 'diff-del' }, `${String(f.line).padStart(5)}  ${f.text}`))),
+    x.total > x.findings.length && h('div', { class: 'muted' }, `and ${x.total - x.findings.length} more`));
+}
+async function compliance() {
+  const body = h('div'), note = h('div');
+  const filter = h('select', {}, [['', 'All rules'], ['failing', 'Rules with failures'], ['disabled', 'Disabled rules']].map(([v, t]) => h('option', { value: v }, t)));
+  let data = { rules: [], templates: [] };
+  view.append(h('div', { class: 'card' }, h('div', { class: 'row', style: { marginBottom: '12px' } }, filter,
+    h('span', { class: 'muted' }, 'Rules are checked against the newest stored configuration of each backup, whenever it changes.'),
+    h('span', { class: 'spacer' }),
+    canEdit() && h('button', { onclick: async (e) => {
+      const b = e.currentTarget; b.disabled = true;
+      try { const r = await postJson('/compliance/check', {}); toast(`Checked ${r.checked}: ${r.failing} failing`); } catch (err) { toast(err.message); }
+      b.disabled = false; load();
+    } }, 'Check now'),
+    canEdit() && h('button', { class: 'primary', onclick: () => ruleForm(null, load, data.templates) }, 'Add rule')), note, body));
+  async function load() {
+    data = await api('/compliance');
+    note.replaceChildren(...[
+      data.rules.length > 0 && h('div', { class: 'row', style: { marginBottom: '8px' } },
+        h('b', { style: { color: data.failing_results ? 'var(--bad)' : 'var(--accent-2)' } }, data.failing_results ? `${data.failing_results} violation${data.failing_results === 1 ? '' : 's'} on ${data.failing_backups} backup${data.failing_backups === 1 ? '' : 's'}` : '✓ Every checked backup passes'),
+        h('span', { class: 'muted' }, `${data.enabled_rules} enabled rule${data.enabled_rules === 1 ? '' : 's'}`))].filter(Boolean));
+    const f = filter.value;
+    const rules = data.rules.filter((r) => !f || (f === 'failing' ? r.failing > 0 : !r.enabled));
+    if (!data.rules.length) {
+      body.replaceChildren(empty('No compliance rules yet', 'Rules check every backed-up configuration: "must have an NTP server", "no Telnet on VTY lines", "no default SNMP communities". Start from a template with Add rule.'));
+      return;
+    }
+    body.replaceChildren(h('div', { style: { overflowX: 'auto' } }, h('table', {}, h('thead', {}, h('tr', {}, ['Severity', 'Rule', 'Applies to', 'Pass', 'Fail', ''].map((t) => h('th', {}, t)))),
+      h('tbody', {}, rules.map((r) => h('tr', { class: r.enabled ? '' : 'acked' },
+        h('td', {}, severityPill(r.severity)),
+        h('td', {}, h('div', {}, r.name, !r.enabled && h('span', { class: 'muted' }, ' (disabled)')), r.description && h('div', { class: 'muted' }, r.description), h('div', { style: { fontSize: '12px' } }, ...ruleSummary(r))),
+        h('td', { class: 'muted' }, ruleScope(r)),
+        h('td', { class: 'num', style: { color: r.passing ? 'var(--accent-2)' : '' } }, num(r.passing)),
+        h('td', { class: 'num', style: { color: r.failing ? 'var(--bad)' : '' } }, num(r.failing)),
+        h('td', { style: { whiteSpace: 'nowrap' } }, h('button', { onclick: () => ruleResults(r), title: 'Results per backup' }, 'Results'),
+          canEdit() && [' ', h('button', { onclick: () => ruleForm(r, load, data.templates), title: 'Edit' }, '✎')])))))));
+  }
+  filter.addEventListener('change', load);
+  every(30000, load);
+}
+async function ruleResults(r) {
+  const m = $('#modal');
+  const pane = h('div', {}, h('span', { class: 'muted' }, 'Loading…'));
+  m.replaceChildren(h('div', { class: 'box', style: { width: 'min(980px, 96vw)', maxHeight: '90vh', overflow: 'auto' } },
+    h('div', { class: 'row' }, h('h2', { style: { margin: 0 } }, r.name), severityPill(r.severity), h('span', { class: 'spacer' }), h('button', { onclick: () => { m.hidden = true; } }, 'Close')),
+    h('div', { style: { margin: '6px 0 10px', fontSize: '13px' } }, ...ruleSummary(r), h('span', { class: 'muted' }, ` · ${ruleScope(r)}`)), pane));
+  m.hidden = false;
+  const res = await api('/compliance/results?rule=' + r.id);
+  if (!res.results.length) { pane.replaceChildren(h('div', { class: 'muted' }, r.enabled ? 'No backup with a stored configuration falls under this rule yet.' : 'The rule is disabled.')); return; }
+  pane.replaceChildren(h('table', {}, h('thead', {}, h('tr', {}, ['', 'Backup', 'Since', 'Details'].map((t) => h('th', {}, t)))),
+    h('tbody', {}, res.results.map((x) => h('tr', {},
+      h('td', {}, complianceState(x)),
+      h('td', {}, h('div', {}, x.device_name || x.backup_name), x.device_name && h('div', { class: 'muted' }, x.backup_name)),
+      h('td', { class: 'muted', style: { whiteSpace: 'nowrap' } }, ago(x.since_ms)),
+      h('td', { style: { wordBreak: 'break-word' } }, findingsView(x, res.findings_shown)))))));
+}
+async function ruleForm(r, done, templates = []) {
+  const jobs = (await api('/config-backups').catch(() => ({ jobs: [], profiles: [] })));
+  const withConfig = jobs.jobs.filter((j) => j.latest_version);
+  const blank = { name: '', description: '', severity: 'warning', kind: 'require', patterns: [], block: '', unless: [], ignore_case: false, scope_profile: '', scope_site: '', scope_tag: '', scope_name: '', enabled: true };
+  const v = r ? { ...blank, ...r, block: r.block || '' } : { ...blank };
+  const m = $('#modal');
+  const fields = h('div', { class: 'form' });
+  const out = h('div', { class: 'muted', style: { minHeight: '1.4em', marginTop: '8px' } });
+  const testOut = h('div', { style: { marginTop: '8px' } });
+  const row = (label, el, help) => [h('label', {}, label), el, help ? h('div', { class: 'help' }, help) : null].filter(Boolean);
+  const text = (key, attrs = {}) => h('input', { type: 'text', value: v[key] ?? '', ...attrs, oninput: (e) => { v[key] = e.target.value; } });
+  const lines = (key, attrs = {}) => h('textarea', { rows: 3, class: 'mono', ...attrs, oninput: (e) => { v[key] = e.target.value.split('\n'); } }, (v[key] || []).join('\n'));
+  const select = (key, opts, onchange) => h('select', { onchange: (e) => { v[key] = e.target.value; if (onchange) onchange(); } },
+    opts.map(([val, t]) => h('option', { value: val, selected: v[key] === val }, t)));
+  function draw() {
+    const tpl = !r && templates.length > 0 && h('select', { onchange: (e) => {
+      const t = templates.find((x) => x.id === e.target.value);
+      if (t) Object.assign(v, { name: t.name, description: t.description, severity: t.severity, kind: t.kind, patterns: [...t.patterns], block: t.block || '', unless: [...t.unless], ignore_case: t.ignore_case });
+      draw();
+    } }, h('option', { value: '' }, 'Start from a template…'), templates.map((t) => h('option', { value: t.id }, `${t.name} — ${t.vendor}`)));
+    fields.replaceChildren(
+      ...(tpl ? row('Template', tpl, 'Fills in the rule; change anything before saving') : []),
+      ...row('Name', text('name', { placeholder: 'e.g. NTP server configured' })),
+      ...row('Description', text('description', { placeholder: 'Why this matters (optional)' })),
+      ...row('Severity', select('severity', [['info', 'Info'], ['warning', 'Warning'], ['critical', 'Critical']]), 'Of the alert when a device starts breaking the rule'),
+      ...row('Rule', select('kind', [['require', 'Require: a matching line must exist'], ['forbid', 'Forbid: no line may match']])),
+      ...row('Lines', lines('patterns', { placeholder: 'ntp server *' }), 'One pattern per line, any of them counts. The whole trimmed line must match; * matches anything, ? one character'),
+      ...row('Inside blocks', text('block', { placeholder: 'e.g. interface *Ethernet*  (empty = whole configuration)' }), 'Check each block that starts with a matching line, plus the indented lines under it'),
+      ...(v.block ? row('Skip blocks with', lines('unless', { rows: 2, placeholder: 'shutdown' }), 'Blocks containing a matching line are not checked') : []),
+      ...row('Ignore case', h('input', { type: 'checkbox', checked: !!v.ignore_case, onchange: (e) => (v.ignore_case = e.target.checked) })),
+      ...row('Only profile', text('scope_profile', { placeholder: 'any', list: 'cmp-profiles' }), 'Backup profile name; empty = every backup'),
+      h('datalist', { id: 'cmp-profiles' }, jobs.profiles.map((p) => h('option', { value: p.name }))),
+      ...row('Only site', text('scope_site', { placeholder: 'any' })),
+      ...row('Only tag', text('scope_tag', { placeholder: 'any' })),
+      ...row('Only backups named', text('scope_name', { placeholder: 'any, e.g. *core*' })),
+      ...row('Enabled', h('input', { type: 'checkbox', checked: !!v.enabled, onchange: (e) => (v.enabled = e.target.checked) })));
+  }
+  draw();
+  const payload = () => ({ name: (v.name || '').trim(), description: v.description || '', severity: v.severity, kind: v.kind, patterns: (v.patterns || []).filter((p) => p.trim()),
+    block: (v.block || '').trim() || null, unless: v.block ? (v.unless || []).filter((p) => p.trim()) : [], ignore_case: !!v.ignore_case,
+    scope_profile: v.scope_profile || '', scope_site: v.scope_site || '', scope_tag: v.scope_tag || '', scope_name: v.scope_name || '', enabled: !!v.enabled });
+  const say = (t, ok) => { out.textContent = t; out.style.color = ok == null ? '' : ok ? 'var(--accent-2)' : 'var(--bad)'; };
+  const close = () => { m.hidden = true; if (done) done(); };
+  const testPick = h('select', {}, withConfig.map((j) => h('option', { value: j.id }, j.device_name ? `${j.device_name} (${j.name})` : j.name)));
+  const tester = withConfig.length > 0 && h('div', { class: 'row', style: { marginTop: '10px' } }, 'Test against', testPick,
+    h('button', { onclick: async () => {
+      testOut.replaceChildren(h('span', { class: 'muted' }, 'Testing…'));
+      try {
+        const t = await postJson('/compliance/test', { backup_id: Number(testPick.value), rule: { ...payload(), name: payload().name || 'test' } });
+        testOut.replaceChildren(h('div', { style: { color: t.ok ? 'var(--accent-2)' : 'var(--bad)', marginBottom: '4px' } },
+          t.ok ? '✓ Passes' : `✗ Fails${t.total ? `: ${t.total} offending line${t.total === 1 ? '' : 's'}` : ': no line matches'}`, v.block ? (t.blocks ? ` (${t.blocks} block${t.blocks === 1 ? '' : 's'} checked)` : ' — but no block starts with a line matching "Inside blocks", so nothing was checked') : ''),
+          findingsView({ ok: t.ok, total: t.total, findings: t.findings }, true));
+      } catch (e) { testOut.replaceChildren(h('div', { style: { color: 'var(--bad)' } }, e.message)); }
+    } }, 'Test'));
+  m.replaceChildren(h('div', { class: 'box', style: { width: 'min(720px, 96vw)', maxHeight: '92vh', overflow: 'auto' } }, h('h2', {}, r ? 'Edit compliance rule' : 'Add a compliance rule'), fields,
+    tester || h('div', { class: 'muted', style: { marginTop: '8px' } }, 'Rules are tested against stored configurations: add a configuration backup first to try this one.'), testOut, out,
+    h('div', { class: 'row', style: { marginTop: '12px' } },
+      r && h('button', { class: 'danger', onclick: async () => { if (confirm(`Delete the rule "${r.name}" and its results?`)) { try { await api('/compliance/rules/' + r.id, { method: 'DELETE' }); close(); } catch (e) { say(e.message, false); } } } }, 'Delete'),
+      h('span', { class: 'spacer' }),
+      h('button', { onclick: () => { m.hidden = true; } }, 'Cancel'),
+      h('button', { class: 'primary', onclick: async () => {
+        try {
+          const res = await api(r ? '/compliance/rules/' + r.id : '/compliance/rules', { method: r ? 'PUT' : 'POST', body: JSON.stringify(payload()) });
+          const c = res.check;
+          toast(c ? `Saved. Checked ${c.checked} backup${c.checked === 1 ? '' : 's'}: ${c.failing} failing` : 'Saved');
+          close();
+        } catch (e) { say(e.message, false); }
+      } }, 'Save'))));
+  m.hidden = false;
+}
+function deviceCompliance(d) {
+  const box = h('div', {}, h('span', { class: 'muted' }, 'Loading…'));
+  api('/compliance/results?device=' + d.id).then((res) => {
+    if (!res.results.length) { box.replaceChildren(h('div', { class: 'muted' }, 'No compliance results for this device (rules check its configuration backups).')); return; }
+    const failing = res.results.filter((x) => !x.ok);
+    box.replaceChildren(h('div', { class: 'muted', style: { marginBottom: '4px' } }, failing.length ? `${failing.length} of ${res.results.length} checks fail` : `All ${res.results.length} checks pass`),
+      h('table', {}, h('tbody', {}, res.results.map((x) => h('tr', {},
+        h('td', {}, complianceState(x)), h('td', {}, h('div', {}, x.rule_name), h('div', { class: 'muted' }, x.severity)),
+        h('td', { style: { wordBreak: 'break-word' } }, findingsView(x, res.findings_shown)))))));
+  }).catch(() => box.replaceChildren(h('div', { class: 'muted' }, 'Compliance results unavailable.')));
   return box;
 }
 

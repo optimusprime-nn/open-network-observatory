@@ -285,6 +285,24 @@ pub fn render(app: &App) -> Result<String, String> {
             );
         }
     }
+    let rules = app.store.rules().map_err(|e| e.to_string())?;
+    o.metric(
+        "ono_compliance_failing",
+        "gauge",
+        "Backup jobs whose newest configuration breaks the rule (enabled rules only).",
+    );
+    for r in rules.iter().filter(|r| r.enabled) {
+        let id = r.id.to_string();
+        o.value(
+            "ono_compliance_failing",
+            &[
+                ("rule", r.name.as_str()),
+                ("id", id.as_str()),
+                ("severity", r.severity.as_str()),
+            ],
+            r.failing,
+        );
+    }
     o.metric(
         "ono_config_last_change_seconds",
         "gauge",

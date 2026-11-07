@@ -234,6 +234,15 @@ pub fn router(app: Shared) -> Router {
             "/config-backups/versions/{vid}/diff",
             get(crate::web_backups::diff),
         )
+        .route("/compliance", get(crate::web_compliance::list))
+        .route("/compliance/rules", post(crate::web_compliance::create))
+        .route(
+            "/compliance/rules/{id}",
+            axum::routing::put(crate::web_compliance::update).delete(crate::web_compliance::delete),
+        )
+        .route("/compliance/check", post(crate::web_compliance::check))
+        .route("/compliance/test", post(crate::web_compliance::test))
+        .route("/compliance/results", get(crate::web_compliance::results))
         .route("/topology", get(topology))
         .route("/traffic/top", get(top))
         .route("/traffic/series", get(series))
@@ -447,16 +456,18 @@ async fn overview(State(app): State<Shared>) -> ApiResult {
             a.store.service_counts(14 * 86_400_000).map_err(s)?,
             services_down,
             a.store.backup_counts(86_400_000).map_err(s)?,
+            a.store.compliance_counts().map_err(s)?,
         ))
     })
     .await?;
-    let (v, open, down, svc, services_down, bk) = (v.0, v.1, v.2, v.3, v.4, v.5);
+    let (v, open, down, svc, services_down, bk, cmp) = (v.0, v.1, v.2, v.3, v.4, v.5, v.6);
     let mut v = json!(v);
     v["open_alerts"] = json!(open);
     v["down"] = json!(down);
     v["services"] = json!({ "total": svc.0, "down": svc.1, "certs_expiring": svc.2 });
     v["services_down"] = json!(services_down);
     v["config_backups"] = json!({ "total": bk.0, "failing": bk.1, "changed_24h": bk.2 });
+    v["compliance"] = json!({ "rules": cmp.0, "violations": cmp.1, "failing_backups": cmp.2 });
     Ok(Json(v))
 }
 
