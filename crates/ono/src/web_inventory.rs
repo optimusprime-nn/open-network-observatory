@@ -21,8 +21,9 @@ fn bad(e: impl Into<String>) -> ApiError {
     ApiError(StatusCode::BAD_REQUEST, e.into())
 }
 
+/// An administrator of everything (not limited to some sites).
 fn admin(p: &Principal) -> Result<(), ApiError> {
-    if p.role == Role::Admin {
+    if p.role == Role::Admin && p.sites.is_none() {
         Ok(())
     } else {
         Err(ApiError(
@@ -64,15 +65,18 @@ pub struct DevicesQ {
 
 pub async fn devices(
     State(app): State<Shared>,
+    Extension(p): Extension<Principal>,
     Query(q): Query<DevicesQ>,
 ) -> Result<Response, ApiError> {
     let w = app.online_window_ms();
     let csv_out = q.format.as_deref() == Some("csv");
+    let sites = p.sites.clone();
     let rows = blocking(&app, move |a| {
         let f = DeviceFilter {
             q: &q.q,
             site: q.site.as_deref(),
             tag: q.tag.as_deref().filter(|t| !t.is_empty()),
+            sites: sites.as_deref(),
         };
         let limit = q.limit.unwrap_or(if csv_out { 5000 } else { 500 });
         a.store
@@ -224,6 +228,22 @@ pub async fn bulk(
     if b.ids.is_empty() {
         return Err(bad("no devices selected"));
     }
+    if p.sites.is_some() {
+        let scope = crate::scope::scope(&app, &p).await?;
+        for id in &b.ids {
+            crate::scope::require_device(&scope, Some(*id), "device")?;
+        }
+        if let Some(site) = &b.site
+            && site
+                .as_deref()
+                .is_none_or(|s| s.trim().is_empty() || !crate::scope::may_assign_site(&p, s))
+        {
+            return Err(ApiError(
+                StatusCode::FORBIDDEN,
+                "you can only move devices to one of your sites".into(),
+            ));
+        }
+    }
     let edit = BulkEdit {
         site: b.site.map(|s| s.filter(|s| !s.trim().is_empty())),
         add_tags: b.add_tags,
@@ -333,10 +353,44 @@ pub async fn import(
     Ok(Json(json!(res)))
 }
 
-pub async fn sites(State(app): State<Shared>) -> ApiResult {
+pub async fn sites(State(app): State<Shared>, Extension(p): Extension<Principal>) -> ApiResult {
     let w = app.online_window_ms();
+    let limit = p.sites.clone();
     let (sites, tags) = blocking(&app, move |a| {
-        Ok((a.store.sites(w).map_err(s)?, a.store.tags().map_err(s)?))
+        let mut sites = a.store.sites(w).map_err(s)?;
+        let Some(limit) = limit else {
+            return Ok((sites, a.store.tags().map_err(s)?));
+        };
+        sites.retain(|r| {
+            r.site
+                .as_deref()
+                .is_some_and(|x| limit.iter().any(|l| l.eq_ignore_ascii_case(x)))
+        });
+        // Tags of their own devices only.
+        let devices = a
+            .store
+            .devices_filtered(
+                &DeviceFilter {
+                    sites: Some(&limit),
+                    ..Default::default()
+                },
+                5000,
+                0,
+                w,
+            )
+            .map_err(s)?;
+        let mut tags: Vec<ono_store::TagRow> = Vec::new();
+        for t in devices.iter().flat_map(|d| d.tags.iter()) {
+            match tags.iter_mut().find(|x| &x.tag == t) {
+                Some(x) => x.devices += 1,
+                None => tags.push(ono_store::TagRow {
+                    tag: t.clone(),
+                    devices: 1,
+                }),
+            }
+        }
+        tags.sort_by(|a, b| a.tag.cmp(&b.tag));
+        Ok((sites, tags))
     })
     .await?;
     Ok(Json(json!({ "sites": sites, "tags": tags })))

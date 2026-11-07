@@ -44,6 +44,8 @@ pub struct LogQuery {
     pub max_severity: Option<u8>,
     pub text: Option<String>,
     pub limit: i64,
+    /// Only messages from devices at these sites (a site-limited user).
+    pub sites: Option<Vec<String>>,
 }
 
 pub const SEVERITY_NAMES: [&str; 8] = [
@@ -141,17 +143,20 @@ impl Store {
             .as_ref()
             .filter(|t| !t.is_empty())
             .map(|t| format!("%{t}%"));
+        let sites = crate::site_param(q.sites.as_deref());
         self.read(|c| {
-            c.prepare_cached(
+            c.prepare_cached(&format!(
                 "SELECT l.id, l.ts, l.source_ip, l.device_id,
                     COALESCE(d.label, d.sys_name, d.hostname, d.primary_ip), l.facility, l.severity, l.host, l.app, l.message
                  FROM syslog l LEFT JOIN devices d ON d.id = l.device_id
                  WHERE (?1 IS NULL OR l.device_id = ?1) AND (?2 IS NULL OR l.source_ip = ?2)
                     AND (?3 IS NULL OR l.severity <= ?3)
                     AND (?4 IS NULL OR l.message LIKE ?4 OR l.app LIKE ?4 OR l.host LIKE ?4)
+                    AND {}
                  ORDER BY l.id DESC LIMIT ?5",
-            )?
-            .query_map(params![q.device_id, q.source_ip, q.max_severity, text, q.limit.clamp(1, 5000)], |r| {
+                crate::groups::device_at_sites("?6", "l.device_id")
+            ))?
+            .query_map(params![q.device_id, q.source_ip, q.max_severity, text, q.limit.clamp(1, 5000), sites], |r| {
                 Ok(LogRow {
                     id: r.get(0)?,
                     ts: r.get(1)?,

@@ -31,8 +31,16 @@ pub struct ListQ {
 }
 
 /// Jobs, plus the profiles (names and kinds only) and presets to pick from.
-pub async fn list(State(app): State<Shared>, Query(q): Query<ListQ>) -> ApiResult {
-    let jobs = blocking(&app, move |a| a.store.backups(q.device).map_err(s)).await?;
+pub async fn list(
+    State(app): State<Shared>,
+    Extension(p): Extension<Principal>,
+    Query(q): Query<ListQ>,
+) -> ApiResult {
+    let scope = crate::scope::scope(&app, &p).await?;
+    let mut jobs = blocking(&app, move |a| a.store.backups(q.device).map_err(s)).await?;
+    if let Some(scope) = scope {
+        jobs.retain(|j| scope.device(j.device_id));
+    }
     let cfg = app
         .config
         .read()
@@ -173,9 +181,11 @@ pub async fn run(
     Extension(p): Extension<Principal>,
     Path(id): Path<i64>,
 ) -> ApiResult {
+    let scope = crate::scope::scope(&app, &p).await?;
     let job = blocking(&app, move |a| a.store.backup(id).map_err(s))
         .await?
         .ok_or_else(|| not_found("backup job"))?;
+    crate::scope::require_device(&scope, job.device_id, "backup job")?;
     let name = job.name.clone();
     let (outcome, row) = blocking(&app, move |a| {
         let cfg = a
@@ -201,9 +211,17 @@ pub async fn run(
     Ok(Json(json!({ "result": result, "job": row })))
 }
 
-pub async fn versions(State(app): State<Shared>, Path(id): Path<i64>) -> ApiResult {
+pub async fn versions(
+    State(app): State<Shared>,
+    Extension(p): Extension<Principal>,
+    Path(id): Path<i64>,
+) -> ApiResult {
+    let scope = crate::scope::scope(&app, &p).await?;
     let v = blocking(&app, move |a| {
-        if a.store.backup(id).map_err(s)?.is_none() {
+        let Some(job) = a.store.backup(id).map_err(s)? else {
+            return Ok(None);
+        };
+        if scope.as_ref().is_some_and(|sc| !sc.device(job.device_id)) {
             return Ok(None);
         }
         a.store.config_versions(id).map(Some).map_err(s)
@@ -242,11 +260,18 @@ pub async fn version(
     Path(vid): Path<i64>,
     Query(q): Query<VersionQ>,
 ) -> Result<Response, ApiError> {
+    let scope = crate::scope::scope(&app, &p).await?;
     let (v, text, job) = blocking(&app, move |a| {
         let Some((v, text)) = a.store.config_version(vid).map_err(s)? else {
             return Ok(None);
         };
         let job = a.store.backup(v.backup_id).map_err(s)?;
+        if scope
+            .as_ref()
+            .is_some_and(|sc| !sc.device(job.as_ref().and_then(|j| j.device_id)))
+        {
+            return Ok(None);
+        }
         Ok(Some((v, text, job)))
     })
     .await?
@@ -289,14 +314,22 @@ pub struct DiffQ {
 /// Differences from `against` (or the previous version) to `vid`.
 pub async fn diff(
     State(app): State<Shared>,
+    Extension(p): Extension<Principal>,
     Path(vid): Path<i64>,
     Query(q): Query<DiffQ>,
 ) -> ApiResult {
     let context = q.context.unwrap_or(3).min(50);
+    let scope = crate::scope::scope(&app, &p).await?;
     let found = blocking(&app, move |a| {
         let Some((new_v, new_t)) = a.store.config_version(vid).map_err(s)? else {
             return Ok(None);
         };
+        if let Some(sc) = &scope {
+            let job = a.store.backup(new_v.backup_id).map_err(s)?;
+            if !sc.device(job.and_then(|j| j.device_id)) {
+                return Ok(None);
+            }
+        }
         let old_id = match q.against {
             Some(x) => Some(x),
             None => a.store.previous_config_version(vid).map_err(s)?,

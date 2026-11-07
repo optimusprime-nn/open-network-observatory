@@ -101,6 +101,8 @@ pub struct EventQuery {
     pub unacknowledged: bool,
     pub min_severity: Option<Severity>,
     pub limit: i64,
+    /// Only events of devices at these sites (a site-limited user).
+    pub sites: Option<Vec<String>>,
 }
 
 pub(crate) fn emit(
@@ -338,12 +340,20 @@ impl Store {
             c.prepare_cached(&format!(
                 "SELECT id, ts, kind, severity, device_id, subject, message, acknowledged FROM events
                  WHERE ts >= ?1 AND (?2 IS NULL OR device_id = ?2) AND (?3 IS NULL OR kind = ?3)
-                    AND (?4 = 0 OR acknowledged = 0) AND severity IN ({})
+                    AND (?4 = 0 OR acknowledged = 0) AND severity IN ({}) AND {}
                  ORDER BY id DESC LIMIT ?5",
-                severities_at_least(q.min_severity)
+                severities_at_least(q.min_severity),
+                crate::groups::device_at_sites("?6", "device_id")
             ))?
             .query_map(
-                params![q.since_ms.unwrap_or(0), q.device_id, q.kind, q.unacknowledged, q.limit.clamp(1, 5000)],
+                params![
+                    q.since_ms.unwrap_or(0),
+                    q.device_id,
+                    q.kind,
+                    q.unacknowledged,
+                    q.limit.clamp(1, 5000),
+                    crate::site_param(q.sites.as_deref())
+                ],
                 event_row,
             )?
             .collect()

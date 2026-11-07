@@ -200,12 +200,34 @@ pub const TEMPLATES: &[Template] = &[
 ];
 
 /// Rules with pass/fail counts, the overall counts and the templates.
-pub async fn list(State(app): State<Shared>) -> ApiResult {
-    let (rules, counts) = blocking(&app, |a| {
-        Ok((
-            a.store.rules().map_err(s)?,
-            a.store.compliance_counts().map_err(s)?,
-        ))
+pub async fn list(State(app): State<Shared>, Extension(p): Extension<Principal>) -> ApiResult {
+    let scope = crate::scope::scope(&app, &p).await?;
+    let (rules, counts) = blocking(&app, move |a| {
+        let mut rules = a.store.rules().map_err(s)?;
+        let Some(scope) = scope else {
+            return Ok((rules, a.store.compliance_counts().map_err(s)?));
+        };
+        // Counts over the user's own jobs only.
+        let results: Vec<_> = a
+            .store
+            .compliance_results(None, None, None, false)
+            .map_err(s)?
+            .into_iter()
+            .filter(|r| scope.device(r.device_id))
+            .collect();
+        for r in &mut rules {
+            r.passing = results.iter().filter(|x| x.rule_id == r.id && x.ok).count() as i64;
+            r.failing = results
+                .iter()
+                .filter(|x| x.rule_id == r.id && !x.ok)
+                .count() as i64;
+        }
+        let failing: Vec<_> = results.iter().filter(|x| !x.ok).collect();
+        let mut jobs: Vec<i64> = failing.iter().map(|x| x.backup_id).collect();
+        jobs.sort_unstable();
+        jobs.dedup();
+        let enabled = rules.iter().filter(|r| r.enabled).count() as i64;
+        Ok((rules, (enabled, failing.len() as i64, jobs.len() as i64)))
     })
     .await?;
     Ok(Json(json!({
@@ -385,12 +407,16 @@ pub async fn results(
     Extension(p): Extension<Principal>,
     Query(q): Query<ResultsQ>,
 ) -> ApiResult {
+    let scope = crate::scope::scope(&app, &p).await?;
     let mut rows = blocking(&app, move |a| {
         a.store
             .compliance_results(q.rule, q.backup, q.device, q.failing)
             .map_err(s)
     })
     .await?;
+    if let Some(scope) = scope {
+        rows.retain(|r| scope.device(r.device_id));
+    }
     let admin = p.role == Role::Admin;
     if !admin {
         for r in &mut rows {
@@ -422,6 +448,12 @@ pub async fn test(
     }
     let n = b.rule.into_new();
     let backup = b.backup_id;
+    if let Some(scope) = crate::scope::scope(&app, &p).await? {
+        let job = blocking(&app, move |a| a.store.backup(backup).map_err(s)).await?;
+        if !job.is_some_and(|j| scope.device(j.device_id)) {
+            return Err(crate::scope::not_found("backup job"));
+        }
+    }
     let a = app.clone();
     let outcome = tokio::task::spawn_blocking(move || a.store.test_rule(&n, backup))
         .await
