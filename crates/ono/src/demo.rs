@@ -554,6 +554,91 @@ fn seed_collector(store: &Store) {
         message: "No answer for 3 checks.".into(),
     }];
     let summary = r#"{"devices":4,"devices_up":3,"open_alerts":1,"flows_last_hour":1200,"bytes_last_hour":48000000}"#;
+    let mut devices = devices;
+    devices[0].tags = vec!["edge".into()];
+    devices[1].tags = vec!["core".into()];
+    let link = |from: i64, to: i64, a: &str, b: &str| ono_store::RemoteLink {
+        from,
+        to,
+        kind: "lldp".into(),
+        from_port: a.into(),
+        to_port: b.into(),
+        confidence: "high".into(),
+        bytes_per_s: 0,
+    };
+    let links = [
+        link(1, 2, "port2", "Gi0/1"),
+        link(2, 3, "Gi0/8", "eth0"),
+        link(2, 4, "Gi0/12", "eth0"),
+    ];
+    // A day of branch traffic: busier in the day, quiet at night.
+    let minute = now - now % 60_000;
+    let traffic: Vec<ono_store::SeriesPoint> = (0..1440)
+        .map(|i| {
+            let t = minute - i * 60_000;
+            let hour = (t / 3_600_000) % 24;
+            let base = if (7..19).contains(&hour) {
+                900_000
+            } else {
+                120_000
+            };
+            let wobble = ((i as f64 / 9.0).sin() * 60_000.0 + (i as f64 / 2.3).sin() * 25_000.0)
+                as i64
+                + 90_000;
+            ono_store::SeriesPoint {
+                t,
+                bytes: base + wobble,
+                packets: (base + wobble) / 700,
+                flows: 15 + i % 11,
+            }
+        })
+        .collect();
+    use crate::federation::{TopEntry, TopLists};
+    let entry = |key: &str,
+                 label: Option<&str>,
+                 peer: Option<(&str, Option<&str>)>,
+                 port: Option<i64>,
+                 bytes: i64| TopEntry {
+        key: key.into(),
+        label: label.map(String::from),
+        peer: peer.map(|p| p.0.into()),
+        peer_label: peer.and_then(|p| p.1.map(String::from)),
+        protocol: Some(if port == Some(4500) { 17 } else { 6 }),
+        port,
+        bytes,
+        packets: bytes / 900,
+        flows: bytes / 40_000 + 1,
+    };
+    let top = TopLists {
+        minutes: 60,
+        talkers: vec![
+            entry("10.50.0.1", Some("branch-fw"), None, None, 31_000_000),
+            entry("10.50.0.31", None, None, None, 12_500_000),
+            entry("10.50.0.3", Some("branch-ap"), None, None, 4_200_000),
+        ],
+        conversations: vec![
+            entry(
+                "10.50.0.31",
+                None,
+                Some(("203.0.113.80", None)),
+                Some(443),
+                12_000_000,
+            ),
+            entry(
+                "10.50.0.1",
+                Some("branch-fw"),
+                Some(("198.51.100.7", None)),
+                Some(4500),
+                9_800_000,
+            ),
+        ],
+        ports: vec![
+            entry("6/443", None, None, Some(443), 28_000_000),
+            entry("17/4500", None, None, Some(4500), 9_800_000),
+        ],
+        protocols: vec![entry("6", None, None, None, 36_000_000)],
+    };
+    let top = serde_json::to_string(&top).unwrap_or_default();
     let _ = store.record_report(
         id,
         ono_store::IncomingReport {
@@ -562,6 +647,10 @@ fn seed_collector(store: &Store) {
             summary,
             devices: &devices,
             events: &events,
+            traffic: &traffic,
+            top: Some(&top),
+            links: &links,
+            dashboard_url: Some("https://branch-office.example:8787"),
         },
         now,
     );

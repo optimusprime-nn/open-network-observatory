@@ -1657,6 +1657,7 @@ fn federation_reports_devices_events_cursor_and_silence() {
                     dev(2, "dup", "up"),
                 ],
                 events: &[ev(11, "critical"), ev(10, "warning")],
+                ..Default::default()
             },
             10_000,
         )
@@ -1696,6 +1697,7 @@ fn federation_reports_devices_events_cursor_and_silence() {
                 summary: "{}",
                 devices: &[dev(3, "sw3", "up")],
                 events: &[ev(10, "warning"), ev(11, "critical")],
+                ..Default::default()
             },
             20_000,
         )
@@ -1718,7 +1720,8 @@ fn federation_reports_devices_events_cursor_and_silence() {
                 source_ip: None,
                 summary: "",
                 devices: &[],
-                events: &many
+                events: &many,
+                ..Default::default()
             },
             30_000
         )
@@ -1737,6 +1740,7 @@ fn federation_reports_devices_events_cursor_and_silence() {
             summary: "",
             devices: &[],
             events: &[],
+            ..Default::default()
         },
         210_000,
     )
@@ -1778,4 +1782,138 @@ fn federation_reports_devices_events_cursor_and_silence() {
         .unwrap()
         .is_empty()
     );
+}
+
+#[test]
+fn federation_traffic_links_tags_and_top_lists() {
+    let (_d, s) = open();
+    let id = s.create_collector("branch-t", "hash-t").unwrap();
+    let other = s.create_collector("branch-u", "hash-u").unwrap();
+    let dev = |id: i64, tags: &[&str]| RemoteDevice {
+        id,
+        name: format!("sw{id}"),
+        kind: "switch".into(),
+        status: "up".into(),
+        tags: tags.iter().map(|t| t.to_string()).collect(),
+        ..Default::default()
+    };
+    let link = |from: i64, to: i64| RemoteLink {
+        from,
+        to,
+        kind: "lldp".into(),
+        from_port: "Gi0/1".into(),
+        to_port: "Gi0/2".into(),
+        confidence: "bogus".into(),
+        bytes_per_s: -5,
+    };
+    let now = now_ms();
+    let minute = now - now % 60_000;
+    let pt = |t: i64, bytes: i64| SeriesPoint {
+        t,
+        bytes,
+        packets: 1,
+        flows: 1,
+    };
+    let report = |traffic: &[SeriesPoint], top: Option<&str>| {
+        s.record_report(
+            id,
+            IncomingReport {
+                version: "0.1.0",
+                summary: "{}",
+                devices: &[dev(1, &["core", "", "b\u{7}"]), dev(2, &[])],
+                links: &[link(1, 2), link(1, 99), link(2, 2)],
+                traffic,
+                top,
+                dashboard_url: Some("https://ono.branch.example"),
+                ..Default::default()
+            },
+            now,
+        )
+        .unwrap();
+    };
+    report(
+        &[
+            pt(minute - 60_000, 100),
+            pt(minute, 50),
+            // Not a whole minute, in the future, too old: dropped.
+            pt(minute - 30_000, 7),
+            pt(minute + 60_000, 7),
+            pt(minute - 40 * 86_400_000, 7),
+        ],
+        Some("{\"minutes\":60}"),
+    );
+    let series = s.collector_series(Some(id), 60).unwrap();
+    assert_eq!(series.iter().map(|p| p.bytes).sum::<i64>(), 150);
+    // The newest minute sent again replaces the stored one.
+    report(&[pt(minute, 80)], None);
+    assert_eq!(
+        s.collector_series(Some(id), 60)
+            .unwrap()
+            .iter()
+            .map(|p| p.bytes)
+            .sum::<i64>(),
+        180
+    );
+    assert!(s.collector_series(Some(other), 60).unwrap().is_empty());
+    assert_eq!(s.collector_series(None, 60).unwrap().len(), 2);
+    let totals = s.collector_traffic(60).unwrap();
+    assert_eq!(totals.len(), 2);
+    assert_eq!(
+        (totals[0].collector.as_str(), totals[0].bytes),
+        ("branch-t", 180)
+    );
+    assert_eq!(totals[1].bytes, 0);
+    // Top lists are kept when a report has none.
+    assert_eq!(
+        s.collector_top(id).unwrap().unwrap(),
+        ("{\"minutes\":60}".to_string(), now)
+    );
+    assert!(s.collector_top(other).unwrap().is_none());
+    // Only the link between two reported, different devices; cleaned.
+    let links = s.collector_links(None).unwrap();
+    assert_eq!(links.len(), 1);
+    assert_eq!(links[0].0, id);
+    assert_eq!(
+        (links[0].1.confidence.as_str(), links[0].1.bytes_per_s),
+        ("low", 0)
+    );
+    let devs = s.collector_devices(Some(id), "").unwrap();
+    assert_eq!(devs[0].device.tags, ["core", "b"]);
+    assert_eq!(s.collector_devices(None, "core").unwrap().len(), 1);
+    assert_eq!(s.collector_devices(None, "branch-t").unwrap().len(), 2);
+    assert_eq!(
+        s.collector(id).unwrap().unwrap().dashboard_url.as_deref(),
+        Some("https://ono.branch.example")
+    );
+    // Limits.
+    let many: Vec<SeriesPoint> = (0..MAX_REPORT_MINUTES as i64 + 1)
+        .map(|i| pt(minute - i * 60_000, 1))
+        .collect();
+    assert!(
+        s.record_report(
+            id,
+            IncomingReport {
+                traffic: &many,
+                ..Default::default()
+            },
+            now
+        )
+        .is_err()
+    );
+    let big = "x".repeat(MAX_TOP_BYTES + 1);
+    assert!(
+        s.record_report(
+            id,
+            IncomingReport {
+                top: Some(&big),
+                ..Default::default()
+            },
+            now
+        )
+        .is_err()
+    );
+    // Removing a collector removes its traffic and links.
+    s.delete_collector(id).unwrap();
+    assert!(s.collector_series(None, 60).unwrap().is_empty());
+    assert!(s.collector_links(None).unwrap().is_empty());
 }

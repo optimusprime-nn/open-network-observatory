@@ -1022,6 +1022,12 @@ pub(crate) fn maintenance(
         params![agg_cut, STEP_BUCKETS],
     )?;
     backlog |= n > 0;
+    let n = conn.execute(
+        "DELETE FROM collector_traffic WHERE bucket_ms IN
+            (SELECT DISTINCT bucket_ms FROM collector_traffic WHERE bucket_ms < ?1 ORDER BY bucket_ms LIMIT ?2)",
+        params![agg_cut, STEP_BUCKETS * 10],
+    )?;
+    backlog |= n > 0;
 
     // Size budget: oldest raw flows first; once none are left, the oldest
     // rollup minutes.

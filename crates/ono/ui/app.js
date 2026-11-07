@@ -357,8 +357,12 @@ async function map() {
   const window_ = h('select', {}, [['1', 'Traffic: 1 min'], ['5', '5 min'], ['15', '15 min'], ['60', '1 hour']].map(([v, t]) => h('option', { value: v, selected: v === '5' }, t)));
   const siteF = h('select', { title: 'Show one site', onchange: () => { store.set('ono.map.site', siteF.value); layout.heat = Math.max(layout.heat, .4); userCam = false; } }, h('option', { value: '*' }, 'All sites'));
   const bySite = h('input', { type: 'checkbox', checked: store.get('ono.map.bysite') === '1', onchange: () => { store.set('ono.map.bysite', bySite.checked ? '1' : '0'); layout.heat = Math.max(layout.heat, .6); } });
-  siteList(true).then((l) => {
-    siteF.replaceChildren(...siteOptions(l).filter(Boolean));
+  const remote = h('input', { type: 'checkbox', checked: store.get('ono.map.remote') !== '0', onchange: () => { store.set('ono.map.remote', remote.checked ? '1' : '0'); load(); } });
+  const remoteLabel = h('label', { class: 'pill', hidden: true, title: 'Also show the devices and links that remote collectors report (each collector is its own site)' }, remote, 'Remote collectors');
+  collectorsList().then((l) => { remoteLabel.hidden = !l.length; if (l.length && remote.checked) load(); });
+  // Sites, then one more choice per remote collector: all of its devices.
+  Promise.all([siteList(true), collectorsList()]).then(([l, cs]) => {
+    siteF.replaceChildren(...siteOptions(l).filter(Boolean), ...cs.map((c) => h('option', { value: 'remote:' + c.name }, `${c.name} (remote collector)`)));
     const want = store.get('ono.map.site') || '*';
     siteF.value = [...siteF.options].some((o) => o.value === want) ? want : '*';
   }).catch(() => {});
@@ -369,7 +373,7 @@ async function map() {
     h('span', { class: 'muted' }, h('span', { class: 'edge-key' }), ' LLDP/CDP ', h('span', { class: 'edge-key medium' }), ' switch port ', h('span', { class: 'edge-key low' }), ' ARP/flow'));
   wrap.append(canvas,
     h('div', { class: 'map-tools' }, search, window_, siteF,
-      h('label', { class: 'pill', title: 'Pull devices of the same site together' }, bySite, 'Group by site'),
+      h('label', { class: 'pill', title: 'Pull devices of the same site together' }, bySite, 'Group by site'), remoteLabel,
       h('label', { class: 'pill' }, hideHosts, 'Infrastructure only'),
       h('label', { class: 'pill' }, showArp, 'Inferred links'),
       h('label', { class: 'pill' }, animate, 'Animate traffic'),
@@ -393,7 +397,8 @@ async function map() {
   };
   function visible(n) {
     if (hidden.has(n.kind)) return false;
-    if (siteF.value !== '*' && n.kind !== 'external' && (n.site || '') !== siteF.value) return false;
+    if (siteF.value.startsWith('remote:')) { if (n.collector !== siteF.value.slice(7)) return false; }
+    else if (siteF.value !== '*' && n.kind !== 'external' && (n.site || '') !== siteF.value) return false;
     if (hideHosts.checked && !infra.has(n.kind)) return false;
     return true;
   }
@@ -401,7 +406,7 @@ async function map() {
     return edges.filter((e) => e.a && e.b && visible(e.a) && visible(e.b) && (showArp.checked || e.confidence !== 'low'));
   }
   async function load() {
-    const t = await api('/topology?minutes=' + window_.value);
+    const t = await api('/topology?minutes=' + window_.value + (remote.checked && collectorsCache?.length ? '&remote=true' : ''));
     const old = byId;
     byId = new Map();
     nodes = t.nodes.map((n) => {
@@ -609,6 +614,7 @@ async function map() {
   canvas.addEventListener('mouseleave', () => { $('#tooltip').hidden = true; });
   function select(n) {
     selected = n;
+    if (n.collector) { remoteDevice({ ...n, name: n.label }); return; }
     if (n.id < 0) { openDrawer(h('div', {}, h('h2', {}, 'External / unknown'), h('p', { class: 'muted' }, 'Traffic to addresses that are not in the inventory (internet, other sites, or hosts not yet discovered).'), h('a', { href: '#/traffic' }, 'See conversations →'))); return; }
     showDevice(n.id);
   }
@@ -688,6 +694,31 @@ async function showDevice(id) {
   const d = await api('/devices/' + id);
   openDrawer(deviceBody(d));
 }
+// Remote collectors, for pages that merge their data in ([] for accounts
+// limited to sites, which do not see collectors).
+let collectorsCache = null;
+async function collectorsList() {
+  if (me && me.sites) return (collectorsCache = []);
+  try { collectorsCache = (await api('/federation/collectors')).collectors; } catch (_) { collectorsCache = []; }
+  return collectorsCache;
+}
+function dashboardLink(c, text) {
+  return c && c.dashboard_url ? h('a', { href: c.dashboard_url, target: '_blank', rel: 'noopener noreferrer', title: 'This collector\'s own dashboard' }, text || 'Open ↗') : '';
+}
+// A device a remote collector reported: read-only, edited on the collector.
+function remoteDevice(d) {
+  const c = (collectorsCache || []).find((x) => x.id === d.collector_id);
+  const row = (k, v) => v != null && v !== '' && h('tr', {}, h('th', { style: { textAlign: 'left', paddingRight: '12px' } }, k), h('td', {}, v));
+  openDrawer(h('div', {},
+    h('h2', {}, statusDot(d.status), ' ', d.name),
+    h('p', { class: 'muted' }, `Reported by the remote collector ${d.collector}`, c && c.last_seen_ms ? `, last report ${ago(c.last_seen_ms)}` : '', '. Edit it on that collector.'),
+    h('table', {}, h('tbody', {}, [
+      row('Type', KIND_LABEL[d.kind] || d.kind), row('Address', d.ip && h('span', { class: 'mono' }, d.ip)), row('MAC', d.mac && h('span', { class: 'mono' }, d.mac)),
+      row('Vendor', d.vendor), row('Site', d.site), row('Tags', (d.tags || []).length ? tagPills(d.tags) : ''), row('SNMP', d.snmp ? 'yes' : ''),
+      row('Status', d.status), row('Last seen', d.last_seen ? ago(d.last_seen) : ''), row('Collector', d.collector)].filter(Boolean))),
+    h('div', { class: 'row', style: { marginTop: '12px' } }, dashboardLink(c, `Open ${d.collector}'s dashboard ↗`),
+      h('a', { href: '#/collectors' }, 'Collectors →'))));
+}
 async function deviceDetail(id) {
   const d = await api('/devices/' + id);
   $('#title').textContent = d.name;
@@ -705,14 +736,16 @@ async function devices() {
   const statusF = h('select', {}, h('option', { value: '' }, 'Any status'), h('option', { value: 'up' }, 'Up'), h('option', { value: 'down' }, 'Not seen recently'));
   const siteF = h('select', {}, h('option', { value: '*' }, 'All sites'));
   const tagF = h('select', {}, h('option', { value: '' }, 'Any tag'));
+  // Where: this ONO, everywhere, or one remote collector.
+  const whereF = h('select', { hidden: true, title: 'Devices of this ONO, of remote collectors, or both', onchange: () => { store.set('ono.devices.where', whereF.value); load(); } });
   const fileIn = h('input', { type: 'file', accept: '.csv,text/csv', style: { display: 'none' }, onchange: importCsv });
-  const body = h('div'), bulkBar = h('div', { class: 'bulk', hidden: true });
+  const body = h('div'), bulkBar = h('div', { class: 'bulk', hidden: true }), hint = h('div');
   const picked = new Set();
   let sortKey = 'kind', dir = 1, rows = [];
-  view.append(h('div', { class: 'card' }, h('div', { class: 'row', style: { marginBottom: '12px' } }, q, kindF, statusF, siteF, tagF, h('span', { class: 'spacer' }),
+  view.append(h('div', { class: 'card' }, h('div', { class: 'row', style: { marginBottom: '12px' } }, q, whereF, kindF, statusF, siteF, tagF, h('span', { class: 'spacer' }),
     h('button', { onclick: () => download('/devices?format=csv&' + filterQuery(), 'ono-devices.csv').catch((e) => toast(e.message)), title: 'Download the devices matching the search, site and tag filters' }, 'Export CSV'),
     h('button', { onclick: () => fileIn.click(), title: 'Create or update devices from a CSV with an "ip" column and any of label, kind, site, tags, notes, monitored' }, 'Import CSV'), fileIn),
-    bulkBar, body));
+    bulkBar, hint, body));
   async function loadSites() {
     const l = await siteList(true);
     const [sv, tv] = [siteF.value, tagF.value];
@@ -720,7 +753,7 @@ async function devices() {
     tagF.replaceChildren(h('option', { value: '' }, 'Any tag'), ...l.tags.map((t) => h('option', { value: t.tag }, `#${t.tag} (${t.devices})`))); tagF.value = [...tagF.options].some((o) => o.value === tv) ? tv : '';
   }
   const filterQuery = () => new URLSearchParams({ q: q.value, ...(siteF.value !== '*' && { site: siteF.value }), ...(tagF.value && { tag: tagF.value }) }).toString();
-  const order = (d) => ({ kind: KINDS.indexOf(d.kind), name: d.name.toLowerCase(), ip: ipKey(d.ip), mac: d.mac || '', vendor: d.vendor || '', site: (d.site || '~').toLowerCase(), last_seen: -d.last_seen }[sortKey]);
+  const order = (d) => ({ kind: KINDS.indexOf(d.kind), name: d.name.toLowerCase(), ip: ipKey(d.ip), mac: d.mac || '', vendor: d.vendor || '', site: (d.site || '~').toLowerCase(), collector: (d.collector || '').toLowerCase(), last_seen: -d.last_seen }[sortKey]);
   const shown = () => rows.filter((d) => (!kindF.value || d.kind === kindF.value) && (!statusF.value || d.status === statusF.value));
   function renderBulk() {
     bulkBar.hidden = picked.size === 0;
@@ -753,15 +786,18 @@ async function devices() {
     const f = shown();
     f.sort((a, b) => (order(a) < order(b) ? -1 : order(a) > order(b) ? 1 : ipKey(a.ip) < ipKey(b.ip) ? -1 : 1) * dir);
     const th = (k, t) => h('th', { class: 'sort', onclick: () => { dir = sortKey === k ? -dir : 1; sortKey = k; render(); } }, t, sortKey === k ? (dir > 0 ? ' ▲' : ' ▼') : '');
-    const all = h('input', { type: 'checkbox', title: 'Select all shown', checked: f.length > 0 && f.every((d) => picked.has(d.id)),
-      onchange: (e) => { f.forEach((d) => (e.target.checked ? picked.add(d.id) : picked.delete(d.id))); render(); } });
+    const mine = f.filter((d) => !d.collector);
+    const all = h('input', { type: 'checkbox', title: 'Select all shown', checked: mine.length > 0 && mine.every((d) => picked.has(d.id)),
+      onchange: (e) => { mine.forEach((d) => (e.target.checked ? picked.add(d.id) : picked.delete(d.id))); render(); } });
+    const merged = whereF.value !== 'local';
     body.replaceChildren(f.length ? h('table', {},
-      h('thead', {}, h('tr', {}, h('th', {}, all), h('th', {}, ''), th('name', 'Name'), th('kind', 'Type'), th('ip', 'Address'), th('mac', 'MAC'), th('vendor', 'Vendor'), th('site', 'Site'), h('th', {}, 'Services'), th('last_seen', 'Last seen'))),
-      h('tbody', {}, f.map((d) => h('tr', { class: 'click' + (picked.has(d.id) ? ' picked' : ''), onclick: () => showDevice(d.id) },
-        h('td', { onclick: (e) => e.stopPropagation() }, h('input', { type: 'checkbox', checked: picked.has(d.id), onchange: (e) => { e.target.checked ? picked.add(d.id) : picked.delete(d.id); render(); } })),
+      h('thead', {}, h('tr', {}, h('th', {}, all), h('th', {}, ''), th('name', 'Name'), th('kind', 'Type'), th('ip', 'Address'), th('mac', 'MAC'), th('vendor', 'Vendor'), th('site', 'Site'), merged && th('collector', 'Where'), h('th', {}, 'Services'), th('last_seen', 'Last seen'))),
+      h('tbody', {}, f.map((d) => h('tr', { class: 'click' + (picked.has(d.id) ? ' picked' : ''), onclick: () => (d.collector ? remoteDevice(d) : showDevice(d.id)) },
+        h('td', { onclick: (e) => e.stopPropagation() }, d.collector ? '' : h('input', { type: 'checkbox', checked: picked.has(d.id), onchange: (e) => { e.target.checked ? picked.add(d.id) : picked.delete(d.id); render(); } })),
         h('td', {}, statusDot(d.status)), h('td', {}, d.name, d.snmp ? h('span', { class: 'pill', style: { marginLeft: '6px' } }, 'SNMP') : '', ' ', tagPills(d.tags)), h('td', {}, kindPill(d.kind)),
         h('td', { class: 'mono' }, d.ip || '–'), h('td', { class: 'mono' }, d.mac || '–'), h('td', {}, d.vendor || ''), h('td', {}, d.site || ''),
-        h('td', { class: 'muted' }, d.open_ports.slice(0, 6).map((p) => PORT[p] || p).join(', ')), h('td', { class: 'muted' }, ago(d.last_seen))))))
+        merged && h('td', {}, d.collector ? h('span', { class: 'pill tag', title: 'Reported by this remote collector' }, d.collector) : h('span', { class: 'muted' }, 'This ONO')),
+        h('td', { class: 'muted' }, (d.open_ports || []).slice(0, 6).map((p) => PORT[p] || p).join(', ')), h('td', { class: 'muted' }, ago(d.last_seen))))))
       : empty('No matching devices', rows.length ? 'Try a different filter.' : 'Press Scan now to discover your network, or import a CSV.'));
     body.prepend(h('div', { class: 'muted', style: { marginBottom: '6px' } }, `${f.length} of ${rows.length} devices`));
     renderBulk();
@@ -776,11 +812,36 @@ async function devices() {
     } catch (e) { toast('Import failed: ' + e.message); }
   }
   let t;
+  // Remote devices matching the search; the site and tag filters apply to
+  // them here, by name.
+  const remoteRows = async (collector) => {
+    const list = await api(`/federation/devices?${collector ? 'collector=' + collector + '&' : ''}q=${encodeURIComponent(q.value.trim())}`);
+    return list.map((d) => ({ ...d, id: `r${d.collector_id}:${d.id}`, open_ports: [] }))
+      .filter((d) => (siteF.value === '*' || (d.site || '').toLowerCase() === siteF.value.toLowerCase()) && (!tagF.value || (d.tags || []).includes(tagF.value)));
+  };
   const load = async () => {
-    rows = await api('/devices?limit=5000&' + filterQuery());
+    const where = whereF.hidden ? 'local' : whereF.value;
+    const local = where === 'local' || where === 'all' ? await api('/devices?limit=5000&' + filterQuery()) : [];
+    const remote = where === 'local' ? [] : await remoteRows(where === 'all' ? '' : where).catch(() => []);
+    rows = [...local, ...remote];
     const ids = new Set(rows.map((d) => d.id)); [...picked].forEach((id) => ids.has(id) || picked.delete(id));
     render();
+    // Searching this ONO only: say when collectors have matches.
+    hint.replaceChildren();
+    if (where === 'local' && !whereF.hidden && q.value.trim()) {
+      const n = (await remoteRows('').catch(() => [])).length;
+      if (n) hint.replaceChildren(h('div', { class: 'muted', style: { marginBottom: '6px' } }, `${n} more at remote collectors · `,
+        h('a', { href: '#', onclick: (e) => { e.preventDefault(); whereF.value = 'all'; store.set('ono.devices.where', 'all'); load(); } }, 'Show everywhere')));
+    }
   };
+  const cs = await collectorsList();
+  if (cs.length) {
+    whereF.replaceChildren(h('option', { value: 'local' }, 'This ONO'), h('option', { value: 'all' }, 'Everywhere'),
+      ...cs.map((c) => h('option', { value: String(c.id) }, `At ${c.name}`)));
+    const want = params.get('where') || store.get('ono.devices.where') || 'local';
+    whereF.value = [...whereF.options].some((o) => o.value === want) ? want : 'local';
+    whereF.hidden = false;
+  }
   q.addEventListener('input', () => { clearTimeout(t); t = setTimeout(load, 250); });
   [kindF, statusF].forEach((x) => x.addEventListener('change', render));
   [siteF, tagF].forEach((x) => x.addEventListener('change', load));
@@ -804,10 +865,16 @@ async function traffic() {
   const tableBox = h('div');
   const flowIp = h('input', { type: 'search', placeholder: 'IP filter' }), flowPort = h('input', { type: 'number', placeholder: 'Port', style: { width: '90px' } });
   const flowsBox = h('div');
-  view.append(h('div', { class: 'row', style: { marginBottom: '12px' } }, minutes),
+  // Source: this ONO, every site together, or one remote collector.
+  const sourceF = h('select', { hidden: true, title: 'Whose traffic', onchange: () => { store.set('ono.traffic.source', sourceF.value); bar(); loadAll(); } });
+  const note = h('span', { class: 'muted' });
+  const topCard = h('div', { class: 'card' }, tabBar, tableBox), flowsCard = h('div', { class: 'card' }, h('h2', {}, 'Recent flow records', h('span', { class: 'row' }, flowIp, flowPort)), flowsBox);
+  const bySource = h('div', { class: 'card', hidden: true });
+  view.append(h('div', { class: 'row', style: { marginBottom: '12px' } }, minutes, sourceF, note),
     h('div', { class: 'card' }, h('h2', {}, 'Throughput'), chart), h('div', { style: { height: '16px' } }),
-    h('div', { class: 'card' }, tabBar, tableBox), h('div', { style: { height: '16px' } }),
-    h('div', { class: 'card' }, h('h2', {}, 'Recent flow records', h('span', { class: 'row' }, flowIp, flowPort)), flowsBox));
+    bySource, topCard, h('div', { style: { height: '16px' } }), flowsCard);
+  const src = () => (sourceF.hidden ? 'local' : sourceF.value);
+  const remoteSrc = () => src() !== 'local' && src() !== 'all';
   const colsFor = {
     conversations: [{ title: 'Source', get: (r) => endpoint(r.key, r.label) }, { title: 'Destination', get: (r) => endpoint(r.peer, r.peer_label) }, { title: 'Service', get: (r) => portName(r.port, r.protocol) }, { title: 'Flows', num: true, get: (r) => num(r.flows) }],
     talkers: [{ title: 'Host', get: (r) => endpoint(r.key, r.label) }, { title: 'Flows', num: true, get: (r) => num(r.flows) }, { title: 'Packets', num: true, get: (r) => num(r.packets) }],
@@ -815,10 +882,24 @@ async function traffic() {
     protocols: [{ title: 'Protocol', get: (r) => protoName(r.protocol) }, { title: 'Flows', num: true, get: (r) => num(r.flows) }, { title: 'Packets', num: true, get: (r) => num(r.packets) }],
     exporters: [{ title: 'Exporter', get: (r) => endpoint(r.key, r.label) }, { title: 'Flows', num: true, get: (r) => num(r.flows) }],
   };
-  function bar() { tabBar.replaceChildren(...tabs.map((t) => h('button', { class: t === tab ? 'on' : '', onclick: () => { tab = t; bar(); loadTop(); } }, t[0].toUpperCase() + t.slice(1)))); }
+  function bar() {
+    const list = remoteSrc() ? tabs.filter((t) => t !== 'exporters') : tabs;
+    if (!list.includes(tab)) tab = list[0];
+    tabBar.replaceChildren(...list.map((t) => h('button', { class: t === tab ? 'on' : '', onclick: () => { tab = t; bar(); loadTop(); } }, t[0].toUpperCase() + t.slice(1))));
+  }
   async function loadTop() {
-    const rows = await api(`/traffic/top?by=${tab}&minutes=${minutes.value}&limit=50`);
-    tableBox.replaceChildren(topTable(rows, { columns: colsFor[tab], onclick: (r) => { if (r.device_id) showDevice(r.device_id); else if (tab === 'conversations' || tab === 'talkers') { flowIp.value = r.key; loadFlows(); } } }));
+    if (src() === 'all') return;
+    const rows = await api(`/traffic/top?by=${tab}&minutes=${minutes.value}&limit=50${remoteSrc() ? '&source=' + src() : ''}`);
+    note.textContent = remoteSrc() ? (rows[0] ? `Lists: the collector's last ${rows[0].window_minutes} minutes, reported ${ago(rows[0].reported_ms)}` : 'The collector has not reported traffic lists yet') : '';
+    tableBox.replaceChildren(topTable(rows, { columns: colsFor[tab], onclick: (r) => { if (r.device_id) showDevice(r.device_id); else if (!remoteSrc() && (tab === 'conversations' || tab === 'talkers')) { flowIp.value = r.key; loadFlows(); } } }));
+  }
+  async function loadBySource() {
+    const t = await api('/federation/traffic?minutes=' + minutes.value);
+    const rows = [{ name: 'This ONO', value: 'local', ...t.local }, ...t.collectors.map((c) => ({ name: c.collector, value: String(c.collector_id), ...c }))];
+    const total = rows.reduce((a, r) => a + r.bytes, 0) || 1;
+    bySource.replaceChildren(h('h2', {}, 'By source'), h('table', {}, h('thead', {}, h('tr', {}, ['Source', 'Traffic', 'Share', 'Flows', 'Packets'].map((x, i) => h('th', { class: i ? 'num' : '' }, x)))),
+      h('tbody', {}, rows.map((r) => h('tr', { class: 'click', title: 'Show only this source', onclick: () => { sourceF.value = r.value; store.set('ono.traffic.source', r.value); bar(); loadAll(); } },
+        h('td', {}, r.name), h('td', { class: 'num' }, bytes(r.bytes)), h('td', { class: 'num' }, Math.round((r.bytes / total) * 100) + '%'), h('td', { class: 'num' }, num(r.flows)), h('td', { class: 'num' }, num(r.packets)))))));
   }
   async function loadFlows() {
     const p = new URLSearchParams({ minutes: Math.min(Number(minutes.value), 1440), limit: 200 });
@@ -831,7 +912,22 @@ async function traffic() {
         h('td', {}, protoName(f.protocol)), h('td', { class: 'num' }, bytes(f.bytes)), h('td', { class: 'num' }, num(f.packets)),
         h('td', { class: 'muted' }, f.sampling_interval ? '1:' + f.sampling_interval : 'unknown'))))) : empty('No flow records', 'Raw records are kept for the configured retention (default 48 hours).'));
   }
-  const loadAll = async () => { areaChart(chart, await api('/traffic/series?minutes=' + minutes.value), { minutes: Number(minutes.value) }); await loadTop(); await loadFlows(); };
+  const loadAll = async () => {
+    const s = src();
+    topCard.hidden = s === 'all'; bySource.hidden = s !== 'all'; flowsCard.hidden = s !== 'local';
+    if (s !== 'local') note.textContent = '';
+    areaChart(chart, await api('/traffic/series?minutes=' + minutes.value + (s !== 'local' ? '&source=' + s : '')), { minutes: Number(minutes.value) });
+    if (s === 'all') await loadBySource(); else await loadTop();
+    if (s === 'local') await loadFlows();
+  };
+  const cs = await collectorsList();
+  if (cs.length) {
+    sourceF.replaceChildren(h('option', { value: 'local' }, 'This ONO'), h('option', { value: 'all' }, 'Every site (this ONO + collectors)'),
+      ...cs.map((c) => h('option', { value: String(c.id) }, c.name)));
+    const want = store.get('ono.traffic.source') || 'local';
+    sourceF.value = [...sourceF.options].some((o) => o.value === want) ? want : 'local';
+    sourceF.hidden = false;
+  }
   minutes.addEventListener('change', loadAll);
   let t; [flowIp, flowPort].forEach((i) => i.addEventListener('input', () => { clearTimeout(t); t = setTimeout(loadFlows, 300); }));
   bar();
@@ -1872,16 +1968,20 @@ async function collectors() {
       body.replaceChildren(empty('No remote collectors yet', 'Install ONO at another site, then Add collector here and put the shown [federation] settings in that installation\'s config file. It keeps working on its own and reports here every minute.'));
       return;
     }
-    body.replaceChildren(h('div', { style: { overflowX: 'auto' } }, h('table', {}, h('thead', {}, h('tr', {}, ['', 'Collector', 'Last report', 'Devices', 'Open alerts there', ''].map((t) => h('th', {}, t)))),
+    collectorsCache = r.collectors;
+    const traffic = await api('/federation/traffic?minutes=60').catch(() => ({ collectors: [] }));
+    const tr = new Map(traffic.collectors.map((x) => [x.collector_id, x]));
+    body.replaceChildren(h('div', { style: { overflowX: 'auto' } }, h('table', {}, h('thead', {}, h('tr', {}, ['', 'Collector', 'Last report', 'Devices', 'Traffic, last hour', 'Open alerts there', ''].map((t) => h('th', {}, t)))),
       h('tbody', {}, r.collectors.map((c) => {
         const [dot, label] = COLLECTOR_STATE[c.state] || ['unknown', c.state];
         return h('tr', {},
           h('td', {}, h('span', { class: 'pill' }, statusDot(dot), label)),
-          h('td', {}, h('div', {}, c.name), h('div', { class: 'muted' }, [c.version && 'v' + c.version, c.last_ip].filter(Boolean).join(' · '))),
+          h('td', {}, h('div', {}, c.name, ' ', dashboardLink(c)), h('div', { class: 'muted' }, [c.version && 'v' + c.version, c.last_ip].filter(Boolean).join(' · '))),
           h('td', { class: 'muted' }, c.last_seen_ms ? ago(c.last_seen_ms) : 'never'),
           h('td', {}, num(c.devices), c.down ? h('span', { style: { color: 'var(--bad)' } }, ` (${c.down} down)`) : ''),
+          h('td', {}, tr.get(c.id)?.bytes ? h('a', { href: '#/traffic', title: 'Open this collector\'s traffic', onclick: () => store.set('ono.traffic.source', String(c.id)) }, bytes(tr.get(c.id).bytes)) : h('span', { class: 'muted' }, '–')),
           h('td', { class: 'num' }, c.summary && c.summary.open_alerts != null ? num(c.summary.open_alerts) : '–'),
-          h('td', { style: { whiteSpace: 'nowrap' } }, h('button', { onclick: () => collectorDevices(c) }, 'Devices'),
+          h('td', { style: { whiteSpace: 'nowrap' } }, h('button', { onclick: () => { location.hash = '#/devices/?where=' + c.id; } }, 'Devices'),
             canManage() && [' ', h('button', { title: 'Issue a new token; the old one stops working', onclick: async () => {
               if (!confirm(`Issue a new token for ${c.name}? It stops reporting until its config has the new one.`)) return;
               try { const t = await api(`/federation/collectors/${c.id}/token`, { method: 'POST', body: '{}' }); collectorTokenDialog(`New token for ${c.name}`, { token: t.token, config: `[federation]\ncentral_url = "${location.origin}"\ntoken = "${t.token}"\n` }, load); } catch (e) { toast(e.message); }
