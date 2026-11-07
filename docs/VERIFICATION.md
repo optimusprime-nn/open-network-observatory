@@ -153,3 +153,18 @@ Windows 11 x86_64 MSVC, Rust 1.99.1, branch `config-backups` on `main` 054d059.
 | API on a loopback server | Viewers list jobs and profile names (no secrets) and cannot create jobs, read, download or diff versions; unknown profile and credentials in the URL refused; download file name; diff hunks; run now against a closed loopback port recorded as a failure; `PUT /config` keeps profile secrets from the redacted copy and refuses changes to profiles, `ssh_program` and `known_hosts` |
 | `ono demo` in a browser | Backups page with two seeded jobs, versions dialog with diff to the previous version and between any two, ▶ against the loopback-only demo profile (failure shown and `backup_failed` event), overview tile, device panel section, Settings → Config backups tab, add-backup form |
 | Not tested | Real switches, routers and firewalls; a real SSH server (password prompt path, host-key change); the OPNsense API on an appliance; `opnsense-local` on OPNsense |
+
+## Interactive SSH backups round (November 6, 2026)
+
+Windows 11 x86_64 MSVC, Rust 1.99.1, branch `interactive-ssh-backups` on `main` 4d865a5.
+
+| Check | Result |
+| --- | --- |
+| fmt, strict Clippy (workspace, all targets), `cargo test --workspace` | Passed on Windows; 342 tests, 1 ignored (the manual fake identity provider). The Unix-only tests (real `sshd`, stand-in ssh) run in Linux and FreeBSD CI, where `ONO_REQUIRE_SSHD=1` makes a missing `sshd` a failure instead of a skip |
+| Session driver with in-process stand-in devices | `enable` with a password; paging turned off by a setup command; paging left on with pager prompts erased by backspaces, by carriage return and spaces, by `ESC[K`, and not erased; output in 1, 2, 3 and 7 byte chunks; an already privileged prompt skips `enable`; a wrong enable password refused without appearing in the error; the command refused at a `>` prompt with a hint about `enable`; Junos-style `admin@fw1> ` prompt after a banner; a configured prompt glob; a silent device times out; a dropped session; the size bound |
+| Terminal effects | Carriage return, backspace overwrite, `ESC[K`, colour codes, OSC titles, charset selection |
+| Error replies | Short `% Invalid input` style replies fail the backup; long output with such a line is kept |
+| Profiles | Presets choose the session and `session` overrides; enable, setup commands and prompt refused on one-command profiles; enable password without `enable`; multi-line commands refused; the enable password redacted in the API and kept on save |
+| Installed OpenSSH clients | The session command line (`-tt`, no remote command) accepted by Git for Windows' OpenSSH and Windows' built-in OpenSSH against a closed loopback port |
+| Real OpenSSH server on loopback (CI) | One-command fetch, then a terminal session with `enable` (password read with echo off), a wrong enable password and a refused command, with a forced-command stand-in device and throwaway keys; host key recorded on first use |
+| Not tested | Real devices (the presets' setup commands and pager texts come from vendor documentation); Windows' OpenSSH clients in a terminal session against a server; in-session username/password logins |
