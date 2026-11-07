@@ -20,8 +20,9 @@ All dates are intentionally unset. Capacity figures are targets until supported 
 | 11. Service monitoring | Implemented: HTTP(S), TCP, TLS certificate and DNS checks with history, alerts, reports and metrics (loopback tests) |
 | 12. Configuration backups | Implemented: SSH (presets for common vendors), interactive SSH sessions (paging, `enable`), OPNsense API and HTTP fetches, change-only versions, diffs, change/failure events, reports and metrics (loopback stand-ins and a loopback OpenSSH server in CI; real devices open) |
 | 13. Configuration compliance | Implemented: require/forbid rules with blocks and scopes, templates, dry-run test, results with offending lines (admins only), transition events, overview, device panel, reports and metrics (synthetic configurations) |
+| 14. Per-site permissions | Implemented: accounts limited to sites, default-deny route list, every allowed route narrowed to the sites' devices, site administrators, UI and `ono user sites` (loopback API tests); single sign-on group-to-site mapping open |
 
-Next (in this order): per-site permissions, multi-collector federation. Later enhancement: LDAP /
+Next: multi-collector federation. Later enhancement: LDAP /
 Active Directory sign-in. Other candidates: live authentik acceptance, backups of real devices, soak tests on real exporters and on an
 OPNsense appliance.
 

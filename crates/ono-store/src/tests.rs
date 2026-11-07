@@ -1553,3 +1553,64 @@ fn compliance_rules_results_and_events() {
     assert!(s.delete_rule(rw).unwrap());
     assert!(s.rule(rw).unwrap().is_none());
 }
+
+#[test]
+fn site_limits_match_sites_case_insensitively_and_exactly() {
+    let (_d, s) = open();
+    let row = |addr: &str, site: Option<&str>| ImportRow {
+        ip: ip(addr),
+        label: Some(addr.into()),
+        kind: None,
+        site: site.map(String::from),
+        tags: None,
+        notes: None,
+        monitored: None,
+    };
+    s.import_devices(&[
+        row("10.0.0.1", Some("Paris, FR")),
+        row("10.0.0.2", Some("Paris")),
+        row("10.0.0.3", Some("FR")),
+        row("10.0.0.4", None),
+    ])
+    .unwrap();
+    let names = |sites: &[&str]| -> Vec<String> {
+        let list: Vec<String> = sites.iter().map(|x| x.to_string()).collect();
+        let mut v: Vec<String> = s
+            .devices_filtered(
+                &DeviceFilter {
+                    sites: Some(&list),
+                    ..Default::default()
+                },
+                100,
+                0,
+                3_600_000,
+            )
+            .unwrap()
+            .into_iter()
+            .map(|d| d.label.unwrap())
+            .collect();
+        v.sort();
+        v
+    };
+    // A comma in a site name is part of the name, not a separator.
+    assert_eq!(names(&["paris, fr"]), ["10.0.0.1"]);
+    assert_eq!(names(&["PARIS"]), ["10.0.0.2"]);
+    assert_eq!(names(&["Paris", "fr"]), ["10.0.0.2", "10.0.0.3"]);
+    assert!(names(&["nowhere"]).is_empty());
+    let scope = s.site_scope(&["paris".into()]).unwrap();
+    assert_eq!(scope.devices.len(), 1);
+    assert!(scope.ips.contains("10.0.0.2") && !scope.ips.contains("10.0.0.4"));
+    // Stored on the user, de-duplicated; an empty or invalid list refused.
+    let u = s.create_user("u", "!", "viewer").unwrap();
+    assert_eq!(s.user_by_id(u).unwrap().unwrap().sites, None);
+    s.set_user_sites(u, Some(&["Paris".into(), "PARIS".into(), "FR".into()]))
+        .unwrap();
+    assert_eq!(
+        s.user_by_id(u).unwrap().unwrap().sites,
+        Some(vec!["Paris".into(), "FR".into()])
+    );
+    assert!(s.set_user_sites(u, Some(&[])).is_err());
+    assert!(s.set_user_sites(u, Some(&["a\u{7}b".into()])).is_err());
+    s.set_user_sites(u, None).unwrap();
+    assert_eq!(s.user_by_id(u).unwrap().unwrap().sites, None);
+}

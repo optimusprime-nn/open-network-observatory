@@ -191,10 +191,24 @@ function toast(text) {
   const b = $('#banner'); b.textContent = text; b.hidden = false;
   clearTimeout(toast.t); toast.t = setTimeout(() => (b.hidden = true), 4000);
 }
+// Pages and controls a site-limited account cannot use (the API refuses them).
+const LIMITED_HIDDEN = ['exporters', 'discovery', 'reports', 'settings'];
+function applyLimits() {
+  const limited = !!(me && me.sites);
+  document.querySelectorAll('#nav a').forEach((a) => { a.hidden = limited && LIMITED_HIDDEN.includes(a.dataset.page); });
+  const scan = $('#scan-now'); if (scan) scan.hidden = limited;
+}
 async function footer() {
+  if (!me || me.sites === undefined) { try { me = await api('/auth/me'); } catch (_) { /* signed out */ } }
+  applyLimits();
+  if (me && me.sites) {
+    $('#nav-foot').replaceChildren(
+      h('div', {}, `${me.user} (${me.role}) · `, h('a', { href: '#', onclick: (e) => { e.preventDefault(); signOut(); } }, 'Sign out')),
+      h('div', { class: 'muted', title: 'This account sees only devices at these sites' }, 'Sites: ' + me.sites.join(' · ')));
+    return;
+  }
   try {
     const s = await api('/stats');
-    if (!me) { try { me = await api('/auth/me'); } catch (_) { /* signed out */ } }
     const nf = s.netflow;
     const pend = s.restart_pending?.length ? ' · restart to apply: ' + s.restart_pending.join(', ') : '';
     $('#nav-foot').replaceChildren(...[
@@ -287,10 +301,11 @@ async function overview() {
       h('div', { class: 'card' }, h('h2', {}, 'Top services (1h)'), ports),
       h('div', { class: 'card' }, h('h2', {}, 'Inventory by type', h('a', { href: '#/devices' }, 'All devices →')), kinds)));
   every(10000, async () => {
-    const [o, s, series, top, pt] = await Promise.all([api('/overview'), api('/stats'), api('/traffic/series?minutes=60'),
+    // Site-limited accounts get no collector-wide stats (null).
+    const [o, s, series, top, pt] = await Promise.all([api('/overview'), me && me.sites ? null : api('/stats'), api('/traffic/series?minutes=60'),
       api('/traffic/top?by=talkers&minutes=60&limit=8'), api('/traffic/top?by=ports&minutes=60&limit=8')]);
     const stat = (v, l, sub) => h('div', { class: 'card stat' }, h('div', { class: 'v' }, v), h('div', { class: 'l' }, l), sub && h('div', { class: 's' }, sub));
-    const nf = s.netflow.collector;
+    const nf = s && s.netflow.collector;
     cards.replaceChildren(
       h('a', { href: '#/events', class: 'card stat', style: { color: 'inherit', borderColor: o.down.length ? 'var(--bad)' : '' } },
         h('div', { class: 'v', style: { color: o.down.length ? 'var(--bad)' : o.open_alerts ? 'var(--warn)' : '' } }, o.down.length ? `${o.down.length} down` : num(o.open_alerts)),
@@ -311,9 +326,10 @@ async function overview() {
         h('div', { class: 's' }, o.compliance.violations ? `on ${o.compliance.failing_backups} backup${o.compliance.failing_backups === 1 ? '' : 's'}, ${o.compliance.rules} rules` : `${o.compliance.rules} rules checked`)) : '',
       stat(num(o.devices), 'Devices', `${num(o.devices_up)} up`),
       stat(num(o.snmp_devices), 'Managed (SNMP)', `${num(o.links)} links mapped`),
+      ...(!s ? [stat(o.sites.join(' · '), 'Your sites', 'only devices at these sites are shown')] : [
       stat(bytes(o.bytes_last_hour), 'Traffic, last hour', `${num(o.flows_last_hour)} flows`),
       stat(num(o.exporters), 'Flow exporters', nf ? `${num(nf.datagrams_received)} datagrams · ${num(nf.queue_drops)} dropped` : (s.netflow.error || 'collector off')),
-      stat(s.discovery.running ? `${s.discovery.probed}/${s.discovery.total}` : ago(s.discovery.last_finished_ms), 'Discovery', s.discovery.running ? 'scanning ' + s.discovery.phase : (s.discovery.next_run_ms ? 'next ' + new Date(s.discovery.next_run_ms).toLocaleTimeString() : 'on demand')));
+      stat(s.discovery.running ? `${s.discovery.probed}/${s.discovery.total}` : ago(s.discovery.last_finished_ms), 'Discovery', s.discovery.running ? 'scanning ' + s.discovery.phase : (s.discovery.next_run_ms ? 'next ' + new Date(s.discovery.next_run_ms).toLocaleTimeString() : 'on demand'))]));
     areaChart(chart, series, { minutes: 60 });
     talkers.replaceChildren(topTable(top, { columns: [{ title: 'Host', get: (r) => endpoint(r.key, r.label) }], onclick: (r) => r.device_id && (location.hash = '#/device/' + r.device_id) }));
     ports.replaceChildren(topTable(pt, { columns: [{ title: 'Service', get: (r) => portName(r.port, r.protocol) }] }));
@@ -1082,8 +1098,8 @@ async function logs() {
     if (q.value) p.set('q', q.value);
     if (ip.value) p.set('ip', ip.value.trim());
     if (sev.value !== '') p.set('max_severity', sev.value);
-    const [rows, st] = await Promise.all([api('/logs?' + p), api('/stats')]);
-    status.textContent = st.syslog.running ? `${num(st.syslog.received)} messages received since start` : 'Syslog receiver not running (see Settings → Syslog)';
+    const [rows, st] = await Promise.all([api('/logs?' + p), me && me.sites ? null : api('/stats')]);
+    status.textContent = !st ? 'Messages from the devices at your sites' : st.syslog.running ? `${num(st.syslog.received)} messages received since start` : 'Syslog receiver not running (see Settings → Syslog)';
     body.replaceChildren(rows.length ? logTable(rows) : empty('No log messages', 'Configure devices to send syslog to this server on UDP 514 (or the configured port).'));
   }
   let t;
@@ -1228,10 +1244,11 @@ async function accountsPanel(box) {
       const list = await api('/users');
       const nu = h('input', { type: 'text', placeholder: 'new user' }), np = h('input', { type: 'password', placeholder: 'password' });
       const nr = h('select', {}, h('option', { value: 'viewer' }, 'viewer'), h('option', { value: 'admin' }, 'admin'));
-      users.replaceChildren(h('table', {}, h('thead', {}, h('tr', {}, ['User', 'Role', 'Last sign-in', ''].map((t) => h('th', {}, t)))),
+      users.replaceChildren(h('table', {}, h('thead', {}, h('tr', {}, ['User', 'Role', 'Sites', 'Last sign-in', ''].map((t) => h('th', {}, t)))),
         h('tbody', {}, list.map((u) => h('tr', { class: u.disabled ? 'acked' : '' }, h('td', {}, u.username, u.disabled ? ' (disabled)' : '', u.sso ? h('span', { class: 'pill tag', title: "Signs in with single sign-on; the role is set from the provider's groups at each sign-in", style: { marginLeft: '6px' } }, 'SSO') : ''),
           h('td', {}, h('select', { onchange: async (e) => { try { await post('/users/' + u.id, { role: e.target.value }, 'PATCH'); toast('Role changed'); } catch (x) { toast(x.message); load(); } } },
             ['admin', 'viewer'].map((r) => h('option', { value: r, selected: r === u.role }, r)))),
+          h('td', {}, h('button', { title: 'Limit this user to some sites', onclick: () => userSites(u, load) }, u.sites ? u.sites.join(' · ') : 'All sites')),
           h('td', { class: 'muted' }, ago(u.last_login_ms)),
           h('td', {}, h('button', { onclick: async () => { const pw = prompt(`New password for ${u.username} (10+ characters)`); if (pw) { try { await post('/users/' + u.id, { password: pw }, 'PATCH'); toast('Password set'); } catch (x) { toast(x.message); } } } }, 'Reset password'), ' ',
             h('button', { onclick: async () => { try { await post('/users/' + u.id, { disabled: !u.disabled }, 'PATCH'); load(); } catch (x) { toast(x.message); } } }, u.disabled ? 'Enable' : 'Disable'), ' ',
@@ -1252,10 +1269,45 @@ async function accountsPanel(box) {
   load();
 }
 
+async function userSites(u, done) {
+  const { sites } = await api('/sites').catch(() => ({ sites: [] }));
+  const known = sites.map((x) => x.site).filter(Boolean);
+  for (const s of u.sites || []) if (!known.some((k) => k.toLowerCase() === s.toLowerCase())) known.push(s);
+  const chosen = new Set((u.sites || []).map((s) => s.toLowerCase()));
+  const m = $('#modal');
+  const all = h('input', { type: 'checkbox', checked: !u.sites });
+  const boxes = known.map((s) => [s, h('input', { type: 'checkbox', checked: chosen.has(s.toLowerCase()) })]);
+  const extra = h('input', { type: 'text', placeholder: 'another site name (exactly as on devices)' });
+  const out = h('div', { class: 'muted', style: { minHeight: '1.4em' } });
+  const sync = () => boxes.forEach(([, b]) => { b.disabled = all.checked; });
+  all.addEventListener('change', sync); sync();
+  m.replaceChildren(h('div', { class: 'box', style: { width: 'min(520px, 94vw)' } }, h('h2', {}, `Sites for ${u.username}`),
+    h('p', { class: 'muted' }, 'A site-limited user sees only devices at these sites, with their events, logs, traffic, checks, backups and compliance results. Settings, accounts, discovery, exporters and reports stay with administrators of all sites; a limited administrator can edit their own devices and run their checks and backups, but not create backup jobs or service checks.'),
+    h('label', { class: 'row' }, all, h('b', {}, 'All sites (no limit)')),
+    h('div', { style: { margin: '8px 0 8px 18px' } }, boxes.length ? boxes.map(([s, b]) => h('label', { class: 'row' }, b, s)) : h('div', { class: 'muted' }, 'No sites yet: set a site on devices first, or type one below.')),
+    h('div', { style: { marginLeft: '18px' } }, extra), out,
+    h('div', { class: 'row', style: { marginTop: '12px' } }, h('span', { class: 'spacer' }),
+      h('button', { onclick: () => { m.hidden = true; } }, 'Cancel'),
+      h('button', { class: 'primary', onclick: async () => {
+        let list = null;
+        if (!all.checked) {
+          list = boxes.filter(([, b]) => b.checked).map(([s]) => s);
+          if (extra.value.trim()) list.push(extra.value.trim());
+          if (!list.length) { out.textContent = 'Choose at least one site, or All sites.'; return; }
+        }
+        try { await api('/users/' + u.id, { method: 'PATCH', body: JSON.stringify({ sites: list }) }); m.hidden = true; toast(list ? `${u.username}: ${list.join(' · ')}` : `${u.username}: all sites`); done(); }
+        catch (e) { out.textContent = e.message; out.style.color = 'var(--bad)'; }
+      } }, 'Save'))));
+  m.hidden = false;
+}
+
 // ---------- Service checks ----------
 const CHECK_KINDS = { http: 'Web page (HTTP/HTTPS)', tcp: 'TCP port', tls: 'TLS certificate', dns: 'DNS name' };
 const pct = (v) => v == null ? '–' : v.toFixed(v === 100 ? 0 : 2) + '%';
 const canEdit = () => !me || me.role !== 'viewer';
+// Creating backup jobs, service checks and compliance rules needs an
+// administrator of all sites (the API refuses site-limited accounts).
+const canManage = () => canEdit() && !(me && me.sites);
 function certDays(ms) {
   if (!ms) return '';
   const d = Math.floor((ms - Date.now()) / 86400000);
@@ -1269,8 +1321,8 @@ function checkActions(c, reload) {
   return canEdit() && [
     h('button', { onclick: async () => {
       try { const r = await api(`/services/${c.id}/run`, { method: 'POST', body: '{}' }); toast((r.result.ok ? '✓ ' : '✗ ') + r.result.detail); reload(); } catch (e) { toast(e.message); }
-    }, title: 'Run now' }, '▶'), ' ',
-    h('button', { onclick: () => checkForm(c, reload), title: 'Edit' }, '✎')];
+    }, title: 'Run now' }, '▶'), canManage() && [' ',
+    h('button', { onclick: () => checkForm(c, reload), title: 'Edit' }, '✎')]];
 }
 function checkResult(c) {
   return [h('div', { style: { color: c.last_ok === false ? 'var(--bad)' : '' } }, c.last_detail || '–'),
@@ -1303,7 +1355,7 @@ async function services() {
   const filter = h('select', {}, [['', 'All checks'], ['down', 'Failing'], ...Object.entries(CHECK_KINDS)].map(([v, t]) => h('option', { value: v }, t)));
   view.append(h('div', { class: 'card' }, h('div', { class: 'row', style: { marginBottom: '12px' } }, filter,
     h('span', { class: 'muted' }, 'Checks run from this computer. Failures become events and alerts like a device going down.'),
-    h('span', { class: 'spacer' }), canEdit() && h('button', { class: 'primary', onclick: () => checkForm(null, load) }, 'Add check')), body));
+    h('span', { class: 'spacer' }), canManage() && h('button', { class: 'primary', onclick: () => checkForm(null, load) }, 'Add check')), body));
   async function load() {
     const list = await api('/services');
     const f = filter.value;
@@ -1384,7 +1436,7 @@ function deviceChecks(d) {
     const ip = d.ip || (d.addresses || [])[0]?.ip || '';
     const guess = ip ? ((d.open_ports || []).includes(443) ? `https://${ip}/` : (d.open_ports || []).includes(80) ? `http://${ip}/` : '') : '';
     box.replaceChildren(list.length ? checkTable(list, load, true) : h('div', { class: 'muted' }, 'No service checks for this device.'),
-      canEdit() && h('div', { class: 'row', style: { marginTop: '6px' } },
+      canManage() && h('div', { class: 'row', style: { marginTop: '6px' } },
         h('button', { onclick: () => checkForm(null, load, { device_id: d.id, target: guess }) }, 'Add a check')));
   };
   load();
@@ -1406,7 +1458,7 @@ function backupActions(j, reload) {
         toast(r.result.ok ? (r.result.changed ? (r.result.first ? '✓ First version stored' : '✓ Changed: new version stored') : '✓ Unchanged') : '✗ ' + (r.job?.last_detail || 'failed'));
       } catch (err) { toast(err.message); }
       reload();
-    }, title: 'Back up now' }, '▶'), ' ', h('button', { onclick: () => backupForm(j, reload), title: 'Edit' }, '✎')]];
+    }, title: 'Back up now' }, '▶'), canManage() && [' ', h('button', { onclick: () => backupForm(j, reload), title: 'Edit' }, '✎')]]];
 }
 function backupTable(jobs, reload, compact = false) {
   if (!jobs.length) return empty('No configuration backups yet', 'Add one to keep every version of a router, switch or firewall configuration and see what changed.');
@@ -1435,7 +1487,7 @@ async function backups() {
   let profiles = [];
   view.append(h('div', { class: 'card' }, h('div', { class: 'row', style: { marginBottom: '12px' } }, filter,
     h('span', { class: 'muted' }, 'Configurations are fetched from this computer and kept whenever they change.'),
-    h('span', { class: 'spacer' }), canEdit() && h('button', { class: 'primary', onclick: () => backupForm(null, load, {}, profiles) }, 'Add backup')), note, body));
+    h('span', { class: 'spacer' }), canManage() && h('button', { class: 'primary', onclick: () => backupForm(null, load, {}, profiles) }, 'Add backup')), note, body));
   async function load() {
     const r = await api('/config-backups');
     profiles = r.profiles;
@@ -1545,7 +1597,7 @@ function deviceBackups(d) {
     const r = await api('/config-backups?device=' + d.id).catch(() => ({ jobs: [], profiles: [] }));
     const ip = d.ip || (d.addresses || [])[0]?.ip || '';
     box.replaceChildren(r.jobs.length ? backupTable(r.jobs, load, true) : h('div', { class: 'muted' }, 'No configuration backups for this device.'),
-      canEdit() && r.profiles.length > 0 && h('div', { class: 'row', style: { marginTop: '6px' } },
+      canManage() && r.profiles.length > 0 && h('div', { class: 'row', style: { marginTop: '6px' } },
         h('button', { onclick: () => backupForm(null, load, { device_id: d.id, target: ip, name: `${d.label || d.sys_name || d.hostname || ip} config` }, r.profiles) }, 'Back up its configuration')));
   };
   load();
@@ -1584,12 +1636,12 @@ async function compliance() {
   view.append(h('div', { class: 'card' }, h('div', { class: 'row', style: { marginBottom: '12px' } }, filter,
     h('span', { class: 'muted' }, 'Rules are checked against the newest stored configuration of each backup, whenever it changes.'),
     h('span', { class: 'spacer' }),
-    canEdit() && h('button', { onclick: async (e) => {
+    canManage() && h('button', { onclick: async (e) => {
       const b = e.currentTarget; b.disabled = true;
       try { const r = await postJson('/compliance/check', {}); toast(`Checked ${r.checked}: ${r.failing} failing`); } catch (err) { toast(err.message); }
       b.disabled = false; load();
     } }, 'Check now'),
-    canEdit() && h('button', { class: 'primary', onclick: () => ruleForm(null, load, data.templates) }, 'Add rule')), note, body));
+    canManage() && h('button', { class: 'primary', onclick: () => ruleForm(null, load, data.templates) }, 'Add rule')), note, body));
   async function load() {
     data = await api('/compliance');
     note.replaceChildren(...[
@@ -1610,7 +1662,7 @@ async function compliance() {
         h('td', { class: 'num', style: { color: r.passing ? 'var(--accent-2)' : '' } }, num(r.passing)),
         h('td', { class: 'num', style: { color: r.failing ? 'var(--bad)' : '' } }, num(r.failing)),
         h('td', { style: { whiteSpace: 'nowrap' } }, h('button', { onclick: () => ruleResults(r), title: 'Results per backup' }, 'Results'),
-          canEdit() && [' ', h('button', { onclick: () => ruleForm(r, load, data.templates), title: 'Edit' }, '✎')])))))));
+          canManage() && [' ', h('button', { onclick: () => ruleForm(r, load, data.templates), title: 'Edit' }, '✎')])))))));
   }
   filter.addEventListener('change', load);
   every(30000, load);

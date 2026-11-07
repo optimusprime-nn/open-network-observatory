@@ -17,6 +17,8 @@ pub struct UserRow {
     pub disabled: bool,
     pub created_ms: i64,
     pub last_login_ms: Option<i64>,
+    /// The sites this user may see; `None` = every site.
+    pub sites: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -42,7 +44,7 @@ pub struct AuditRow {
 }
 
 pub(crate) const USER_COLS: &str =
-    "id, username, password_hash, role, disabled, created_ms, last_login_ms";
+    "id, username, password_hash, role, disabled, created_ms, last_login_ms, sites";
 
 pub(crate) fn user(r: &rusqlite::Row) -> rusqlite::Result<UserRow> {
     Ok(UserRow {
@@ -53,6 +55,9 @@ pub(crate) fn user(r: &rusqlite::Row) -> rusqlite::Result<UserRow> {
         disabled: r.get(4)?,
         created_ms: r.get(5)?,
         last_login_ms: r.get(6)?,
+        sites: r
+            .get::<_, Option<String>>(7)?
+            .map(|s| s.lines().map(String::from).collect()),
     })
 }
 
@@ -64,7 +69,9 @@ impl Store {
     pub fn admin_count(&self) -> Result<i64> {
         self.read(|c| {
             c.query_row(
-                "SELECT COUNT(*) FROM users WHERE role = 'admin' AND disabled = 0",
+                // Site-limited administrators cannot manage settings or
+                // accounts, so they do not count.
+                "SELECT COUNT(*) FROM users WHERE role = 'admin' AND disabled = 0 AND sites IS NULL",
                 [],
                 |r| r.get(0),
             )
@@ -132,6 +139,41 @@ impl Store {
             if disabled == Some(true) {
                 c.execute("DELETE FROM api_tokens WHERE user_id = ?1", [id])?;
             }
+            Ok(n > 0)
+        })
+    }
+
+    /// Limit a user to some sites (`None` = every site). Each name must be a
+    /// valid site; an empty list is refused (it would show nothing).
+    pub fn set_user_sites(&self, id: i64, sites: Option<&[String]>) -> Result<bool> {
+        let stored = match sites {
+            None => None,
+            Some(list) => {
+                let mut clean: Vec<String> = Vec::new();
+                for s in list {
+                    let s = crate::check_site(s).map_err(crate::err)?.to_string();
+                    if !clean.iter().any(|c| c.eq_ignore_ascii_case(&s)) {
+                        clean.push(s);
+                    }
+                }
+                if clean.is_empty() {
+                    return Err(crate::err(
+                        "a site-limited user needs at least one site".into(),
+                    ));
+                }
+                if clean.len() > 100 {
+                    return Err(crate::err("at most 100 sites per user".into()));
+                }
+                Some(clean.join("\n"))
+            }
+        };
+        self.write_now(|c| {
+            let n = c.execute(
+                "UPDATE users SET sites = ?2 WHERE id = ?1",
+                params![id, stored],
+            )?;
+            // Sessions and tokens carry no copy of the sites: the next
+            // request sees the change.
             Ok(n > 0)
         })
     }
@@ -230,7 +272,7 @@ impl Store {
                         .join(", ")
                 ),
                 [token_hash],
-                |r| Ok((user(r)?, r.get(7)?)),
+                |r| Ok((user(r)?, r.get(8)?)),
             )
             .optional()
         })?;
