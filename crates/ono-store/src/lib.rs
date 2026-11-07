@@ -118,6 +118,8 @@ pub(crate) struct Counters {
     pub queue_drops: AtomicU64,
     pub batches: AtomicU64,
     pub flows_written: AtomicU64,
+    /// Flow records in batches that failed to commit (lost).
+    pub flows_failed: AtomicU64,
     pub write_errors: AtomicU64,
     pub counters_out_of_range: AtomicU64,
     pub pruned_flows: AtomicU64,
@@ -132,6 +134,9 @@ pub struct StoreStats {
     pub queue_drops: u64,
     pub batches: u64,
     pub flows_written: u64,
+    /// Flow records lost because their batch failed to commit (for
+    /// example on a full disk).
+    pub flows_failed: u64,
     pub write_errors: u64,
     pub counters_out_of_range: u64,
     pub pruned_flows: u64,
@@ -274,6 +279,7 @@ impl Store {
             queue_drops: c.queue_drops.load(Ordering::Relaxed),
             batches: c.batches.load(Ordering::Relaxed),
             flows_written: c.flows_written.load(Ordering::Relaxed),
+            flows_failed: c.flows_failed.load(Ordering::Relaxed),
             write_errors: c.write_errors.load(Ordering::Relaxed),
             counters_out_of_range: c.counters_out_of_range.load(Ordering::Relaxed),
             pruned_flows: c.pruned_flows.load(Ordering::Relaxed),
