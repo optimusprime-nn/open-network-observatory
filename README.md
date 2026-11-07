@@ -41,8 +41,7 @@ Only scan networks you administer.
 | **Windows** | Service install/uninstall/start/stop, Inno Setup installer with firewall rule, portable zip | Installer built in CI; see [packaging/windows](packaging/windows) |
 | **FreeBSD / OPNsense** | rc.d service, pkg build, OPNsense MVC plugin | Built in CI on FreeBSD; **not yet tested on an appliance** — [docs/OPNSENSE_FREEBSD.md](docs/OPNSENSE_FREEBSD.md) |
 
-Not yet: active IPv6 probing of whole /64 prefixes (too large to sweep; hosts there are found through neighbor tables), raw flow records from remote collectors on the
-central dashboard, Kerberos (Windows integrated) sign-in. Measured capacity on one machine is in
+Not yet: active IPv6 probing of whole /64 prefixes (too large to sweep; hosts there are found through neighbor tables), Kerberos (Windows integrated) sign-in. Measured capacity on one machine is in
 [docs/BENCHMARKS.md](docs/BENCHMARKS.md); [docs/VERIFICATION.md](docs/VERIFICATION.md) lists what has
 and has not been tested.
 

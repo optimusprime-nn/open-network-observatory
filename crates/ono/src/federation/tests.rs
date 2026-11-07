@@ -576,3 +576,135 @@ fn top_lists_are_cleaned() {
         (None, Some(6), 0)
     );
 }
+
+#[test]
+fn flow_searches_reach_the_collector_and_come_back() {
+    let central = serve();
+    let base = central.base.clone();
+    let token = register(&base, "branch-flows");
+    let other_token = register(&base, "other-site");
+    let dir = tempfile::tempdir().unwrap();
+    let remote = remote_store(dir.path());
+    let now = std::time::SystemTime::now();
+    assert!(remote.submit_packet(now, flow_packet([10, 9, 0, 1], [10, 9, 0, 2], 4000)));
+    assert!(remote.submit_packet(now, flow_packet([10, 9, 0, 3], [10, 9, 0, 4], 500)));
+    remote.flush();
+    let cfg = Federation {
+        central_url: base.clone(),
+        token: token.clone(),
+        ..Default::default()
+    };
+    let (_, list) = get_json(
+        &format!("{base}/api/v1/federation/collectors"),
+        "viewer-tok",
+    );
+    let id = list["collectors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "branch-flows")
+        .unwrap()["id"]
+        .as_i64()
+        .unwrap();
+    let search = |query: &'static str| {
+        let url = format!("{base}/api/v1/federation/collectors/{id}/flows?{query}");
+        std::thread::spawn(move || get_json(&url, "viewer-tok"))
+    };
+
+    // A viewer's search, answered by the collector's long poll.
+    let pending = search("minutes=60&ip=10.9.0.1");
+    assert_eq!(answer_once_retrying(&cfg, &remote), 1);
+    let (code, v) = pending.join().unwrap();
+    assert_eq!(code, 200, "{v}");
+    assert_eq!(v["collector"], "branch-flows");
+    let rows = v["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["src"], "10.9.0.1");
+    assert_eq!(rows[0]["bytes"], 4000);
+    // Without a filter, limited to one row.
+    let pending = search("minutes=60&limit=1");
+    assert_eq!(answer_once_retrying(&cfg, &remote), 1);
+    let (code, v) = pending.join().unwrap();
+    assert_eq!((code, v["rows"].as_array().unwrap().len()), (200, 1));
+    // Every search is in the audit log.
+    let audit = central.app.store.audit_log(20).unwrap();
+    assert_eq!(
+        audit
+            .iter()
+            .filter(|a| a.action == "federation_flow_search")
+            .count(),
+        2
+    );
+
+    // Nobody answers: the user is told, quickly with a short wait.
+    let (code, v) = get_json(
+        &format!("{base}/api/v1/federation/collectors/{id}/flows?wait=1"),
+        "viewer-tok",
+    );
+    assert_eq!(code, 504, "{v}");
+    // Bad input and unknown collectors.
+    let (code, _) = get_json(
+        &format!("{base}/api/v1/federation/collectors/{id}/flows?ip=nope"),
+        "viewer-tok",
+    );
+    assert_eq!(code, 400);
+    let (code, _) = get_json(
+        &format!("{base}/api/v1/federation/collectors/999/flows?wait=1"),
+        "viewer-tok",
+    );
+    assert_eq!(code, 404);
+
+    // Tokens stay in their lanes: users cannot poll, collectors cannot
+    // search, and nobody answers a search that does not exist.
+    let (code, _, _) = call(
+        "GET",
+        &format!("{base}/api/v1/federation/queries"),
+        "admin-tok",
+        None,
+    );
+    assert_eq!(code, 401);
+    let (code, _, _) = call(
+        "GET",
+        &format!("{base}/api/v1/federation/collectors/{id}/flows?wait=1"),
+        &token,
+        None,
+    );
+    assert_eq!(code, 401);
+    let (code, _, _) = call(
+        "POST",
+        &format!("{base}/api/v1/federation/queries/12345"),
+        &other_token,
+        Some(json!({ "rows": [] })),
+    );
+    assert_eq!(code, 404);
+
+    // Accounts limited to sites cannot search collectors.
+    let ltd = central.app.store.create_user("ltd", "!", "viewer").unwrap();
+    central
+        .app
+        .store
+        .set_user_sites(ltd, Some(&["Branch".to_string()]))
+        .unwrap();
+    central
+        .app
+        .store
+        .create_token(ltd, "t", &crate::auth::sha256_hex("ltd-tok"), "viewer")
+        .unwrap();
+    let (code, _) = get_json(
+        &format!("{base}/api/v1/federation/collectors/{id}/flows?wait=1"),
+        "ltd-tok",
+    );
+    assert_eq!(code, 403);
+}
+
+/// One long poll that answers at least one search (the search may be
+/// queued just after a poll returned empty).
+fn answer_once_retrying(cfg: &Federation, store: &Store) -> usize {
+    for _ in 0..3 {
+        let n = queries::answer_once(cfg, store).unwrap();
+        if n > 0 {
+            return n;
+        }
+    }
+    0
+}

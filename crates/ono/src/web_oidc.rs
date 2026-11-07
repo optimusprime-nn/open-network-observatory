@@ -288,6 +288,7 @@ mod tests {
             oidc: crate::oidc::Flows::default(),
             known_hosts: std::path::PathBuf::from("backup_known_hosts"),
             federation: crate::federation::SharedStatus::default(),
+            flow_queries: Default::default(),
         });
         let router = crate::web::router(app.clone());
         std::thread::spawn(move || {

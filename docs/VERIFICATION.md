@@ -289,3 +289,15 @@ Windows 11 x86_64 MSVC, Rust 1.99.1, branch `feature/ipv6-discovery` on `main` 1
 | ICMPv6 | `Icmp6SendEcho2` echo to `::1` answered on Windows without administrator rights; the Linux/macOS datagram-socket path is built in CI but only exercised where unprivileged ICMPv6 is allowed |
 | Store | A dual-stack device seen first over IPv6 takes its IPv4 address as the main one and keeps it; an IPv6-only device keeps its IPv6 address. Found and fixed (separate commit): link-local, multicast and other non-unique addresses from SNMP neighbor and address tables were stored |
 | Not tested | A real IPv6 network (no scanning of real networks in tests): neighbor caches of real hosts, routers' ipNetToPhysicalTable over SNMP, mDNS/SSDP responders over IPv6, ICMPv6 on Linux or FreeBSD hosts |
+
+## Remote flow search round (November 8, 2026)
+
+Windows 11 x86_64 MSVC, Rust 1.99.1, branch `feature/remote-flow-search` on `main` 6457af2.
+
+| Check | Result |
+| --- | --- |
+| fmt, strict Clippy (workspace, all targets), `cargo test --workspace --all-targets` | Passed on Windows; 403 tests, 3 ignored (the manual fake identity provider and the two crash tests' children) |
+| Search queue | A search handed to the collector already polling for it; another collector cannot answer it, its own collector can, once; nothing is left behind. An unanswered search times out and is withdrawn; a fifth search waiting for one collector is refused while other collectors are unaffected. Window, row count and IP filter cleaned (an injection-shaped filter refused) |
+| Loopback, in process | A remote store with NetFlow v9 records answered over the central's router: a viewer's search filtered by IP returned the one matching record with its bytes, a search without filter respected the row limit, both are in the audit log; no poller gives 504 within the requested wait; a bad IP filter 400, an unknown collector 404; a user token cannot poll, a collector token cannot search, an answer to an unknown search 404; an account limited to sites 403 |
+| Two processes on one PC | `ono demo` as central with a collector registered over the API; a second `ono serve` (discovery off, NetFlow on a loopback port, `[federation]` with a token file) received 1,000 synthetic flows from `ono generate`. On the central's Traffic page with that collector chosen: Search returned 200 records in about 0.1 s, an IP filter (Enter) returned only that address's 4 records; with the collector stopped, the page said it did not answer within 20 s. Found and fixed (separate commit): when an extra flow port (IPFIX 4739, sFlow 6343) was taken, here by the demo on the same machine, the whole flow collector did not start; now only that port is skipped, with a warning |
+| Not tested | Separate machines and a WAN; a proxy or load balancer that closes long-held requests in under 25 s; many collectors searched at once |
