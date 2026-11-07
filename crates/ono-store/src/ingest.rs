@@ -74,6 +74,49 @@ impl Writer {
         counters: &Counters,
         waiters: &mut Vec<std::sync::mpsc::Sender<()>>,
     ) -> rusqlite::Result<()> {
+        // Flush waiters are answered after the whole batch, also when it
+        // fails part-way, so a flush always sees the batch's outcome
+        // counted.
+        let jobs: Vec<Job> = jobs
+            .into_iter()
+            .filter_map(|j| match j {
+                Job::Flush(w) => {
+                    waiters.push(w);
+                    None
+                }
+                j => Some(j),
+            })
+            .collect();
+        // Counted once the batch is committed; a failed batch loses them all.
+        let batch_flows: u64 = jobs
+            .iter()
+            .map(|j| match j {
+                Job::Packet(_, p) => p.flows.len() as u64,
+                _ => 0,
+            })
+            .sum();
+        let result = self.apply_tx(conn, jobs, counters, waiters);
+        if result.is_ok() {
+            counters
+                .flows_written
+                .fetch_add(batch_flows, Ordering::Relaxed);
+        } else {
+            // The exporter id cache may name rows that were rolled back.
+            self.exporters.clear();
+            counters
+                .flows_failed
+                .fetch_add(batch_flows, Ordering::Relaxed);
+        }
+        result
+    }
+
+    fn apply_tx(
+        &mut self,
+        conn: &mut Connection,
+        jobs: Vec<Job>,
+        counters: &Counters,
+        waiters: &mut Vec<std::sync::mpsc::Sender<()>>,
+    ) -> rusqlite::Result<()> {
         let tx = conn.transaction()?;
         let result = (|| {
             for job in jobs {
@@ -118,18 +161,15 @@ impl Writer {
                         &message,
                     )?,
                     Job::Flush(w) => waiters.push(w),
+                    #[cfg(test)]
+                    Job::Test(f) => f(&tx)?,
                 }
             }
             Ok(())
         })();
-        match result {
-            Ok(()) => tx.commit(),
-            Err(e) => {
-                // Exporter ID cache may reference rolled-back rows.
-                self.exporters.clear();
-                Err(e)
-            }
-        }
+        // On an error (or a failed commit) the transaction rolls back when
+        // dropped.
+        result.and_then(|()| tx.commit())
     }
 
     fn exporter_id(
@@ -243,9 +283,6 @@ impl Writer {
                 packets.unwrap_or(0),
             ])?;
         }
-        counters
-            .flows_written
-            .fetch_add(p.flows.len() as u64, Ordering::Relaxed);
         if !p.interface_counters.is_empty() {
             sflow_counters(tx, p, now, counters.util_alert_pct.load(Ordering::Relaxed))?;
         }
@@ -995,15 +1032,30 @@ fn human_bps(bps: i64) -> String {
 /// budget still has a backlog, so the writer calls again soon. Each step
 /// deletes at most `STEP_FLOWS` raw flows and a few rollup buckets, keeping
 /// the writer's pause short.
+///
+/// After a write failed because the disk (or the database) was full, `full`
+/// first frees room: one step of the oldest raw flows (rollups stay, so
+/// charts and top lists keep their history) and a truncating WAL
+/// checkpoint.
 pub(crate) fn maintenance(
     conn: &Connection,
     config: &StoreConfig,
     counters: &Counters,
     housekeeping: bool,
     optimize: bool,
+    full: bool,
 ) -> rusqlite::Result<bool> {
     const STEP_FLOWS: i64 = 50_000;
     const STEP_BUCKETS: i64 = 5;
+    if full {
+        let n = conn.execute(
+            "DELETE FROM flows WHERE id IN (SELECT id FROM flows ORDER BY id LIMIT ?1)",
+            [STEP_FLOWS],
+        )?;
+        counters.pruned_flows.fetch_add(n as u64, Ordering::Relaxed);
+        counters.full_prunes.fetch_add(1, Ordering::Relaxed);
+        conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+    }
     let now = now_ms();
     let raw_cut = now - config.raw_retention.as_millis() as i64;
     let agg_cut = now - config.aggregate_retention.as_millis() as i64;
