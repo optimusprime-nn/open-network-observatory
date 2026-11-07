@@ -161,6 +161,8 @@ impl Writer {
                         &message,
                     )?,
                     Job::Flush(w) => waiters.push(w),
+                    #[cfg(test)]
+                    Job::Test(f) => f(&tx)?,
                 }
             }
             Ok(())
@@ -1030,15 +1032,30 @@ fn human_bps(bps: i64) -> String {
 /// budget still has a backlog, so the writer calls again soon. Each step
 /// deletes at most `STEP_FLOWS` raw flows and a few rollup buckets, keeping
 /// the writer's pause short.
+///
+/// After a write failed because the disk (or the database) was full, `full`
+/// first frees room: one step of the oldest raw flows (rollups stay, so
+/// charts and top lists keep their history) and a truncating WAL
+/// checkpoint.
 pub(crate) fn maintenance(
     conn: &Connection,
     config: &StoreConfig,
     counters: &Counters,
     housekeeping: bool,
     optimize: bool,
+    full: bool,
 ) -> rusqlite::Result<bool> {
     const STEP_FLOWS: i64 = 50_000;
     const STEP_BUCKETS: i64 = 5;
+    if full {
+        let n = conn.execute(
+            "DELETE FROM flows WHERE id IN (SELECT id FROM flows ORDER BY id LIMIT ?1)",
+            [STEP_FLOWS],
+        )?;
+        counters.pruned_flows.fetch_add(n as u64, Ordering::Relaxed);
+        counters.full_prunes.fetch_add(1, Ordering::Relaxed);
+        conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+    }
     let now = now_ms();
     let raw_cut = now - config.raw_retention.as_millis() as i64;
     let agg_cut = now - config.aggregate_retention.as_millis() as i64;
