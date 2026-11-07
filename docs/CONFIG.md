@@ -112,9 +112,35 @@ scopes = ["openid", "profile", "email"]
 groups_claim = "groups"     # ID token claim with the user's groups
 admin_groups = []           # members are administrators
 viewer_groups = []          # members are viewers; users in no listed group are refused
+all_sites_groups = []       # members see every site (see "Sites from groups" in docs/LDAP.md)
 create_users = true         # create an account at a user's first sign-in
 session_hours = 8           # 1-168
 button_label = "Sign in with single sign-on"
+# [oidc.site_groups]        # group = [sites]; when used, users in no site group are refused
+# "paris-staff" = ["paris"]
+
+[ldap]                      # directory sign-in (Active Directory, OpenLDAP); see docs/LDAP.md
+enabled = false
+url = ""                    # "ldaps://dc1.corp.example", or ldap:// with starttls (config file only)
+starttls = false
+ca_file = ""                # PEM CA for the directory; empty = this machine's CAs (config file only)
+bind_dn = ""                # service account; empty = bind as the user with bind_template
+bind_password_file = ""     # (config file only); or bind_password
+bind_template = ""          # e.g. "{user}@corp.example" or "uid={user},ou=people,dc=example,dc=org"
+user_base = ""              # e.g. "DC=corp,DC=example" (required)
+user_filter = "(&(objectClass=person)(|(sAMAccountName={user})(userPrincipalName={user})(uid={user})))"
+group_attribute = "memberOf"
+group_base = ""             # also search for groups listing the user here
+group_filter = "(|(member={dn})(uniqueMember={dn})(memberUid={user}))"
+nested_groups = false       # Active Directory: groups through other groups
+admin_groups = []           # group names (CN) or DNs, any case
+viewer_groups = []
+all_sites_groups = []
+create_users = true
+session_hours = 8           # 1-168
+timeout_seconds = 10        # 2-60, per connection and request
+# [ldap.site_groups]
+# "CN=Paris NetOps,OU=Groups,DC=corp,DC=example" = ["paris"]
 
 [backups]                   # configuration backups; see docs/BACKUPS.md
 enabled = true              # fetch due backup jobs (▶ in the UI works either way)
@@ -211,7 +237,7 @@ Trap reception (`[traps]`):
   the total `traps.received`.
 
 Over the API, `storage.path`, `server.cert`, `server.key`, `oidc.client_secret_file`,
-`backups.ssh_program`, `backups.known_hosts`, `[[backups.profiles]]` and `federation.central_url`, `federation.token`, `federation.token_file` and `federation.ca_file` cannot be changed (edit the file);
+`ldap.url`, `ldap.ca_file`, `ldap.bind_password_file`, `backups.ssh_program`, `backups.known_hosts`, `[[backups.profiles]]` and `federation.central_url`, `federation.token`, `federation.token_file` and `federation.ca_file` cannot be changed (edit the file);
 UNC/network paths are refused. On Windows the service restricts `%ProgramData%\ONO` to SYSTEM and
 Administrators; on Unix the config is written mode 0600.
 

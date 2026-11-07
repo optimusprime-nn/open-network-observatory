@@ -20,11 +20,12 @@ All dates are intentionally unset. Capacity figures are targets until supported 
 | 11. Service monitoring | Implemented: HTTP(S), TCP, TLS certificate and DNS checks with history, alerts, reports and metrics (loopback tests) |
 | 12. Configuration backups | Implemented: SSH (presets for common vendors), interactive SSH sessions (paging, `enable`), OPNsense API and HTTP fetches, change-only versions, diffs, change/failure events, reports and metrics (loopback stand-ins and a loopback OpenSSH server in CI; real devices open) |
 | 13. Configuration compliance | Implemented: require/forbid rules with blocks and scopes, templates, dry-run test, results with offending lines (admins only), transition events, overview, device panel, reports and metrics (synthetic configurations) |
-| 14. Per-site permissions | Implemented: accounts limited to sites, default-deny route list, every allowed route narrowed to the sites' devices, site administrators, UI and `ono user sites` (loopback API tests); single sign-on group-to-site mapping open |
+| 14. Per-site permissions | Implemented: accounts limited to sites, default-deny route list, every allowed route narrowed to the sites' devices, site administrators, UI and `ono user sites` (loopback API tests); sites from directory and single sign-on groups (phase 16) |
 | 15. Federation | Implemented: remote collectors push devices, summaries and events to a central over HTTPS, per-collector tokens, acknowledged event cursor, silent-collector alerts, Collectors page, overview, report and metrics (loopback, HTTPS with a self-signed certificate, two processes on one PC); remote traffic and a merged inventory open |
+| 16. Directory sign-in | Implemented: LDAP / Active Directory accounts on the normal sign-in form over ldaps:// or StartTLS, service-account or direct bind, groups from memberOf, group search and AD nested groups, roles and sites from groups (also for single sign-on), accounts bound to objectGUID/entryUUID, a step-by-step test in Settings (fake directory on loopback; a real directory open) |
 
-Next candidates: LDAP / Active Directory sign-in (planned as an enhancement pull request), remote
-traffic and a merged inventory in federation, single sign-on group-to-site mapping. Other candidates: live authentik acceptance, backups of real devices, soak tests on real exporters and on an
+Next candidates: remote traffic and a merged inventory in federation; acceptance against a real
+Active Directory and OpenLDAP. Other candidates: live authentik acceptance, backups of real devices, soak tests on real exporters and on an
 OPNsense appliance.
 
 ## 0. Establish the imported development baseline

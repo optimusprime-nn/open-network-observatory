@@ -25,6 +25,7 @@ Only scan networks you administer.
 | **Several sites, one dashboard** | Remote ONO collectors at branch offices report their devices and events to a central ONO over HTTPS (push, works behind NAT); per-collector tokens, central alerting for every site, an alert when a collector goes quiet, devices per collector | [docs/FEDERATION.md](docs/FEDERATION.md); tested on loopback and with two processes on one PC |
 | **Per-site permissions** | Limit any account to some sites: it then sees only those sites' devices with their events, logs, map, traffic, checks, backups and compliance results; a limited administrator edits only their own devices | Settings → Accounts, or `ono user sites`; see docs/SECURITY.md |
 | **Single sign-on** | OpenID Connect (authentik, Keycloak, Entra ID, Okta, ...): roles from the provider's groups, accounts created at first sign-in, local accounts kept as the emergency way in | [docs/SSO.md](docs/SSO.md); tested against a fake provider on loopback, not yet against a live authentik |
+| **Directory sign-in** | Active Directory, OpenLDAP, FreeIPA and Samba accounts on the normal sign-in form, over ldaps:// or StartTLS: roles from directory groups (nested groups in AD), accounts created at first sign-in, a step-by-step test in Settings; sites from groups for directory and single sign-on accounts | [docs/LDAP.md](docs/LDAP.md); tested against a fake directory on loopback, not yet against a real one |
 | **Tools** | Ping, traceroute, deep port scans, Wake-on-LAN from the dashboard; Prometheus `/metrics` | |
 | **Monitoring & alerts** | Reachability checks of routers, firewalls, switches, APs and servers (per-device override), hourly availability history, events for device down/up, new devices, interface down/up and utilization, device traffic thresholds, silent exporters, syslog errors and SNMP traps; per-device mute and weekly maintenance windows; delivery to Slack/Teams/Discord/Mattermost webhooks, ntfy push and email (SMTP) | Three failed checks mark a device down |
 | **Service checks** | Web pages (status, text on the page), TCP ports, TLS certificates (trust and days to expiry) and DNS names (system resolver or a given server), every 30 s or more; history, uptime, alerts, report section, Prometheus metrics; attach checks to devices | Run from the ONO machine; tested on loopback |
@@ -40,8 +41,8 @@ Only scan networks you administer.
 | **Windows** | Service install/uninstall/start/stop, Inno Setup installer with firewall rule, portable zip | Installer built in CI; see [packaging/windows](packaging/windows) |
 | **FreeBSD / OPNsense** | rc.d service, pkg build, OPNsense MVC plugin | Built in CI on FreeBSD; **not yet tested on an appliance** — [docs/OPNSENSE_FREEBSD.md](docs/OPNSENSE_FREEBSD.md) |
 
-Not yet: IPv6 sweeps (IPv6 flows are decoded), LDAP sign-in, switch configuration
-backup, multiple collectors reporting to one dashboard. Measured capacity on one machine is in
+Not yet: IPv6 sweeps (IPv6 flows are decoded), traffic from remote collectors on the central
+dashboard, Kerberos (Windows integrated) sign-in. Measured capacity on one machine is in
 [docs/BENCHMARKS.md](docs/BENCHMARKS.md); [docs/VERIFICATION.md](docs/VERIFICATION.md) lists what has
 and has not been tested.
 
