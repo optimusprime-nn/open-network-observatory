@@ -30,6 +30,11 @@ It has not been run between separate machines or across a WAN yet.
   - the events since its last report (up to 500 per report; more wait for the next one)
 - **Push, not pull.** The remote opens the connection, so a branch behind NAT only needs outbound
   HTTPS to the central.
+- **Flow searches.** Raw flow records stay on each collector. The remote also keeps a request
+  open to the central (a long poll, renewed every 25 seconds, with the same collector token).
+  When someone on the central searches a collector's flows, the search is handed out on that
+  request, the remote runs it on its own database and sends back the rows. A remote can switch
+  this off with `answer_flow_searches = false`.
 - **Devices and links.** The central replaces that collector's devices and links with each
   report.
 - **Traffic.** Each minute is stored per collector. A minute sent again replaces the stored
@@ -64,6 +69,7 @@ It has not been run between separate machines or across a WAN yet.
    # ca_file = "C:/ProgramData/ONO/central-cert.pem"               # for a self-signed central
    # interval_seconds = 60
    # dashboard_url = "https://ono.branch.example:8787"             # linked from the central
+   # answer_flow_searches = true                                    # let the central search raw flows
    ```
 
 3. The collector appears as **Reporting** within a minute.
@@ -97,7 +103,9 @@ It has not been run between separate machines or across a WAN yet.
   shown as "collector · site", and the site filter has one choice per collector.
 - **Traffic:** the source can be this ONO, **Every site** (throughput added up, with a table by
   source), or one collector (its throughput and its top lists, with when they were reported).
-  Raw flow records stay on each collector.
+  With one collector chosen, **Search** asks it for its flow records: up to 200 of the chosen
+  period (at most 24 hours), filtered by IP and port, usually within a second. Clicking a talker
+  or conversation searches for that address.
 - **Overview:** a Remote collectors tile (reporting, silent, devices there).
 - **Events:** forwarded events, plus Collector silent and Collector reporting again.
 - **Summary report:** a Remote collectors section with each collector's traffic in the period,
@@ -111,6 +119,8 @@ It has not been run between separate machines or across a WAN yet.
 - Viewers can see collectors and their devices.
 - Adding, re-keying and removing collectors needs an administrator of all sites.
 - Accounts limited to some sites do not see collectors.
+- Viewers can search collectors' flow records. Every search is in the audit log
+  (`federation_flow_search`, with the collector, period and filters).
 - On the remote, the federation settings are config file only. The API refuses changes to
   `central_url`, `token`, `token_file` and `ca_file`, because they decide where data is sent, and
   shows the token redacted.
@@ -123,14 +133,15 @@ It has not been run between separate machines or across a WAN yet.
 - The map can number devices from collectors with ids below 4096: a central where more than 4,095
   collectors have ever been added shows the later ones in the device list, but not on the map.
 - A report body is at most 8 MiB.
+- Flow searches: at most 1,000 rows and 24 hours per search, 4 waiting per collector, a
+  2 MiB answer; the central waits 20 seconds for the answer (`wait`, 1-60).
 - Text from collectors is cleaned of control characters and shortened (names 200, subjects 300,
   messages 2000 characters).
 - Event times are kept, but never later than the time of receipt.
 
 ## Not yet
 
-- Raw flow records and per-device traffic stay on each collector; the central has the minute
-  totals and top lists.
+- The central searches one collector's flow records at a time, not every collector at once.
 - Top lists from collectors cover their last hour only, whatever window the Traffic page shows.
 - Remote devices are not merged with local devices that have the same address, and are not in
   the central's reports, metrics or site permissions (accounts limited to sites see no remote

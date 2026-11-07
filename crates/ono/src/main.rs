@@ -575,6 +575,7 @@ pub(crate) fn serve(
         federation_status.clone(),
         shutdown.clone(),
     );
+    federation::queries::spawn(config.clone(), store.clone(), shutdown.clone());
     let known_hosts = backups::known_hosts_path(&cfg, config_path);
     backups::spawn(
         config.clone(),
@@ -630,6 +631,7 @@ pub(crate) fn serve(
         oidc: oidc::Flows::default(),
         known_hosts,
         federation: federation_status,
+        flow_queries: Default::default(),
         frame_ancestors: if cfg.server.frame_ancestors.is_empty() {
             "'none'".to_string()
         } else {
