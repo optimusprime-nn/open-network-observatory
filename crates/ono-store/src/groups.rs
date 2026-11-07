@@ -18,6 +18,57 @@ pub fn check_site(site: &str) -> std::result::Result<&str, String> {
     Ok(s)
 }
 
+/// The SQL parameter for "the device's site is one of these": the sites,
+/// ASCII lower-case, each between unit separators (site names cannot hold
+/// control characters). `None` = no limit. Use with [`site_in`].
+pub fn site_param(sites: Option<&[String]>) -> Option<String> {
+    sites.map(|list| {
+        let mut s = String::from("\u{1f}");
+        for site in list {
+            s.push_str(&site.trim().to_ascii_lowercase());
+            s.push('\u{1f}');
+        }
+        s
+    })
+}
+
+/// SQL condition: `column` (a site) is in the list bound at `param`
+/// (from [`site_param`]), or the list is NULL. A device without a site is
+/// outside every list.
+pub(crate) fn site_in(param: &str, column: &str) -> String {
+    format!(
+        "({param} IS NULL OR ({column} IS NOT NULL AND instr({param}, char(31) || lower({column}) || char(31)) > 0))"
+    )
+}
+
+/// SQL condition on an optional device id column: the device is at one of
+/// the sites bound at `param`, or the list is NULL. Rows without a device
+/// are outside every list.
+pub(crate) fn device_at_sites(param: &str, column: &str) -> String {
+    format!(
+        "({param} IS NULL OR {column} IN (SELECT sd.id FROM devices sd WHERE {}))",
+        site_in(param, "sd.site")
+    )
+}
+
+/// What a site-limited user may see: the devices at their sites and every
+/// address known for them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SiteScope {
+    pub devices: std::collections::HashSet<i64>,
+    pub ips: std::collections::HashSet<String>,
+}
+
+impl SiteScope {
+    pub fn device(&self, id: Option<i64>) -> bool {
+        id.is_some_and(|d| self.devices.contains(&d))
+    }
+
+    pub fn ip(&self, ip: Option<&str>) -> bool {
+        ip.is_some_and(|i| self.ips.contains(i))
+    }
+}
+
 /// A tag: 1-32 characters from letters, digits, `-`, `_`, `.` and `:`.
 /// Tags are compared case-insensitively and stored lower-case.
 pub fn check_tag(tag: &str) -> std::result::Result<String, String> {
@@ -253,6 +304,30 @@ impl Store {
     }
 
     /// Device counts per site, with up/down by the same rule as the device list.
+    /// Devices and addresses at these sites.
+    pub fn site_scope(&self, sites: &[String]) -> Result<SiteScope> {
+        let p = site_param(Some(sites));
+        self.read(|c| {
+            let devices = c
+                .prepare_cached(&format!(
+                    "SELECT d.id FROM devices d WHERE {}",
+                    site_in("?1", "d.site")
+                ))?
+                .query_map([&p], |r| r.get::<_, i64>(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            let ips = c
+                .prepare_cached(&format!(
+                    "SELECT a.ip FROM addresses a WHERE {}
+                     UNION SELECT d.primary_ip FROM devices d WHERE d.primary_ip IS NOT NULL AND {}",
+                    device_at_sites("?1", "a.device_id"),
+                    site_in("?1", "d.site")
+                ))?
+                .query_map([&p], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            Ok(SiteScope { devices, ips })
+        })
+    }
+
     pub fn sites(&self, online_window_ms: i64) -> Result<Vec<SiteRow>> {
         let st = status_sql(now_ms() - online_window_ms);
         self.read(|c| {

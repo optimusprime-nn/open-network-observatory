@@ -46,6 +46,8 @@ pub struct Principal {
     pub role: Role,
     /// "session", "api-token", "config-token" or "open" (no accounts, no token).
     pub via: &'static str,
+    /// The sites this caller may see; `None` = every site (see scope.rs).
+    pub sites: Option<Vec<String>>,
 }
 
 /// 32 random bytes from the OS, hex encoded, with a recognisable prefix.

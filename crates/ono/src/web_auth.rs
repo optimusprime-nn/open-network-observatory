@@ -45,6 +45,7 @@ fn principal_of(u: ono_store::UserRow, via: &'static str) -> Principal {
         role: Role::parse(&u.role).unwrap_or(Role::Viewer),
         name: u.username,
         via,
+        sites: u.sites,
     }
 }
 
@@ -64,6 +65,7 @@ pub fn resolve(app: &App, headers: &HeaderMap) -> Result<Option<Principal>, Stri
                 name: "config-token".into(),
                 role: Role::Admin,
                 via: "config-token",
+                sites: None,
             }));
         }
         if let Some(u) = app
@@ -91,6 +93,7 @@ pub fn resolve(app: &App, headers: &HeaderMap) -> Result<Option<Principal>, Stri
             name: "local".into(),
             role: Role::Admin,
             via: "open",
+            sites: None,
         }));
     }
     Ok(None)
@@ -130,6 +133,15 @@ pub async fn authenticate(State(app): State<Shared>, mut req: Request, next: Nex
         && ((!read && !viewer_may_write(&path)) || (read && admin_only_read(&path)))
     {
         return err(StatusCode::FORBIDDEN, "this needs an administrator").into_response();
+    }
+    // Site-limited accounts: only the routes that narrow their answer to
+    // the user's sites (default deny).
+    if p.sites.is_some() && !crate::scope::allowed(req.method(), &path) {
+        return err(
+            StatusCode::FORBIDDEN,
+            "not available to accounts limited to some sites",
+        )
+        .into_response();
     }
     req.extensions_mut().insert(p);
     next.run(req).await
@@ -311,7 +323,7 @@ pub async fn logout(State(app): State<Shared>, headers: HeaderMap) -> Response {
 }
 
 pub async fn me(Extension(p): Extension<Principal>) -> Json<Value> {
-    Json(json!({ "user": p.name, "role": p.role, "via": p.via, "id": p.user_id }))
+    Json(json!({ "user": p.name, "role": p.role, "via": p.via, "id": p.user_id, "sites": p.sites }))
 }
 
 #[derive(Deserialize)]
@@ -350,8 +362,9 @@ pub async fn change_password(
     ))
 }
 
+/// An administrator of everything (not limited to some sites).
 fn admin(p: &Principal) -> Result<(), ApiError> {
-    if p.role == Role::Admin {
+    if p.role == Role::Admin && p.sites.is_none() {
         Ok(())
     } else {
         Err(err(StatusCode::FORBIDDEN, "this needs an administrator"))
@@ -387,6 +400,19 @@ pub struct NewUser {
     username: String,
     password: String,
     role: String,
+    /// Limit the user to these sites; absent or null = every site.
+    #[serde(default)]
+    sites: Option<Vec<String>>,
+}
+
+/// Distinguish an absent field from an explicit `null`.
+mod double_option {
+    use serde::{Deserialize, Deserializer};
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        d: D,
+    ) -> Result<Option<Option<Vec<String>>>, D::Error> {
+        Ok(Some(Option::deserialize(d)?))
+    }
 }
 
 pub async fn create_user(
@@ -401,19 +427,42 @@ pub async fn create_user(
         .ok_or_else(|| err(StatusCode::BAD_REQUEST, "role must be admin or viewer"))?;
     let a = app.clone();
     let name = b.username.clone();
+    let sites = b.sites.clone();
     let id = blocking(move || {
         if a.store.user_by_name(&name).map_err(s)?.is_some() {
             return Err(format!("user {name} already exists"));
         }
-        a.store
+        if let Some(list) = &sites {
+            // Validate before creating, so a bad list creates nothing.
+            for site in list {
+                ono_store::check_site(site)?;
+            }
+            if list.is_empty() {
+                return Err("a site-limited user needs at least one site".into());
+            }
+        }
+        let id = a
+            .store
             .create_user(&name, &auth::hash_password(&b.password)?, role.as_str())
-            .map_err(s)
+            .map_err(s)?;
+        if sites.is_some() {
+            a.store.set_user_sites(id, sites.as_deref()).map_err(s)?;
+        }
+        Ok(id)
     })
     .await?;
     app.store.audit(
         &p.name,
         "user_created",
-        &format!("{} ({})", b.username, role.as_str()),
+        &format!(
+            "{} ({}{})",
+            b.username,
+            role.as_str(),
+            b.sites
+                .as_ref()
+                .map(|l| format!(", sites: {}", l.join(", ")))
+                .unwrap_or_default()
+        ),
         None,
     );
     Ok(Json(json!({ "id": id })))
@@ -424,6 +473,9 @@ pub struct UserPatch {
     role: Option<String>,
     disabled: Option<bool>,
     password: Option<String>,
+    /// A list limits the user to those sites; `null` removes the limit.
+    #[serde(default, deserialize_with = "double_option::deserialize")]
+    sites: Option<Option<Vec<String>>>,
 }
 
 pub async fn update_user(
@@ -442,16 +494,24 @@ pub async fn update_user(
     }
     let a = app.clone();
     let detail = format!(
-        "role={:?} disabled={:?} password={}",
+        "role={:?} disabled={:?} password={}{}",
         b.role,
         b.disabled,
-        b.password.is_some()
+        b.password.is_some(),
+        match &b.sites {
+            None => String::new(),
+            Some(None) => " sites=all".into(),
+            Some(Some(l)) => format!(" sites={}", l.join(", ")),
+        }
     );
     blocking(move || {
         let u = a.store.user_by_id(id).map_err(s)?.ok_or("no such user")?;
         let loses_admin = u.role == "admin"
             && !u.disabled
-            && (b.role.as_deref() == Some("viewer") || b.disabled == Some(true));
+            && u.sites.is_none()
+            && (b.role.as_deref() == Some("viewer")
+                || b.disabled == Some(true)
+                || matches!(b.sites, Some(Some(_))));
         if loses_admin && a.store.admin_count().map_err(s)? <= 1 {
             return Err("this is the last administrator".into());
         }
@@ -459,6 +519,9 @@ pub async fn update_user(
         a.store
             .update_user(id, b.role.as_deref(), b.disabled, hash.as_deref())
             .map_err(s)?;
+        if let Some(sites) = &b.sites {
+            a.store.set_user_sites(id, sites.as_deref()).map_err(s)?;
+        }
         Ok(())
     })
     .await?;
@@ -482,7 +545,11 @@ pub async fn delete_user(
     let a = app.clone();
     blocking(move || {
         let u = a.store.user_by_id(id).map_err(s)?.ok_or("no such user")?;
-        if u.role == "admin" && !u.disabled && a.store.admin_count().map_err(s)? <= 1 {
+        if u.role == "admin"
+            && !u.disabled
+            && u.sites.is_none()
+            && a.store.admin_count().map_err(s)? <= 1
+        {
             return Err("this is the last administrator".into());
         }
         a.store.delete_user(id).map_err(s)?;
@@ -504,7 +571,7 @@ pub async fn list_tokens(
     Extension(p): Extension<Principal>,
     Query(q): Query<TokensQ>,
 ) -> ApiResult {
-    let scope = if q.all.unwrap_or(false) && p.role == Role::Admin {
+    let scope = if q.all.unwrap_or(false) && p.role == Role::Admin && p.sites.is_none() {
         None
     } else {
         Some(p.user_id.unwrap_or(-1))
@@ -550,7 +617,8 @@ pub async fn delete_token(
     Extension(p): Extension<Principal>,
     Path(id): Path<i64>,
 ) -> ApiResult {
-    let owner = if p.role == Role::Admin {
+    // Site-limited administrators manage only their own tokens.
+    let owner = if p.role == Role::Admin && p.sites.is_none() {
         None
     } else {
         Some(p.user_id.unwrap_or(-1))

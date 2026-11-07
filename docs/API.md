@@ -61,12 +61,31 @@ values are Unix milliseconds (UTC). Counters are unsigned; values that were not 
 | POST | `/api/v1/auth/setup` | `{username, password}` first administrator; only while no account exists, from this machine or with the config token |
 | POST | `/api/v1/auth/login` | `{username, password}` → session cookie (HttpOnly, SameSite=Strict); 5 failures per 5 min per IP/user → 429 |
 | POST | `/api/v1/auth/logout` | end the session |
-| GET | `/api/v1/auth/me` | current principal |
+| GET | `/api/v1/auth/me` | current principal: `{user, role, via, id, sites}`; `sites` is null for every site, or the list the account is limited to |
 | POST | `/api/v1/auth/password` | `{current, new}`; ends all of the user's sessions |
 | GET/POST | `/api/v1/auth/tokens` | list (`?all=true` for admins) / create `{name}` → token shown once |
 | DELETE | `/api/v1/auth/tokens/{id}` | revoke |
-| GET/POST | `/api/v1/users` | admin: list (each with `sso: true` when bound to a sign-on identity) / create `{username, password, role}` |
-| PATCH/DELETE | `/api/v1/users/{id}` | admin: `{role, disabled, password}` / delete (not the last admin, not yourself) |
+| GET/POST | `/api/v1/users` | admin of all sites: list (each with `sites` and `sso: true` when bound to a sign-on identity) / create `{username, password, role, sites?: [..]}` |
+| PATCH/DELETE | `/api/v1/users/{id}` | admin of all sites: `{role, disabled, password, sites}` (`sites`: a list limits the account, `null` removes the limit) / delete (not the last admin of all sites, not yourself) |
+
+**Site-limited accounts** (any role) get only the routes below, each narrowed to the devices at their
+sites; every other route answers 403, and a device, job, check or version outside their sites
+answers 404:
+
+- `auth/me`, `auth/logout`, `auth/password`, `auth/tokens` (their own tokens only)
+- `overview` (their devices; collector-wide figures are null), `devices`, `devices/{id}` (GET,
+  PATCH, DELETE), `devices/{id}/availability`, `devices/{id}/wake`, `devices/{id}/scan`,
+  `devices/bulk`; a site can only be set to one of their own, never cleared
+- `sites` (their sites and tags), `events`, `events/ack` (their events; `[]` acknowledges theirs),
+  `logs`, `topology` (their devices and the links between them)
+- `traffic/top` (talkers and conversations involving their devices' addresses; ports, protocols and
+  exporters are empty), `traffic/series` (their devices, summed), `flows` (to or from their
+  devices), `tools/ping` and `tools/traceroute` (their devices' addresses only)
+- `services` (list), `services/{id}/run`, `services/{id}/history`
+- `config-backups` (list), `config-backups/{id}/run`, `config-backups/{id}/versions`,
+  `config-backups/versions/{vid}` and `/diff` (administrators only, as for everyone)
+- `compliance` (rules, with counts over their jobs), `compliance/results`, `compliance/test`
+  (administrators)
 | GET | `/api/v1/audit` | admin: sign-ins, account, token, config and device changes, bulk edits, imports, backup downloads |
 | POST | `/api/v1/devices/{id}/scan` | `{range: "top" \| "1-1024"}` TCP scan; records services |
 | POST | `/api/v1/devices/{id}/wake` | Wake-on-LAN magic packet |

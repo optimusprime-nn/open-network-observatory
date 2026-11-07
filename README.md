@@ -22,6 +22,7 @@ Only scan networks you administer.
 | **Traffic** | NetFlow v5 and v9, IPFIX and sFlow v5 on UDP 2055, 4739 and 6343 (any protocol on any port; templates, options, sampling, sequence diagnostics; sFlow interface counters feed interface rates), bounded receive queue, per-minute rollups, top talkers / conversations / services / protocols / exporters, raw flow search | Counters are stored unextrapolated; sampling interval shown where exporters report it |
 | **Identification** | MAC vendor (built-in table, or the full IEEE `oui.csv` placed next to the database), NetBIOS names, mDNS services, UPnP/SSDP device descriptions, SSH and HTTP banners → type, OS and model guesses | Heuristics; see [crates/ono-identify](crates/ono-identify) |
 | **Accounts** | Optional sign-in with admin and read-only viewer roles, per-user API tokens, audit log; `ono user` for console recovery | Open until the first account is created |
+| **Per-site permissions** | Limit any account to some sites: it then sees only those sites' devices with their events, logs, map, traffic, checks, backups and compliance results; a limited administrator edits only their own devices | Settings → Accounts, or `ono user sites`; see docs/SECURITY.md |
 | **Single sign-on** | OpenID Connect (authentik, Keycloak, Entra ID, Okta, ...): roles from the provider's groups, accounts created at first sign-in, local accounts kept as the emergency way in | [docs/SSO.md](docs/SSO.md); tested against a fake provider on loopback, not yet against a live authentik |
 | **Tools** | Ping, traceroute, deep port scans, Wake-on-LAN from the dashboard; Prometheus `/metrics` | |
 | **Monitoring & alerts** | Reachability checks of routers, firewalls, switches, APs and servers (per-device override), hourly availability history, events for device down/up, new devices, interface down/up and utilization, device traffic thresholds, silent exporters, syslog errors and SNMP traps; per-device mute and weekly maintenance windows; delivery to Slack/Teams/Discord/Mattermost webhooks, ntfy push and email (SMTP) | Three failed checks mark a device down |
@@ -74,6 +75,7 @@ ono scan <CIDR> [-p 22,443]   TCP-connect scan
 ono collect [BIND]            print decoded NetFlow v9 (--json, --allow, --duration)
 ono generate [TARGET]         send synthetic NetFlow v9 (--packets, --records, --pps)
 ono user add|passwd|list|delete   dashboard accounts (console recovery)
+ono user sites NAME [SITE...]     limit an account to sites (none = all sites)
 ono backup [FILE] / restore FILE  database backup (safe while running) / restore (service stopped)
 ono check-config / init-config
 ono service install|uninstall|start|stop|status      (Windows)
