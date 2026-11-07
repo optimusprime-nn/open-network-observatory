@@ -3,7 +3,7 @@ PLUGIN_VERSION=		0.1
 PLUGIN_COMMENT=		Open Network Observatory discovery and NetFlow v9 monitoring
 PLUGIN_DEPENDS=
 PLUGIN_MAINTAINER=	optimusprimeums@gmail.com
-PLUGIN_WWW=		https://github.com/Optimusprimeums/open-network-observatory
+PLUGIN_WWW=		https://github.com/optimusprime-nn/open-network-observatory
 PLUGIN_LICENSE=		APACHE20
 
 .include "../../Mk/plugins.mk"
