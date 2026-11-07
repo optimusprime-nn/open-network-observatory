@@ -54,7 +54,7 @@ values are Unix milliseconds (UTC). Counters are unsigned; values that were not 
 | GET | `/api/v1/events` | `?limit=&since=&kind=&device=&open=true&min=warning` → `{events, open_alerts}` |
 | POST | `/api/v1/events/ack` | `{ids:[...]}`; empty list acknowledges all |
 | GET | `/api/v1/events/export` | CSV of events `?since=&min=&limit=` (default 5000) |
-| GET | `/api/v1/reports/summary` | `?hours=24` (1-744): inventory, new and down devices, sites, availability per monitored device, event counts and notable alerts, traffic totals and top talkers/conversations/services; `?format=html` downloads a self-contained page, `?format=text` a plain summary |
+| GET | `/api/v1/reports/summary` | `?hours=24` (1-744): inventory, new and down devices, sites, availability per monitored device, event counts and notable alerts, traffic totals and top talkers/conversations/services, remote collectors and each one's traffic (`collector_traffic: [{collector_id, collector, bytes, packets, flows}]`); `?format=html` downloads a self-contained page, `?format=text` a plain summary |
 | POST | `/api/v1/reports/send` | admin: `{hours?}` send a report now to the destinations enabled in `[reports]` → `{ok, sent, errors}` |
 | GET | `/api/v1/backup` | admin: download a consistent SQLite copy of the database (taken with `VACUUM INTO` while running; audited) |
 | POST | `/api/v1/alerts/test` | send a test message to every configured destination; per-destination results |

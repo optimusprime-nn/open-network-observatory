@@ -1320,11 +1320,14 @@ async function reports() {
     out.replaceChildren(h('div', { class: 'muted' }, 'Building report…'));
     const r = await api('/reports/summary?hours=' + hoursSel.value);
     const i = r.inventory, e = r.events, t = r.traffic;
+    const ctraffic = new Map((r.collector_traffic || []).map((x) => [x.collector_id, x.bytes]));
+    const remoteBytes = [...ctraffic.values()].reduce((a, b) => a + b, 0);
     out.replaceChildren(
       h('div', { class: 'muted' }, `${when(r.from_ms)} – ${when(r.to_ms)}`),
       h('div', { class: 'grid cards', style: { margin: '12px 0' } },
         tile('devices', num(i.devices)), tile('down now', num(i.down), i.down > 0), tile('new devices', num(i.new_devices.length)),
-        tile('critical events', num(e.critical), e.critical > 0), tile('warnings', num(e.warning)), tile('traffic', bytes(t.bytes))),
+        tile('critical events', num(e.critical), e.critical > 0), tile('warnings', num(e.warning)), tile('traffic', bytes(t.bytes)),
+        (r.collectors || []).length > 0 && tile('remote traffic', bytes(remoteBytes))),
       h('div', { class: 'grid two' },
         h('div', {}, h('h3', {}, 'Availability'), table(['Device', 'Site', 'Uptime', 'Avg RTT'], r.availability.slice(0, 25).map((a) => h('tr', { class: 'click', onclick: () => showDevice(a.id) },
           h('td', {}, a.name), h('td', {}, a.site || ''), h('td', { class: 'num', style: { color: a.uptime < 99 ? 'var(--bad)' : '' } }, a.uptime.toFixed(2) + '%'),
@@ -1333,9 +1336,9 @@ async function reports() {
           h('td', {}, x.name, h('div', { class: 'muted' }, x.device || x.target)), h('td', {}, x.state === 'unknown' ? '–' : statusDot(x.state)),
           h('td', { class: 'num', style: { color: x.uptime != null && x.uptime < 99 ? 'var(--bad)' : '' } }, pct(x.uptime)),
           h('td', { class: 'num' }, x.avg_rtt_ms == null ? '–' : x.avg_rtt_ms.toFixed(0) + ' ms'))))),
-        (r.collectors || []).length > 0 && h('div', {}, h('h3', {}, 'Remote collectors'), table(['Collector', 'State', 'Devices', 'Last report'], r.collectors.map((c) => h('tr', {},
+        (r.collectors || []).length > 0 && h('div', {}, h('h3', {}, 'Remote collectors'), table(['Collector', 'State', 'Devices', 'Traffic', 'Last report'], r.collectors.map((c) => h('tr', {},
           h('td', {}, c.name), h('td', { style: { color: c.silent ? 'var(--bad)' : '' } }, c.last_seen_ms ? (c.silent ? 'silent' : 'reporting') : 'never reported'),
-          h('td', { class: 'num' }, num(c.devices), c.down ? ` (${c.down} down)` : ''), h('td', { class: 'muted' }, c.last_seen_ms ? ago(c.last_seen_ms) : '–'))))),
+          h('td', { class: 'num' }, num(c.devices), c.down ? ` (${c.down} down)` : ''), h('td', { class: 'num' }, bytes(ctraffic.get(c.id) || 0)), h('td', { class: 'muted' }, c.last_seen_ms ? ago(c.last_seen_ms) : '–'))))),
         (r.compliance || []).some((c) => c.failing > 0) && h('div', {}, h('h3', {}, 'Compliance'), table(['Rule', 'Failing', 'Devices'], r.compliance.filter((c) => c.failing > 0).slice(0, 25).map((c) => h('tr', {},
           h('td', {}, c.name, h('div', { class: 'muted' }, c.severity)), h('td', { class: 'num', style: { color: 'var(--bad)' } }, num(c.failing)),
           h('td', { style: { wordBreak: 'break-word' } }, c.failing_names.join(', ')))))),

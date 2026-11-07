@@ -523,15 +523,26 @@ impl Store {
     /// Each collector's traffic totals over the last `minutes`.
     pub fn collector_traffic(&self, minutes: i64) -> Result<Vec<CollectorTraffic>> {
         let since = now_ms() - minutes.clamp(1, 60 * 24 * 31) * 60_000;
+        self.collector_traffic_between(since, i64::MAX)
+    }
+
+    /// Each collector's traffic totals in the minute buckets from `from_ms`
+    /// to `to_ms` (both inclusive), most traffic first. Collectors without
+    /// traffic in the window are listed with zero totals.
+    pub fn collector_traffic_between(
+        &self,
+        from_ms: i64,
+        to_ms: i64,
+    ) -> Result<Vec<CollectorTraffic>> {
         self.read(|c| {
             c.prepare_cached(
                 "SELECT c.id, c.name, COALESCE(SUM(t.bytes), 0), COALESCE(SUM(t.packets), 0),
                     COALESCE(SUM(t.flows), 0)
                  FROM collectors c LEFT JOIN collector_traffic t
-                    ON t.collector_id = c.id AND t.bucket_ms >= ?1
+                    ON t.collector_id = c.id AND t.bucket_ms >= ?1 AND t.bucket_ms <= ?2
                  GROUP BY c.id ORDER BY 3 DESC, c.name COLLATE NOCASE",
             )?
-            .query_map([since], |r| {
+            .query_map([from_ms, to_ms], |r| {
                 Ok(CollectorTraffic {
                     collector_id: r.get(0)?,
                     collector: r.get(1)?,
