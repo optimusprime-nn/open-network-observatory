@@ -337,6 +337,23 @@ fn sflow_counters(tx: &Transaction, p: &Packet, now: i64, util_pct: u64) -> rusq
     Ok(())
 }
 
+/// Whether an address an SNMP agent reports can identify one host: not
+/// loopback, unspecified, multicast or broadcast, and for IPv6 not
+/// link-local (fe80::/10 repeats on every link).
+fn names_one_host(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            !v4.is_loopback() && !v4.is_unspecified() && !v4.is_multicast() && !v4.is_broadcast()
+        }
+        IpAddr::V6(v6) => {
+            v6.segments()[0] & 0xffc0 != 0xfe80
+                && !v6.is_loopback()
+                && !v6.is_unspecified()
+                && !v6.is_multicast()
+        }
+    }
+}
+
 fn source_name(s: ObservationSource) -> &'static str {
     match s {
         ObservationSource::Probe => "probe",
@@ -567,7 +584,11 @@ fn discovery(
         }
         tx.execute(
             "UPDATE devices SET last_seen = MAX(last_seen, ?2), hostname = COALESCE(?3, hostname),
-                vendor = COALESCE(vendor, ?4), primary_ip = COALESCE(primary_ip, ?5)
+                vendor = COALESCE(vendor, ?4),
+                -- The first address seen, except that IPv4 replaces IPv6.
+                primary_ip = CASE WHEN primary_ip IS NULL
+                    OR (instr(primary_ip, ':') > 0 AND instr(?5, ':') = 0)
+                    THEN ?5 ELSE primary_ip END
              WHERE id = ?1",
             params![device, now, o.hostname, o.vendor, o.ip.to_string()],
         )?;
@@ -651,14 +672,14 @@ fn snmp(
         }
     }
     for &a in &s.addresses {
-        if a != ip && !a.is_loopback() {
+        if a != ip && names_one_host(a) {
             attach_address(tx, device, a, None, None, ObservationSource::Snmp, now)?;
         }
     }
 
     // ARP table: every host this device has talked to at layer 2.
     for &(host_ip, host_mac) in &s.arp {
-        if !host_mac.is_unicast() || host_ip.is_loopback() {
+        if !host_mac.is_unicast() || !names_one_host(host_ip) {
             continue;
         }
         let host = resolve(tx, Some(host_ip), Some(host_mac), None, now)?;

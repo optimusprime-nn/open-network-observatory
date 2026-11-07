@@ -970,7 +970,7 @@ async function exporters() {
 // ---------- Discovery ----------
 async function discovery() {
   const status = h('div'), runs = h('div');
-  const nets = h('input', { type: 'text', placeholder: 'e.g. 192.168.1.0/24, 10.0.0.1 (blank = configured / attached networks)', style: { width: '100%', maxWidth: '520px' } });
+  const nets = h('input', { type: 'text', placeholder: 'e.g. 192.168.1.0/24, 10.0.0.1, 2001:db8:1::/120 (blank = configured / attached networks)', style: { width: '100%', maxWidth: '520px' } });
   view.append(h('div', { class: 'card' }, h('h2', {}, 'Run discovery'),
     h('div', { class: 'row' }, nets, h('button', { class: 'primary', onclick: async () => {
       const networks = nets.value.split(/[\s,]+/).filter(Boolean);
@@ -995,11 +995,11 @@ async function discovery() {
 
 // ---------- Settings ----------
 const FIELDS = {
-  discovery: [['enabled', 'bool', 'Scheduled discovery'], ['networks', 'list', 'Networks', 'CIDRs or addresses; blank = attached subnets'], ['exclude', 'list', 'Exclude'],
+  discovery: [['enabled', 'bool', 'Scheduled discovery'], ['networks', 'list', 'Networks', 'IPv4 or IPv6 CIDRs or addresses; blank = attached subnets. IPv6 prefixes from /112 are swept; larger ones (a /64) add the IPv6 neighbors inside them'], ['exclude', 'list', 'Exclude'],
     ['interval_minutes', 'num', 'Interval (minutes)', '0 = only when you press Scan now'], ['icmp', 'bool', 'ICMP ping'], ['tcp_ports', 'nums', 'TCP ports'],
     ['timeout_ms', 'num', 'Probe timeout (ms)'], ['workers', 'num', 'Parallel probes'], ['max_hosts', 'num', 'Maximum addresses per run'],
     ['reverse_dns', 'bool', 'Reverse DNS names'], ['arp', 'bool', 'Read ARP table'],
-    ['ipv6', 'bool', 'IPv6 addresses', 'Attach IPv6 addresses from the neighbor cache to discovered devices'],
+    ['ipv6', 'bool', 'IPv6 neighbors', 'Add IPv6 neighbors from the local neighbor cache: those inside an IPv6 network above, and the IPv6 addresses of devices found over IPv4'],
     ['identify', 'bool', 'Fingerprint devices', 'MAC vendor, NetBIOS, mDNS, UPnP/SSDP, SSH and HTTP banners. For full vendor coverage put the IEEE oui.csv next to the database']],
   snmp: [['enabled', 'bool', 'SNMP discovery'], ['communities', 'secrets', 'Communities (v1/v2c)', 'Tried in order. Read-only communities are enough.'],
     ['timeout_ms', 'num', 'Timeout (ms)'], ['retries', 'num', 'Retries'], ['max_repetitions', 'num', 'GetBulk repetitions'], ['poll_minutes', 'num', 'Interface poll (minutes)']],

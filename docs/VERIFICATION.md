@@ -276,3 +276,16 @@ Windows 11 x86_64 MSVC, Rust 1.99.1, branch `migration-crash-test` on `main` e61
 | Upgrades from every version | Databases created at every schema version from 0 to 10 upgrade on open to version 11, pass the integrity check and have exactly the schema of a new database (tables, indexes and their SQL) |
 | Killed during an upgrade | A database at version 10 holding a collector; a child process runs migration 11's SQL followed by a long write in the same transaction and is killed once 8 MiB are in the WAL. Afterwards: integrity check passes, still version 10, neither migration 11's table nor the filler exists; the next normal open upgrades to 11, keeps the collector (with the new column empty) and matches a new database's schema. The children are killed even when the test fails |
 | Not tested | Power loss during an upgrade; a real full filesystem during an upgrade |
+
+## IPv6 discovery round (November 8, 2026)
+
+Windows 11 x86_64 MSVC, Rust 1.99.1, branch `feature/ipv6-discovery` on `main` 1a88eb4.
+
+| Check | Result |
+| --- | --- |
+| fmt, strict Clippy (workspace, all targets), `cargo test --workspace --all-targets` | Passed on Windows; 399 tests, 3 ignored (the manual fake identity provider and the two crash tests' children) |
+| Targets and scope | IPv6 addresses and CIDRs parsed; a /126 expands to its three hosts without the subnet-router address; a /112 minus a /113 exclusion expands to 32,768 addresses, and is refused above `max_hosts`; a /64 is not expanded but admits addresses inside it; exclusions apply to both families; IPv4-mapped addresses count as IPv4; /129 and malformed addresses refused, also by `ono check-config`; covering rules for the run-now API |
+| Loopback sweep | A pass over `::1/128` and `::2/127` with `::2` excluded probed `::1` and `::3`, found `::1` with the listening TCP port, and stored it as a device with address `::1` |
+| ICMPv6 | `Icmp6SendEcho2` echo to `::1` answered on Windows without administrator rights; the Linux/macOS datagram-socket path is built in CI but only exercised where unprivileged ICMPv6 is allowed |
+| Store | A dual-stack device seen first over IPv6 takes its IPv4 address as the main one and keeps it; an IPv6-only device keeps its IPv6 address. Found and fixed (separate commit): link-local, multicast and other non-unique addresses from SNMP neighbor and address tables were stored |
+| Not tested | A real IPv6 network (no scanning of real networks in tests): neighbor caches of real hosts, routers' ipNetToPhysicalTable over SNMP, mDNS/SSDP responders over IPv6, ICMPv6 on Linux or FreeBSD hosts |
