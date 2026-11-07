@@ -21,6 +21,81 @@ pub struct Config {
     pub reports: Reports,
     pub oidc: Oidc,
     pub backups: Backups,
+    pub federation: Federation,
+}
+
+/// Federation, remote side: report this ONO's devices and events to a
+/// central ONO. (A central needs no settings: collectors are registered in
+/// its dashboard.) Config file only: these decide where data is sent.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Federation {
+    /// The central ONO, e.g. "https://ono.example:8443". Empty = off.
+    pub central_url: String,
+    /// The collector token the central issued (or `token_file`).
+    pub token: String,
+    pub token_file: String,
+    /// Seconds between reports (15-3600).
+    pub interval_seconds: u64,
+    /// PEM file with the certificate (or its CA) that the central's HTTPS
+    /// must chain to, for a self-signed central. Empty = public CAs.
+    pub ca_file: String,
+    /// Central side: minutes without a report before a collector counts
+    /// as silent and an alert is raised (2-1440).
+    pub silent_after_minutes: u64,
+}
+
+impl Default for Federation {
+    fn default() -> Self {
+        Self {
+            central_url: String::new(),
+            token: String::new(),
+            token_file: String::new(),
+            interval_seconds: 60,
+            ca_file: String::new(),
+            silent_after_minutes: 5,
+        }
+    }
+}
+
+impl Federation {
+    pub fn enabled(&self) -> bool {
+        !self.central_url.trim().is_empty()
+    }
+
+    pub fn token(&self) -> Result<String, String> {
+        if self.token_file.is_empty() {
+            Ok(self.token.clone())
+        } else {
+            read_secret_file(&self.token_file)
+        }
+    }
+
+    fn validate(&self, errors: &mut Vec<String>) {
+        if !(15..=3600).contains(&self.interval_seconds) {
+            errors.push("federation.interval_seconds: 15-3600".into());
+        }
+        if !(2..=1440).contains(&self.silent_after_minutes) {
+            errors.push("federation.silent_after_minutes: 2-1440".into());
+        }
+        for (key, path) in [
+            ("federation.token_file", &self.token_file),
+            ("federation.ca_file", &self.ca_file),
+        ] {
+            if path.starts_with("\\\\") || path.starts_with("//") {
+                errors.push(format!("{key}: network (UNC) paths are not allowed"));
+            }
+        }
+        if !self.enabled() {
+            return;
+        }
+        if let Err(e) = crate::federation::check_central_url(&self.central_url) {
+            errors.push(format!("federation.central_url: {e}"));
+        }
+        if self.token.is_empty() == self.token_file.is_empty() {
+            errors.push("federation: set token or token_file (one of them)".into());
+        }
+    }
 }
 
 /// Single sign-on with an OpenID Connect provider (authentik, Keycloak,
@@ -937,6 +1012,7 @@ impl Config {
             }
         }
         self.backups.validate(&mut errors);
+        self.federation.validate(&mut errors);
         if errors.is_empty() {
             Ok(())
         } else {
@@ -971,6 +1047,7 @@ impl Config {
             hide(&mut p.password);
             hide(&mut p.enable_password);
         }
+        hide(&mut c.federation.token);
         c
     }
 
@@ -993,6 +1070,7 @@ impl Config {
             &current.alerts.email.password,
         );
         keep(&mut self.oidc.client_secret, &current.oidc.client_secret);
+        keep(&mut self.federation.token, &current.federation.token);
         for (i, c) in self.traps.communities.iter_mut().enumerate() {
             if let Some(old) = current.traps.communities.get(i) {
                 keep(c, old);

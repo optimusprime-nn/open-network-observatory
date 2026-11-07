@@ -400,6 +400,42 @@ CREATE INDEX compliance_results_backup ON compliance_results(backup_id);
 ALTER TABLE users ADD COLUMN sites TEXT;
 "#,
     ),
+    (
+        10,
+        r#"
+-- Federation. Central side: registered remote collectors (token stored as a
+-- SHA-256 hash), the devices each last reported, and the collector of each
+-- forwarded event. Remote side: small settings such as the event cursor.
+CREATE TABLE collectors(
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    token_hash TEXT NOT NULL UNIQUE,
+    created_ms INTEGER NOT NULL,
+    last_seen_ms INTEGER,
+    last_ip TEXT,
+    version TEXT,
+    summary TEXT,
+    last_event_id INTEGER NOT NULL DEFAULT 0,
+    silent INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE collector_devices(
+    collector_id INTEGER NOT NULL REFERENCES collectors(id) ON DELETE CASCADE,
+    remote_id INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    ip TEXT,
+    mac TEXT,
+    vendor TEXT,
+    site TEXT,
+    status TEXT NOT NULL,
+    last_seen INTEGER NOT NULL,
+    snmp INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(collector_id, remote_id)
+) WITHOUT ROWID;
+ALTER TABLE events ADD COLUMN collector_id INTEGER;
+CREATE TABLE kv(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+"#,
+    ),
 ];
 
 /// FNV-1a: stable across Rust versions, enough to detect edits.

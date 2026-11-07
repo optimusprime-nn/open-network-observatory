@@ -12,6 +12,7 @@
 mod accounts;
 mod compliance;
 mod config_backups;
+mod federation;
 mod groups;
 mod ingest;
 mod logs;
@@ -25,6 +26,7 @@ mod sso;
 pub use accounts::*;
 pub use compliance::*;
 pub use config_backups::*;
+pub use federation::*;
 pub use groups::*;
 pub use logs::*;
 pub use monitor::*;

@@ -148,6 +148,14 @@ known_hosts = ""            # host keys of backed-up devices (config file only);
 # setup_commands = []       # shell: instead of the preset's paging-off commands
 # prompt = ""               # shell: the device prompt ("*" wildcard); "" = learnt
 
+[federation]                # report to a central ONO; see docs/FEDERATION.md
+central_url = ""            # e.g. "https://central.example:8787"; empty = off (config file only)
+token = ""                  # the collector token from the central (config file only)
+token_file = ""             # or read it from this file (config file only)
+interval_seconds = 60       # 15-3600
+ca_file = ""                # PEM the central's certificate must chain to (config file only)
+silent_after_minutes = 5    # central side: a collector quiet this long raises an alert (2-1440)
+
 [syslog]
 enabled = true
 listen = "0.0.0.0:514"      # needs privileges on Linux/FreeBSD; use e.g. 0.0.0.0:5514 there
@@ -203,7 +211,7 @@ Trap reception (`[traps]`):
   the total `traps.received`.
 
 Over the API, `storage.path`, `server.cert`, `server.key`, `oidc.client_secret_file`,
-`backups.ssh_program`, `backups.known_hosts` and `[[backups.profiles]]` cannot be changed (edit the file);
+`backups.ssh_program`, `backups.known_hosts`, `[[backups.profiles]]` and `federation.central_url`, `federation.token`, `federation.token_file` and `federation.ca_file` cannot be changed (edit the file);
 UNC/network paths are refused. On Windows the service restricts `%ProgramData%\ONO` to SYSTEM and
 Administrators; on Unix the config is written mode 0600.
 
