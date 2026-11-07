@@ -22,7 +22,9 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - run: python3 packaging/third_party_notices.py --target x86_64-pc-windows-msvc --out notices/THIRD-PARTY-NOTICES.txt
+      - run: |
+          mkdir -p notices
+          python3 packaging/third_party_notices.py --target x86_64-pc-windows-msvc --out notices/THIRD-PARTY-NOTICES.txt
       - uses: actions/upload-artifact@v4
         with:
           name: windows-notices
