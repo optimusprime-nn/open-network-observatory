@@ -265,3 +265,14 @@ Windows 11 x86_64 MSVC, Rust 1.99.1, branch `storage-crash-recovery` on `main` 9
 | Failed batch | A new exporter's packet in a batch that fails: nothing counted as written, its flows counted as lost, no exporter row left; the same exporter's next packet is stored with its own row |
 | Found and fixed (separate commits) | `flows_written` counted flows of batches that later failed; the exporter id cache was not cleared when only the commit failed; `flush()` could return before a failed batch was counted, because the failing batch dropped its later flush waiters |
 | Not tested | Power loss; a real filesystem running out of space (the WAL cannot grow either); a crash during a schema migration |
+
+## Migration crash round (November 7, 2026)
+
+Windows 11 x86_64 MSVC, Rust 1.99.1, branch `migration-crash-test` on `main` e6174ca.
+
+| Check | Result |
+| --- | --- |
+| fmt, strict Clippy (workspace, all targets), `cargo test --workspace --all-targets` | Passed on Windows twice in a row; 394 tests, 3 ignored (the manual fake identity provider and the two crash tests' children) |
+| Upgrades from every version | Databases created at every schema version from 0 to 10 upgrade on open to version 11, pass the integrity check and have exactly the schema of a new database (tables, indexes and their SQL) |
+| Killed during an upgrade | A database at version 10 holding a collector; a child process runs migration 11's SQL followed by a long write in the same transaction and is killed once 8 MiB are in the WAL. Afterwards: integrity check passes, still version 10, neither migration 11's table nor the filler exists; the next normal open upgrades to 11, keeps the collector (with the new column empty) and matches a new database's schema. The children are killed even when the test fails |
+| Not tested | Power loss during an upgrade; a real full filesystem during an upgrade |
