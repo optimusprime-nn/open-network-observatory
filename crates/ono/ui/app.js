@@ -1454,7 +1454,7 @@ async function backupForm(j, done, preset = {}, profiles = null) {
   function draw() {
     const kind = kindOf();
     const prof = h('select', { onchange: (e) => { v.profile = e.target.value; draw(); } },
-      profiles.map((p) => h('option', { value: p.name, selected: p.name === v.profile }, `${p.name} (${p.label || p.kind})`)));
+      profiles.map((p) => h('option', { value: p.name, selected: p.name === v.profile }, `${p.name} (${p.label || p.kind}${p.session === 'shell' ? (p.enable ? ', interactive, enable' : ', interactive') : ''})`)));
     fields.replaceChildren(
       ...row('Profile', profiles.length ? prof : h('span', { class: 'muted' }, 'No profiles: add [[backups.profiles]] to the config file'), 'Login and device type, from the config file'),
       ...row('Name', input('name', { placeholder: 'e.g. core-sw running-config' })),

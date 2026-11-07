@@ -47,6 +47,14 @@ pub async fn list(State(app): State<Shared>, Query(q): Query<ListQ>) -> ApiResul
                 "kind": p.kind,
                 "preset": p.preset,
                 "label": backups::preset(&p.preset).map(|x| x.label),
+                "session": if p.kind != "ssh" {
+                    ""
+                } else if p.shell() {
+                    "shell"
+                } else {
+                    "exec"
+                },
+                "enable": p.enable,
             })
         })
         .collect();

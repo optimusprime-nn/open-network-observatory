@@ -204,6 +204,22 @@ pub struct BackupProfile {
     pub ignore_lines: Vec<String>,
     /// Per fetch; 0 = 60.
     pub timeout_seconds: u64,
+    /// ssh: `exec` (run one command), `shell` (an interactive session with
+    /// a terminal, for devices that page output or need `enable`), or
+    /// empty for the preset's choice.
+    pub session: String,
+    /// ssh shell: run `enable` when the prompt ends with `>`.
+    pub enable: bool,
+    /// ssh shell: the enable password (empty = none is asked).
+    pub enable_password: String,
+    /// Read the enable password from this file instead.
+    pub enable_password_file: String,
+    /// ssh shell: commands run before the main one, instead of the preset's
+    /// (they turn paging off).
+    pub setup_commands: Vec<String>,
+    /// ssh shell: the device's prompt (`*` matches anything); empty = found
+    /// from the first prompt the device shows.
+    pub prompt: String,
 }
 
 impl Backups {
@@ -271,6 +287,44 @@ impl Backups {
             if p.ignore_lines.len() > 100 {
                 errors.push(e("at most 100 ignore_lines"));
             }
+            if !["", "exec", "shell"].contains(&p.session.as_str()) {
+                errors.push(e("session must be exec or shell"));
+            }
+            let interactive = p.kind == "ssh" && p.shell();
+            if !interactive
+                && (p.enable
+                    || !p.enable_password.is_empty()
+                    || !p.enable_password_file.is_empty()
+                    || !p.setup_commands.is_empty()
+                    || !p.prompt.is_empty())
+            {
+                errors.push(e(
+                    "enable, setup_commands and prompt need kind = \"ssh\" and session = \"shell\"",
+                ));
+            }
+            if (!p.enable_password.is_empty() || !p.enable_password_file.is_empty()) && !p.enable {
+                errors.push(e("enable_password is set but enable is false"));
+            }
+            if !p.enable_password.is_empty() && !p.enable_password_file.is_empty() {
+                errors.push(e("set enable_password or enable_password_file, not both"));
+            }
+            if p.enable_password_file.starts_with("\\\\")
+                || p.enable_password_file.starts_with("//")
+            {
+                errors.push(e("network (UNC) paths are not allowed"));
+            }
+            if p.setup_commands.len() > 20 {
+                errors.push(e("at most 20 setup_commands"));
+            }
+            if p.setup_commands
+                .iter()
+                .chain([&p.command, &p.prompt])
+                .any(|c| c.contains(['\r', '\n']) || c.len() > 500)
+            {
+                errors.push(e(
+                    "commands and prompt: one line each, at most 500 characters",
+                ));
+            }
         }
     }
 
@@ -287,6 +341,22 @@ impl BackupProfile {
             return Ok(self.password.clone());
         }
         read_secret_file(&self.password_file)
+    }
+
+    pub fn enable_secret(&self) -> Result<String, String> {
+        if self.enable_password_file.is_empty() {
+            return Ok(self.enable_password.clone());
+        }
+        read_secret_file(&self.enable_password_file)
+    }
+
+    /// An ssh profile that uses an interactive session.
+    pub fn shell(&self) -> bool {
+        match self.session.as_str() {
+            "shell" => true,
+            "exec" => false,
+            _ => crate::backups::preset(&self.preset).is_some_and(|x| x.shell),
+        }
     }
 }
 
@@ -899,6 +969,7 @@ impl Config {
         }
         for p in &mut c.backups.profiles {
             hide(&mut p.password);
+            hide(&mut p.enable_password);
         }
         c
     }
