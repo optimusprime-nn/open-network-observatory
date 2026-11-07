@@ -45,6 +45,8 @@ pub struct App {
     pub oidc: crate::oidc::Flows,
     /// Host keys of backed-up devices.
     pub known_hosts: PathBuf,
+    /// This ONO's reports to a central (when it is a remote collector).
+    pub federation: crate::federation::SharedStatus,
 }
 
 /// Host names the server answers to: loopback, the listen address (or every
@@ -243,6 +245,19 @@ pub fn router(app: Shared) -> Router {
         .route("/compliance/check", post(crate::web_compliance::check))
         .route("/compliance/test", post(crate::web_compliance::test))
         .route("/compliance/results", get(crate::web_compliance::results))
+        .route(
+            "/federation/collectors",
+            get(crate::web_federation::list).post(crate::web_federation::create),
+        )
+        .route(
+            "/federation/collectors/{id}",
+            axum::routing::delete(crate::web_federation::delete),
+        )
+        .route(
+            "/federation/collectors/{id}/token",
+            post(crate::web_federation::rotate),
+        )
+        .route("/federation/devices", get(crate::web_federation::devices))
         .route("/topology", get(topology))
         .route("/traffic/top", get(top))
         .route("/traffic/series", get(series))
@@ -293,6 +308,13 @@ pub fn router(app: Shared) -> Router {
     Router::new()
         .merge(metrics_route)
         .route("/api/v1/health", get(health))
+        // Collector reports: a collector token, not a user's sign-in.
+        .route(
+            "/api/v1/federation/report",
+            post(crate::web_federation::report).layer(axum::extract::DefaultBodyLimit::max(
+                crate::federation::MAX_REPORT_BYTES + 1024,
+            )),
+        )
         .route("/api/v1/auth/status", get(crate::web_auth::status))
         .route("/api/v1/auth/login", post(crate::web_auth::login))
         .route("/api/v1/auth/setup", post(crate::web_auth::setup))
@@ -414,6 +436,7 @@ async fn stats(State(app): State<Shared>) -> ApiResult {
         },
         "discovery": discovery,
         "storage": store,
+        "federation": app.federation.lock().ok().and_then(|f| f.last_attempt_ms.is_some().then(|| f.clone())),
         "syslog": {
             "running": app.syslog_received.is_some(),
             "received": app.syslog_received.as_ref().map(|c| c.load(std::sync::atomic::Ordering::Relaxed)),
@@ -468,10 +491,12 @@ async fn overview(
             services_down,
             a.store.backup_counts(86_400_000).map_err(s)?,
             a.store.compliance_counts().map_err(s)?,
+            a.store.collectors().map_err(s)?,
         ))
     })
     .await?;
-    let (v, open, down, svc, services_down, bk, cmp) = (v.0, v.1, v.2, v.3, v.4, v.5, v.6);
+    let (v, open, down, svc, services_down, bk, cmp, cols) =
+        (v.0, v.1, v.2, v.3, v.4, v.5, v.6, v.7);
     let mut v = json!(v);
     v["open_alerts"] = json!(open);
     v["down"] = json!(down);
@@ -479,6 +504,12 @@ async fn overview(
     v["services_down"] = json!(services_down);
     v["config_backups"] = json!({ "total": bk.0, "failing": bk.1, "changed_24h": bk.2 });
     v["compliance"] = json!({ "rules": cmp.0, "violations": cmp.1, "failing_backups": cmp.2 });
+    v["collectors"] = json!({
+        "total": cols.len(),
+        "silent": cols.iter().filter(|c| c.silent).count(),
+        "devices": cols.iter().map(|c| c.devices).sum::<i64>(),
+        "down": cols.iter().map(|c| c.down).sum::<i64>(),
+    });
     Ok(Json(v))
 }
 
@@ -1142,6 +1173,27 @@ async fn put_config(
             "backups.known_hosts",
             &current.backups.known_hosts,
             &new.backups.known_hosts,
+        ),
+        // Where this ONO sends its devices and events, and with what.
+        (
+            "federation.central_url",
+            &current.federation.central_url,
+            &new.federation.central_url,
+        ),
+        (
+            "federation.token",
+            &current.federation.token,
+            &new.federation.token,
+        ),
+        (
+            "federation.token_file",
+            &current.federation.token_file,
+            &new.federation.token_file,
+        ),
+        (
+            "federation.ca_file",
+            &current.federation.ca_file,
+            &new.federation.ca_file,
         ),
     ] {
         if old != now {

@@ -285,6 +285,33 @@ pub fn render(app: &App) -> Result<String, String> {
             );
         }
     }
+    let collectors = app.store.collectors().map_err(|e| e.to_string())?;
+    o.metric(
+        "ono_collector_up",
+        "gauge",
+        "1 while a remote collector reports, 0 once it is silent; absent before its first report.",
+    );
+    for c in collectors.iter().filter(|c| c.last_seen_ms.is_some()) {
+        let id = c.id.to_string();
+        o.value(
+            "ono_collector_up",
+            &[("collector", c.name.as_str()), ("id", id.as_str())],
+            u8::from(!c.silent),
+        );
+    }
+    o.metric(
+        "ono_collector_devices",
+        "gauge",
+        "Devices in a remote collector's last report.",
+    );
+    for c in collectors.iter().filter(|c| c.last_seen_ms.is_some()) {
+        let id = c.id.to_string();
+        o.value(
+            "ono_collector_devices",
+            &[("collector", c.name.as_str()), ("id", id.as_str())],
+            c.devices,
+        );
+    }
     let rules = app.store.rules().map_err(|e| e.to_string())?;
     o.metric(
         "ono_compliance_failing",

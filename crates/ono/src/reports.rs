@@ -184,6 +184,17 @@ pub fn render_text(r: &Report, title: &str) -> String {
             );
         }
     }
+    if !r.collectors.is_empty() {
+        let _ = writeln!(o, "\nRemote collectors:");
+        for c in &r.collectors {
+            let state = match c.last_seen_ms {
+                None => "never reported".to_string(),
+                Some(_) if c.silent => "SILENT".to_string(),
+                Some(_) => format!("{} devices, {} down", c.devices, c.down),
+            };
+            let _ = writeln!(o, "  {}: {state}", c.name);
+        }
+    }
     let broken: Vec<_> = r.compliance.iter().filter(|c| c.failing > 0).collect();
     if !broken.is_empty() {
         let _ = writeln!(o, "\nCompliance:");
@@ -361,6 +372,29 @@ th{{font-weight:600;color:#3f4853;background:#f6f8fa}}.bad{{color:#b42318}}\
                         s.cert_expires_ms
                             .map(|t| format!("expires {}", local_time(t)))
                             .unwrap_or_default(),
+                    ]
+                })
+                .collect(),
+        );
+    }
+    if !r.collectors.is_empty() {
+        o.push_str("<h2>Remote collectors</h2>");
+        table(
+            &mut o,
+            &["Collector", "State", "Devices", "Down", "Last report"],
+            r.collectors
+                .iter()
+                .map(|c| {
+                    vec![
+                        c.name.clone(),
+                        match c.last_seen_ms {
+                            None => "never reported".into(),
+                            Some(_) if c.silent => "silent".into(),
+                            Some(_) => "reporting".into(),
+                        },
+                        c.devices.to_string(),
+                        c.down.to_string(),
+                        c.last_seen_ms.map(local_time).unwrap_or_default(),
                     ]
                 })
                 .collect(),

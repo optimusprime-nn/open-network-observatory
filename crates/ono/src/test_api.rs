@@ -64,6 +64,7 @@ pub fn serve() -> Server {
         limiter: crate::auth::Limiter::default(),
         oidc: crate::oidc::Flows::default(),
         known_hosts: dir.path().join("kh"),
+        federation: crate::federation::SharedStatus::default(),
     });
     let router = crate::web::router(app.clone());
     std::thread::spawn(move || {

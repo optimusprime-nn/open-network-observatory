@@ -161,7 +161,7 @@ function siteOptions(list, { all = 'All sites', none = 'No site' } = {}) {
 let timers = [];
 let cleanup = [];
 function every(ms, fn) { fn(); timers.push(setInterval(fn, ms)); }
-const pages = { overview, map, devices, device: deviceDetail, traffic, events, services, backups, compliance, logs, tools, exporters, discovery, reports, settings };
+const pages = { overview, map, devices, device: deviceDetail, traffic, events, services, backups, compliance, logs, tools, exporters, collectors, discovery, reports, settings };
 function route() {
   timers.forEach(clearInterval); timers = [];
   cleanup.forEach((f) => f()); cleanup = [];
@@ -172,7 +172,7 @@ function route() {
   view.className = page === 'map' ? 'full' : '';
   view.replaceChildren();
   $('#title').textContent = { overview: 'Overview', map: 'Network map', devices: 'Devices', device: 'Device', traffic: 'Traffic',
-    events: 'Events and alerts', services: 'Service checks', backups: 'Configuration backups', compliance: 'Compliance', logs: 'Syslog', tools: 'Tools', exporters: 'NetFlow exporters', discovery: 'Discovery', reports: 'Reports', settings: 'Settings' }[page] || 'Overview';
+    events: 'Events and alerts', services: 'Service checks', backups: 'Configuration backups', compliance: 'Compliance', logs: 'Syslog', tools: 'Tools', exporters: 'NetFlow exporters', collectors: 'Remote collectors', discovery: 'Discovery', reports: 'Reports', settings: 'Settings' }[page] || 'Overview';
   fn(arg).catch((e) => view.replaceChildren(empty('Could not load this page', e.message)));
 }
 window.addEventListener('hashchange', route);
@@ -192,7 +192,7 @@ function toast(text) {
   clearTimeout(toast.t); toast.t = setTimeout(() => (b.hidden = true), 4000);
 }
 // Pages and controls a site-limited account cannot use (the API refuses them).
-const LIMITED_HIDDEN = ['exporters', 'discovery', 'reports', 'settings'];
+const LIMITED_HIDDEN = ['exporters', 'collectors', 'discovery', 'reports', 'settings'];
 function applyLimits() {
   const limited = !!(me && me.sites);
   document.querySelectorAll('#nav a').forEach((a) => { a.hidden = limited && LIMITED_HIDDEN.includes(a.dataset.page); });
@@ -324,6 +324,10 @@ async function overview() {
         h('div', { class: 'v', style: { color: o.compliance.violations ? 'var(--bad)' : '' } }, o.compliance.violations ? `${num(o.compliance.violations)} violation${o.compliance.violations === 1 ? '' : 's'}` : '✓ compliant'),
         h('div', { class: 'l' }, 'Compliance'),
         h('div', { class: 's' }, o.compliance.violations ? `on ${o.compliance.failing_backups} backup${o.compliance.failing_backups === 1 ? '' : 's'}, ${o.compliance.rules} rules` : `${o.compliance.rules} rules checked`)) : '',
+      o.collectors && o.collectors.total > 0 ? h('a', { href: '#/collectors', class: 'card stat', style: { color: 'inherit', borderColor: o.collectors.silent ? 'var(--bad)' : '' } },
+        h('div', { class: 'v', style: { color: o.collectors.silent ? 'var(--bad)' : '' } }, o.collectors.silent ? `${o.collectors.silent} silent` : `${num(o.collectors.total)} reporting`),
+        h('div', { class: 'l' }, 'Remote collectors'),
+        h('div', { class: 's' }, `${num(o.collectors.devices)} devices there${o.collectors.down ? `, ${o.collectors.down} down` : ''}`)) : '',
       stat(num(o.devices), 'Devices', `${num(o.devices_up)} up`),
       stat(num(o.snmp_devices), 'Managed (SNMP)', `${num(o.links)} links mapped`),
       ...(!s ? [stat(o.sites.join(' · '), 'Your sites', 'only devices at these sites are shown')] : [
@@ -1038,7 +1042,8 @@ const EVENT_LABEL = { device_down: 'Device down', device_up: 'Device up', new_de
   interface_high: 'Interface busy', interface_normal: 'Interface normal', traffic_high: 'High traffic', traffic_normal: 'Traffic normal',
   service_down: 'Service failing', service_up: 'Service working', cert_expiring: 'Certificate expiring',
   config_changed: 'Configuration changed', backup_failed: 'Backup failed', backup_recovered: 'Backup working',
-  compliance_failed: 'Compliance rule broken', compliance_passed: 'Compliance rule met' };
+  compliance_failed: 'Compliance rule broken', compliance_passed: 'Compliance rule met',
+  collector_silent: 'Collector silent', collector_resumed: 'Collector reporting again' };
 async function events() {
   const kind = h('select', {}, h('option', { value: '' }, 'All events'), Object.entries(EVENT_LABEL).map(([k, v]) => h('option', { value: k }, v)));
   const sev = h('select', {}, [['', 'Any severity'], ['warning', 'Warning and above'], ['critical', 'Critical only']].map(([v, t]) => h('option', { value: v }, t)));
@@ -1185,6 +1190,9 @@ async function reports() {
           h('td', {}, x.name, h('div', { class: 'muted' }, x.device || x.target)), h('td', {}, x.state === 'unknown' ? '–' : statusDot(x.state)),
           h('td', { class: 'num', style: { color: x.uptime != null && x.uptime < 99 ? 'var(--bad)' : '' } }, pct(x.uptime)),
           h('td', { class: 'num' }, x.avg_rtt_ms == null ? '–' : x.avg_rtt_ms.toFixed(0) + ' ms'))))),
+        (r.collectors || []).length > 0 && h('div', {}, h('h3', {}, 'Remote collectors'), table(['Collector', 'State', 'Devices', 'Last report'], r.collectors.map((c) => h('tr', {},
+          h('td', {}, c.name), h('td', { style: { color: c.silent ? 'var(--bad)' : '' } }, c.last_seen_ms ? (c.silent ? 'silent' : 'reporting') : 'never reported'),
+          h('td', { class: 'num' }, num(c.devices), c.down ? ` (${c.down} down)` : ''), h('td', { class: 'muted' }, c.last_seen_ms ? ago(c.last_seen_ms) : '–'))))),
         (r.compliance || []).some((c) => c.failing > 0) && h('div', {}, h('h3', {}, 'Compliance'), table(['Rule', 'Failing', 'Devices'], r.compliance.filter((c) => c.failing > 0).slice(0, 25).map((c) => h('tr', {},
           h('td', {}, c.name, h('div', { class: 'muted' }, c.severity)), h('td', { class: 'num', style: { color: 'var(--bad)' } }, num(c.failing)),
           h('td', { style: { wordBreak: 'break-word' } }, c.failing_names.join(', ')))))),
@@ -1764,6 +1772,80 @@ function deviceCompliance(d) {
         h('td', { style: { wordBreak: 'break-word' } }, findingsView(x, res.findings_shown)))))));
   }).catch(() => box.replaceChildren(h('div', { class: 'muted' }, 'Compliance results unavailable.')));
   return box;
+}
+
+// ---------- federation ----------
+const COLLECTOR_STATE = { ok: ['up', 'Reporting'], late: ['down', 'Late'], silent: ['down', 'Silent'], waiting: ['unknown', 'Waiting for its first report'] };
+function collectorTokenDialog(title, r, done) {
+  const m = $('#modal');
+  m.replaceChildren(h('div', { class: 'box', style: { width: 'min(680px, 96vw)' } }, h('h2', {}, title),
+    h('p', {}, 'Copy the token now: it is not shown again. On the remote ONO, add this to its config file (ono.toml) and restart it:'),
+    h('pre', { class: 'mono diff', style: { userSelect: 'all' } }, r.config || `token = "${r.token}"`),
+    h('p', { class: 'muted' }, 'The remote reports every minute over HTTPS. If this server uses its generated self-signed certificate, copy that certificate file (ono-tls-cert.pem next to this server\'s config) to the remote and set ca_file to it.'),
+    h('div', { class: 'row' }, h('span', { class: 'spacer' }), h('button', { class: 'primary', onclick: () => { m.hidden = true; if (done) done(); } }, 'Done'))));
+  m.hidden = false;
+}
+async function collectorDevices(c) {
+  const m = $('#modal');
+  const q = h('input', { type: 'search', placeholder: 'Filter by name, address, vendor, site…' });
+  const list = h('div', {}, h('span', { class: 'muted' }, 'Loading…'));
+  m.replaceChildren(h('div', { class: 'box', style: { width: 'min(980px, 96vw)', maxHeight: '90vh', overflow: 'auto' } },
+    h('div', { class: 'row' }, h('h2', { style: { margin: 0 } }, c ? `Devices at ${c.name}` : 'Devices at all collectors'), h('span', { class: 'spacer' }), q, h('button', { onclick: () => { m.hidden = true; } }, 'Close')), list));
+  m.hidden = false;
+  const load = async () => {
+    const rows = await api(`/federation/devices?${c ? 'collector=' + c.id + '&' : ''}q=${encodeURIComponent(q.value)}`);
+    list.replaceChildren(rows.length ? h('table', { style: { marginTop: '8px' } }, h('thead', {}, h('tr', {}, ['', 'Device', 'Type', 'Address', 'Site', c ? '' : 'Collector', 'Last seen'].map((t) => h('th', {}, t)))),
+      h('tbody', {}, rows.map((d) => h('tr', {}, h('td', {}, statusDot(d.status)), h('td', {}, d.name, d.vendor && h('div', { class: 'muted' }, d.vendor)),
+        h('td', {}, KIND_LABEL[d.kind] || d.kind), h('td', { class: 'mono' }, d.ip || '–'), h('td', {}, d.site || ''), h('td', {}, c ? '' : d.collector), h('td', { class: 'muted' }, ago(d.last_seen))))))
+      : h('div', { class: 'muted', style: { marginTop: '8px' } }, q.value ? 'No device matches.' : 'No devices reported yet.'));
+  };
+  let t; q.addEventListener('input', () => { clearTimeout(t); t = setTimeout(load, 250); });
+  load();
+}
+async function collectors() {
+  const own = h('div'), body = h('div');
+  view.append(own, h('div', { class: 'card' }, h('div', { class: 'row', style: { marginBottom: '12px' } },
+    h('span', { class: 'muted' }, 'Other ONO installations (branch offices, other networks) can report their devices and events here; their alerts go out from this server.'),
+    h('span', { class: 'spacer' }),
+    h('button', { onclick: () => collectorDevices(null) }, 'All their devices'),
+    canManage() && h('button', { class: 'primary', onclick: async () => {
+      const name = prompt('Name for the remote collector (e.g. branch-paris):');
+      if (!name) return;
+      try { const r = await api('/federation/collectors', { method: 'POST', body: JSON.stringify({ name, central_url: location.origin }) }); collectorTokenDialog(`Collector ${name} added`, r, load); }
+      catch (e) { toast(e.message); }
+    } }, 'Add collector')), body));
+  async function load() {
+    const r = await api('/federation/collectors');
+    const rep = r.reporting;
+    own.replaceChildren(rep ? h('div', { class: 'card', style: { marginBottom: '16px', borderColor: rep.last_error ? 'var(--bad)' : '' } },
+      h('b', {}, 'This ONO reports to ', h('span', { class: 'mono' }, rep.central)), ' · ',
+      rep.last_error ? h('span', { style: { color: 'var(--bad)' } }, `failing: ${rep.last_error}`) : h('span', { style: { color: 'var(--accent-2)' } }, `last report ${ago(rep.last_ok_ms)} (${num(rep.devices_sent)} devices)`),
+      rep.last_error && rep.last_ok_ms && h('span', { class: 'muted' }, ` · last good report ${ago(rep.last_ok_ms)}`)) : '');
+    if (!r.collectors.length) {
+      body.replaceChildren(empty('No remote collectors yet', 'Install ONO at another site, then Add collector here and put the shown [federation] settings in that installation\'s config file. It keeps working on its own and reports here every minute.'));
+      return;
+    }
+    body.replaceChildren(h('div', { style: { overflowX: 'auto' } }, h('table', {}, h('thead', {}, h('tr', {}, ['', 'Collector', 'Last report', 'Devices', 'Open alerts there', ''].map((t) => h('th', {}, t)))),
+      h('tbody', {}, r.collectors.map((c) => {
+        const [dot, label] = COLLECTOR_STATE[c.state] || ['unknown', c.state];
+        return h('tr', {},
+          h('td', {}, h('span', { class: 'pill' }, statusDot(dot), label)),
+          h('td', {}, h('div', {}, c.name), h('div', { class: 'muted' }, [c.version && 'v' + c.version, c.last_ip].filter(Boolean).join(' · '))),
+          h('td', { class: 'muted' }, c.last_seen_ms ? ago(c.last_seen_ms) : 'never'),
+          h('td', {}, num(c.devices), c.down ? h('span', { style: { color: 'var(--bad)' } }, ` (${c.down} down)`) : ''),
+          h('td', { class: 'num' }, c.summary && c.summary.open_alerts != null ? num(c.summary.open_alerts) : '–'),
+          h('td', { style: { whiteSpace: 'nowrap' } }, h('button', { onclick: () => collectorDevices(c) }, 'Devices'),
+            canManage() && [' ', h('button', { title: 'Issue a new token; the old one stops working', onclick: async () => {
+              if (!confirm(`Issue a new token for ${c.name}? It stops reporting until its config has the new one.`)) return;
+              try { const t = await api(`/federation/collectors/${c.id}/token`, { method: 'POST', body: '{}' }); collectorTokenDialog(`New token for ${c.name}`, { token: t.token, config: `[federation]\ncentral_url = "${location.origin}"\ntoken = "${t.token}"\n` }, load); } catch (e) { toast(e.message); }
+            } }, 'New token'), ' ',
+            h('button', { class: 'danger', onclick: async () => {
+              if (!confirm(`Remove ${c.name}? Its devices disappear here; events it sent stay.`)) return;
+              try { await api('/federation/collectors/' + c.id, { method: 'DELETE' }); load(); } catch (e) { toast(e.message); }
+            } }, 'Remove')]));
+      })))));
+  }
+  every(30000, load);
 }
 
 // ---------- prefs ----------

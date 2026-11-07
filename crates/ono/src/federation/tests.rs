@@ -1,0 +1,324 @@
+use super::*;
+use crate::test_api::{call, serve};
+use ono_store::{ImportRow, Severity, StoreConfig};
+use serde_json::json;
+use std::net::SocketAddr;
+
+#[test]
+fn central_urls() {
+    for ok in [
+        "https://ono.example",
+        "https://ono.example:8443/",
+        "https://[2001:db8::1]:8443",
+        "http://127.0.0.1:8787",
+        "http://localhost:8787",
+        "http://[::1]:8787",
+    ] {
+        assert!(check_central_url(ok).is_ok(), "{ok}");
+    }
+    for bad in [
+        "",
+        "ono.example",
+        "http://ono.example",
+        "http://10.0.0.1:8787",
+        "ftp://ono.example",
+        "https://user:pw@ono.example",
+        "https://",
+        "https://ono .example",
+    ] {
+        assert!(check_central_url(bad).is_err(), "{bad}");
+    }
+}
+
+/// A remote ONO's own store with two devices.
+fn remote_store(dir: &std::path::Path) -> Store {
+    let s = Store::open(dir.join("remote.db"), StoreConfig::default()).unwrap();
+    s.import_devices(&[
+        ImportRow {
+            ip: "10.9.0.1".parse().unwrap(),
+            label: Some("branch-fw".into()),
+            kind: Some("firewall".into()),
+            site: Some("Branch".into()),
+            tags: None,
+            notes: None,
+            monitored: None,
+        },
+        ImportRow {
+            ip: "10.9.0.2".parse().unwrap(),
+            label: Some("branch-sw".into()),
+            kind: Some("switch".into()),
+            site: None,
+            tags: None,
+            notes: None,
+            monitored: None,
+        },
+    ])
+    .unwrap();
+    s
+}
+
+fn register(base: &str, name: &str) -> String {
+    let (code, body, _) = call(
+        "POST",
+        &format!("{base}/api/v1/federation/collectors"),
+        "admin-tok",
+        Some(json!({ "name": name, "central_url": base })),
+    );
+    assert_eq!(code, 200, "{body}");
+    let v: Value = serde_json::from_str(&body).unwrap();
+    assert!(v["config"].as_str().unwrap().contains("[federation]"));
+    v["token"].as_str().unwrap().to_string()
+}
+
+#[test]
+fn remote_reports_to_a_central_on_loopback() {
+    let central = serve();
+    let base = central.base.clone();
+    // Viewers can list collectors but not register them.
+    let (code, _, _) = call(
+        "POST",
+        &format!("{base}/api/v1/federation/collectors"),
+        "viewer-tok",
+        Some(json!({"name": "x"})),
+    );
+    assert_eq!(code, 403);
+    let token = register(&base, "branch-1");
+    assert!(token.starts_with("onoc_"));
+
+    let dir = tempfile::tempdir().unwrap();
+    let remote = remote_store(dir.path());
+    // History before the first report is not replayed.
+    remote.add_event("device_down", Severity::Critical, None, "old news", "");
+    remote.flush();
+    let cfg = Federation {
+        central_url: base.clone(),
+        token: token.clone(),
+        ..Default::default()
+    };
+    assert_eq!(push_once(&cfg, &remote, 3_600_000).unwrap(), (2, 0));
+    let (_, body, _) = call(
+        "GET",
+        &format!("{base}/api/v1/federation/devices?q=branch"),
+        "viewer-tok",
+        None,
+    );
+    let devs: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(devs.as_array().unwrap().len(), 2, "{body}");
+    assert_eq!(devs[0]["collector"], "branch-1");
+    let (_, body, _) = call(
+        "GET",
+        &format!("{base}/api/v1/federation/collectors"),
+        "viewer-tok",
+        None,
+    );
+    let v: Value = serde_json::from_str(&body).unwrap();
+    let c = &v["collectors"][0];
+    assert_eq!(
+        (c["state"].as_str(), c["devices"].as_i64()),
+        (Some("ok"), Some(2))
+    );
+    assert_eq!(c["summary"]["devices"], 2);
+    assert_eq!(c["last_ip"], "127.0.0.1");
+    assert!(!body.contains(&token), "the token is never listed");
+
+    // New events arrive once, prefixed, and alert centrally.
+    remote.add_event(
+        "device_down",
+        Severity::Critical,
+        None,
+        "branch-sw down",
+        "no answer",
+    );
+    remote.add_event("device_up", Severity::Info, None, "branch-sw up", "");
+    remote.flush();
+    assert_eq!(push_once(&cfg, &remote, 3_600_000).unwrap(), (2, 2));
+    assert_eq!(
+        push_once(&cfg, &remote, 3_600_000).unwrap(),
+        (2, 0),
+        "nothing twice"
+    );
+    let ev = central
+        .app
+        .store
+        .events(&ono_store::EventQuery {
+            limit: 50,
+            ..Default::default()
+        })
+        .unwrap();
+    let forwarded: Vec<_> = ev
+        .iter()
+        .filter(|e| e.subject.starts_with("[branch-1]"))
+        .collect();
+    assert_eq!(forwarded.len(), 2, "{ev:?}");
+    assert!(
+        forwarded
+            .iter()
+            .any(|e| e.subject == "[branch-1] branch-sw down" && e.severity == "critical")
+    );
+    assert!(!ev.iter().any(|e| e.subject.contains("old news")));
+    let pending = central
+        .app
+        .store
+        .pending_notifications(Severity::Warning, 50)
+        .unwrap();
+    assert!(
+        pending
+            .iter()
+            .any(|e| e.subject == "[branch-1] branch-sw down"),
+        "goes to the alert channels"
+    );
+
+    // A wrong token is refused and says so; user tokens are not collector tokens.
+    let wrong = Federation {
+        token: "onoc_wrong".into(),
+        ..cfg.clone()
+    };
+    assert!(
+        push_once(&wrong, &remote, 3_600_000)
+            .unwrap_err()
+            .contains("refused")
+    );
+    for t in ["admin-tok", "viewer-tok"] {
+        let (code, _, _) = call(
+            "POST",
+            &format!("{base}/api/v1/federation/report"),
+            t,
+            Some(json!({})),
+        );
+        assert_eq!(code, 401, "{t}");
+    }
+    // Rotating the token stops the old one.
+    let id = central.app.store.collectors().unwrap()[0].id;
+    let (code, body, _) = call(
+        "POST",
+        &format!("{base}/api/v1/federation/collectors/{id}/token"),
+        "admin-tok",
+        None,
+    );
+    assert_eq!(code, 200, "{body}");
+    assert!(push_once(&cfg, &remote, 3_600_000).is_err());
+    let new_token: Value = serde_json::from_str(&body).unwrap();
+    let cfg = Federation {
+        token: new_token["token"].as_str().unwrap().into(),
+        ..cfg
+    };
+    assert!(push_once(&cfg, &remote, 3_600_000).is_ok());
+    // Malformed and oversized reports.
+    let (code, _, _) = call(
+        "POST",
+        &format!("{base}/api/v1/federation/report"),
+        &cfg.token,
+        Some(json!({"devices": "no"})),
+    );
+    assert_eq!(code, 400);
+    // Deleting the collector removes its devices.
+    let (code, _, _) = call(
+        "DELETE",
+        &format!("{base}/api/v1/federation/collectors/{id}"),
+        "viewer-tok",
+        None,
+    );
+    assert_eq!(code, 403);
+    let (code, _, _) = call(
+        "DELETE",
+        &format!("{base}/api/v1/federation/collectors/{id}"),
+        "admin-tok",
+        None,
+    );
+    assert_eq!(code, 200);
+    assert!(
+        central
+            .app
+            .store
+            .collector_devices(None, "")
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_self_signed_central_is_trusted_only_through_ca_file() {
+    let central = serve();
+    let token = register(&central.base, "tls-branch");
+    // Serve the same app over HTTPS with a fresh self-signed certificate.
+    let cert =
+        rcgen::generate_simple_self_signed(vec!["127.0.0.1".into(), "localhost".into()]).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let (cert_path, key_path) = (dir.path().join("cert.pem"), dir.path().join("key.pem"));
+    std::fs::write(&cert_path, cert.cert.pem()).unwrap();
+    std::fs::write(&key_path, cert.signing_key.serialize_pem()).unwrap();
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = free.local_addr().unwrap();
+    drop(free);
+    let router = crate::web::router(central.app.clone());
+    let (cp, kp) = (cert_path.clone(), key_path.clone());
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async move {
+            let _ = rustls::crypto::ring::default_provider().install_default();
+            let tls = axum_server::tls_rustls::RustlsConfig::from_pem_file(&cp, &kp)
+                .await
+                .unwrap();
+            axum_server::bind_rustls(addr, tls)
+                .serve(router.into_make_service_with_connect_info::<SocketAddr>())
+                .await
+                .unwrap();
+        });
+    });
+    let up = std::time::Instant::now() + Duration::from_secs(10);
+    while std::net::TcpStream::connect(addr).is_err() {
+        assert!(std::time::Instant::now() < up, "TLS server did not start");
+        thread::sleep(Duration::from_millis(50));
+    }
+    let remote = remote_store(dir.path());
+    let cfg = Federation {
+        central_url: format!("https://{addr}"),
+        token,
+        ..Default::default()
+    };
+    // Untrusted without the certificate.
+    let e = push_once(&cfg, &remote, 3_600_000).unwrap_err();
+    assert!(!e.contains("refused"), "{e}");
+    // Trusted with it.
+    let trusted = Federation {
+        ca_file: cert_path.display().to_string(),
+        ..cfg.clone()
+    };
+    assert_eq!(push_once(&trusted, &remote, 3_600_000).unwrap(), (2, 0));
+    // A file without a certificate is an error, not a silent fallback.
+    let empty = dir.path().join("empty.pem");
+    std::fs::write(&empty, "nothing here").unwrap();
+    let bad = Federation {
+        ca_file: empty.display().to_string(),
+        ..cfg
+    };
+    assert!(
+        push_once(&bad, &remote, 3_600_000)
+            .unwrap_err()
+            .contains("no certificate")
+    );
+}
+
+#[test]
+fn config_validation_and_api_locks() {
+    let mut c = crate::config::Config::default();
+    c.federation.central_url = "https://central.example".into();
+    assert!(
+        c.validate().unwrap_err().contains("token"),
+        "a token is required"
+    );
+    c.federation.token = "onoc_x".into();
+    c.validate().unwrap();
+    c.federation.token_file = "t.txt".into();
+    assert!(c.validate().is_err(), "not both");
+    c.federation.token_file.clear();
+    c.federation.central_url = "http://central.example".into();
+    assert!(c.validate().unwrap_err().contains("https"));
+    c.federation.central_url = "https://central.example".into();
+    c.federation.interval_seconds = 5;
+    assert!(c.validate().is_err());
+    c.federation.interval_seconds = 60;
+    let r = c.redacted();
+    assert_ne!(r.federation.token, "onoc_x");
+    assert_eq!(r.merge_secrets(&c).federation.token, "onoc_x");
+}
