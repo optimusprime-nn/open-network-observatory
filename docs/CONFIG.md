@@ -175,6 +175,7 @@ known_hosts = ""            # host keys of backed-up devices (config file only);
 # prompt = ""               # shell: the device prompt ("*" wildcard); "" = learnt
 
 [federation]                # report to a central ONO; see docs/FEDERATION.md
+# dashboard_url = ""        # this ONO's dashboard address, linked from the central
 central_url = ""            # e.g. "https://central.example:8787"; empty = off (config file only)
 token = ""                  # the collector token from the central (config file only)
 token_file = ""             # or read it from this file (config file only)
