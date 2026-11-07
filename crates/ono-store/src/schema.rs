@@ -356,6 +356,43 @@ CREATE TABLE config_versions(
 CREATE INDEX config_versions_backup ON config_versions(backup_id, taken_ms);
 "#,
     ),
+    (
+        8,
+        r#"
+-- Compliance rules checked against each backup job's newest configuration,
+-- and one result per (rule, job). Patterns are stored one per line.
+CREATE TABLE compliance_rules(
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    severity TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    patterns TEXT NOT NULL,
+    block TEXT,
+    unless_patterns TEXT NOT NULL DEFAULT '',
+    ignore_case INTEGER NOT NULL DEFAULT 0,
+    scope_profile TEXT NOT NULL DEFAULT '',
+    scope_site TEXT NOT NULL DEFAULT '',
+    scope_tag TEXT NOT NULL DEFAULT '',
+    scope_name TEXT NOT NULL DEFAULT '',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_ms INTEGER NOT NULL,
+    updated_ms INTEGER NOT NULL
+);
+CREATE TABLE compliance_results(
+    rule_id INTEGER NOT NULL REFERENCES compliance_rules(id) ON DELETE CASCADE,
+    backup_id INTEGER NOT NULL REFERENCES config_backups(id) ON DELETE CASCADE,
+    version_id INTEGER NOT NULL,
+    ok INTEGER NOT NULL,
+    total INTEGER NOT NULL,
+    findings TEXT NOT NULL,
+    checked_ms INTEGER NOT NULL,
+    since_ms INTEGER NOT NULL,
+    PRIMARY KEY(rule_id, backup_id)
+) WITHOUT ROWID;
+CREATE INDEX compliance_results_backup ON compliance_results(backup_id);
+"#,
+    ),
 ];
 
 /// FNV-1a: stable across Rust versions, enough to detect edits.

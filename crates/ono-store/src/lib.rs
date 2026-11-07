@@ -10,6 +10,7 @@
 //! [`StoreStats::counters_out_of_range`] rather than being wrapped.
 
 mod accounts;
+mod compliance;
 mod config_backups;
 mod groups;
 mod ingest;
@@ -22,6 +23,7 @@ mod service_checks;
 mod sso;
 
 pub use accounts::*;
+pub use compliance::*;
 pub use config_backups::*;
 pub use groups::*;
 pub use logs::*;

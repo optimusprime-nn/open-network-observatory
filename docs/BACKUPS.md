@@ -164,6 +164,8 @@ stored in ONO's database, so protect it like the devices themselves: only admini
 or download versions (each read is in the audit log), the database file is only readable by the
 service, and `GET /api/v1/backup` (the database copy) includes them.
 
+Compliance rules can check every stored configuration; see [COMPLIANCE.md](COMPLIANCE.md).
+
 ## Events and alerts
 
 | Event | Severity | When |

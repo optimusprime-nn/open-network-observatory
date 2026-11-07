@@ -1,6 +1,6 @@
 use super::*;
 use crate::config::{BackupProfile, Backups, Config};
-use std::io::{BufRead, BufReader, Write};
+use crate::test_api::http_once;
 use std::net::TcpListener;
 
 fn profile(kind: &str) -> BackupProfile {
@@ -186,33 +186,6 @@ fn targets() {
     assert!(validate_target(&ssh, "sw1.lan:2222").is_ok());
     assert!(validate_target(&ssh, "sw1 lan").is_err());
     assert!(validate_target(&profile("opnsense-local"), "local").is_ok());
-}
-
-/// One-shot HTTP server on loopback; returns the request head it saw.
-fn http_once(status: &str, body: &'static str) -> (String, thread::JoinHandle<String>) {
-    let l = TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = l.local_addr().unwrap();
-    let status = status.to_string();
-    let h = thread::spawn(move || {
-        let (mut s, _) = l.accept().unwrap();
-        let mut r = BufReader::new(s.try_clone().unwrap());
-        let mut head = String::new();
-        loop {
-            let mut line = String::new();
-            if r.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
-                break;
-            }
-            head.push_str(&line);
-        }
-        write!(
-            s,
-            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            body.len()
-        )
-        .unwrap();
-        head
-    });
-    (format!("http://{addr}"), h)
 }
 
 #[test]

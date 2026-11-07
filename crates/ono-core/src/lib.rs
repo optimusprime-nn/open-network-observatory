@@ -56,6 +56,7 @@ mod tests {
 }
 
 pub mod collector;
+pub mod compliance;
 pub mod inventory;
 pub mod netflow;
 pub mod scan;

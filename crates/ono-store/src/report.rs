@@ -17,6 +17,8 @@ pub struct Report {
     pub services: Vec<ReportService>,
     /// Configuration backups: changed or failing ones first.
     pub config_backups: Vec<ReportBackup>,
+    /// Enabled compliance rules, most failures first.
+    pub compliance: Vec<ReportCompliance>,
     pub events: ReportEvents,
     pub traffic: ReportTraffic,
 }
@@ -51,6 +53,17 @@ pub struct ReportAvailability {
     /// Percent of checks that succeeded in the period.
     pub uptime: f64,
     pub avg_rtt_ms: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct ReportCompliance {
+    pub id: i64,
+    pub name: String,
+    pub severity: String,
+    pub passing: i64,
+    pub failing: i64,
+    /// Up to 10 failing jobs (device name, else job name).
+    pub failing_names: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -259,6 +272,30 @@ impl Store {
             })?
             .collect::<rusqlite::Result<_>>()
         })?;
+        let failing = self.compliance_results(None, None, None, true)?;
+        let mut compliance: Vec<ReportCompliance> = self
+            .rules()?
+            .into_iter()
+            .filter(|r| r.enabled)
+            .map(|r| ReportCompliance {
+                failing_names: failing
+                    .iter()
+                    .filter(|x| x.rule_id == r.id)
+                    .take(10)
+                    .map(|x| {
+                        x.device_name
+                            .clone()
+                            .unwrap_or_else(|| x.backup_name.clone())
+                    })
+                    .collect(),
+                id: r.id,
+                name: r.name,
+                severity: r.severity,
+                passing: r.passing,
+                failing: r.failing,
+            })
+            .collect();
+        compliance.sort_by(|a, b| b.failing.cmp(&a.failing).then_with(|| a.name.cmp(&b.name)));
         let notable = self.events(&crate::EventQuery {
             since_ms: Some(from),
             min_severity: Some(crate::Severity::Warning),
@@ -282,6 +319,7 @@ impl Store {
             availability,
             services,
             config_backups,
+            compliance,
             events: ReportEvents {
                 total: events_counts.0,
                 critical: events_counts.1,

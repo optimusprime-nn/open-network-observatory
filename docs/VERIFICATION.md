@@ -168,3 +168,17 @@ Windows 11 x86_64 MSVC, Rust 1.99.1, branch `interactive-ssh-backups` on `main` 
 | Installed OpenSSH clients | The session command line (`-tt`, no remote command) accepted by Git for Windows' OpenSSH and Windows' built-in OpenSSH against a closed loopback port |
 | Real OpenSSH server on loopback (CI) | One-command fetch, then a terminal session with `enable` (password read with echo off), a wrong enable password and a refused command, with a forced-command stand-in device and throwaway keys; host key recorded on first use |
 | Not tested | Real devices (the presets' setup commands and pager texts come from vendor documentation); Windows' OpenSSH clients in a terminal session against a server; in-session username/password logins |
+
+## Configuration compliance round (November 7, 2026)
+
+Windows 11 x86_64 MSVC, Rust 1.99.1, branch `compliance-rules` on `main` b06e9b3.
+
+| Check | Result |
+| --- | --- |
+| fmt, strict Clippy (workspace, all targets), `cargo test --workspace` | Passed on Windows; 352 tests, 1 ignored (the manual fake identity provider) |
+| Rule engine (`ono-core::compliance`) | Glob matching agrees with a plain recursive matcher on 20,000 pseudo-random pattern/text pairs over `a b * ?`; require and forbid, several patterns, case folding; blocks with indentation, `unless`, Junos curly braces and tabs; no matching blocks passes; findings capped at 20 and counted; validation |
+| Found and fixed in the browser | A `*` in the configuration (the demo's masked `snmp-server community ******** RO`) was taken as a literal match for the pattern's `*`, so the line was missed; the reference comparison now covers it |
+| Store | Validation; tag and site scopes; quiet check of a new rule; critical results first; offending line and number kept; a fixed configuration raises `compliance_passed` per rule; a passing job that breaks a rule raises one `compliance_failed` at the rule's severity with no configuration text in subject or message; unchanged state keeps its start time; narrowing a scope and disabling a rule remove results; dry run; deleting a job or rule removes results |
+| API on a loopback server | Viewers read rules, templates and results without the offending lines, and cannot create, test or delete rules; bad bodies refused; create checks at once; dry run of a block rule; "back up now" against a loopback HTTP server stores a fixed configuration, checks it straight away and raises `compliance_passed` with no configuration text in the events; edit, check all, delete, 404 after delete; every template validates |
+| `ono demo` in a browser | Compliance page with five seeded rules (one violation: SSH version 2 on the core switch), results dialog, add-rule form with templates and Test (pass, pass with blocks, fail with the offending line, and the "no block matched" message), overview tile, device panel section, summary report section, `ono_compliance_failing` metric |
+| Not tested | Configurations from real devices (the templates follow vendor documentation) |

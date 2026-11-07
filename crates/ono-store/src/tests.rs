@@ -1322,3 +1322,234 @@ fn config_backups_versions_events_and_retention() {
         BackupOutcome::Gone
     );
 }
+
+#[test]
+fn compliance_rules_results_and_events() {
+    let (_d, s) = open();
+    s.import_devices(&[
+        ImportRow {
+            ip: ip("10.0.0.2"),
+            label: Some("core-sw".into()),
+            kind: None,
+            site: Some("hq".into()),
+            tags: Some(vec!["core".into()]),
+            notes: None,
+            monitored: None,
+        },
+        ImportRow {
+            ip: ip("10.0.0.3"),
+            label: Some("branch-sw".into()),
+            kind: None,
+            site: Some("branch".into()),
+            tags: None,
+            notes: None,
+            monitored: None,
+        },
+    ])
+    .unwrap();
+    let devs = s.devices("", 10, 0, 3_600_000).unwrap();
+    let dev = |name: &str| {
+        devs.iter()
+            .find(|d| d.label.as_deref() == Some(name))
+            .unwrap()
+            .id
+    };
+    let job = |device: i64, name: &str| {
+        s.create_backup(&NewBackup {
+            device_id: Some(device),
+            name: name.into(),
+            profile: "cisco".into(),
+            target: "10.0.0.2".into(),
+            interval_hours: 24,
+            enabled: true,
+        })
+        .unwrap()
+    };
+    let core = job(dev("core-sw"), "core running-config");
+    let branch = job(dev("branch-sw"), "branch running-config");
+    let secret_line = "snmp-server community Sup3rS3cret RW";
+    s.record_backup(
+        core,
+        Ok(&format!("hostname core\n{secret_line}\nend\n")),
+        1_000,
+        10,
+    )
+    .unwrap();
+    s.record_backup(
+        branch,
+        Ok("hostname branch\nntp server 10.0.0.1\nend\n"),
+        1_000,
+        10,
+    )
+    .unwrap();
+    let ntp = NewRule {
+        name: "NTP configured".into(),
+        severity: "warning".into(),
+        kind: "require".into(),
+        patterns: vec!["ntp server *".into()],
+        enabled: true,
+        ..Default::default()
+    };
+    for bad in [
+        NewRule {
+            kind: "deny".into(),
+            ..ntp.clone()
+        },
+        NewRule {
+            severity: "loud".into(),
+            ..ntp.clone()
+        },
+        NewRule {
+            patterns: vec![],
+            ..ntp.clone()
+        },
+        NewRule {
+            name: " ".into(),
+            ..ntp.clone()
+        },
+        NewRule {
+            unless: vec!["shutdown".into()],
+            ..ntp.clone()
+        },
+    ] {
+        assert!(s.create_rule(&bad).is_err(), "{bad:?}");
+    }
+    let ntp_id = s.create_rule(&ntp).unwrap();
+    let rw = s
+        .create_rule(&NewRule {
+            name: "No read-write SNMP".into(),
+            severity: "critical".into(),
+            kind: "forbid".into(),
+            patterns: vec!["snmp-server community * RW*".into()],
+            scope_tag: "core".into(),
+            enabled: true,
+            ..Default::default()
+        })
+        .unwrap();
+    // A new rule is checked quietly.
+    let sum = s
+        .check_compliance(None, None, CheckReason::RuleChanged, 2_000)
+        .unwrap();
+    assert_eq!(
+        sum,
+        CheckSummary {
+            checked: 3,
+            failing: 2,
+            newly_failing: 2
+        }
+    );
+    let kinds = |s: &Store| -> Vec<String> {
+        s.events(&EventQuery {
+            limit: 50,
+            ..Default::default()
+        })
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.kind.starts_with("compliance"))
+        .map(|e| e.kind)
+        .collect()
+    };
+    assert!(kinds(&s).is_empty());
+    let rules = s.rules().unwrap();
+    let r = |id: i64| rules.iter().find(|r| r.id == id).unwrap();
+    assert_eq!((r(ntp_id).passing, r(ntp_id).failing), (1, 1));
+    assert_eq!(
+        (r(rw).passing, r(rw).failing),
+        (0, 1),
+        "tag scope: core only"
+    );
+    let failing = s.compliance_results(None, Some(core), None, true).unwrap();
+    assert_eq!(failing.len(), 2);
+    assert_eq!(failing[0].severity, "critical", "critical first");
+    assert_eq!(failing[0].findings[0].text, secret_line);
+    assert_eq!(failing[0].findings[0].line, 2);
+    assert_eq!(s.compliance_counts().unwrap(), (2, 2, 1));
+    // The core switch is fixed: a new version passes both and says so.
+    s.record_backup(
+        core,
+        Ok("hostname core\nntp server 10.0.0.1\nend\n"),
+        3_000,
+        10,
+    )
+    .unwrap();
+    s.check_compliance(Some(core), None, CheckReason::NewVersion, 3_000)
+        .unwrap();
+    assert_eq!(kinds(&s), ["compliance_passed", "compliance_passed"]);
+    // The branch breaks NTP after passing: one event, without config text.
+    s.record_backup(
+        branch,
+        Ok(&format!("hostname branch\n{secret_line}\nend\n")),
+        4_000,
+        10,
+    )
+    .unwrap();
+    let sum = s
+        .check_compliance(Some(branch), None, CheckReason::NewVersion, 4_000)
+        .unwrap();
+    assert_eq!(sum.newly_failing, 1, "RW rule does not cover the branch");
+    let ev = s
+        .events(&EventQuery {
+            limit: 1,
+            ..Default::default()
+        })
+        .unwrap()
+        .remove(0);
+    assert_eq!(
+        (ev.kind.as_str(), ev.severity.as_str()),
+        ("compliance_failed", "warning")
+    );
+    assert!(ev.subject.contains("branch-sw") && ev.subject.contains("NTP configured"));
+    assert!(!ev.message.contains("Sup3rS3cret") && !ev.subject.contains("Sup3rS3cret"));
+    let res = &s
+        .compliance_results(Some(ntp_id), Some(branch), None, false)
+        .unwrap()[0];
+    assert_eq!((res.ok, res.since_ms), (false, 4_000));
+    // Unchanged state keeps its start time.
+    s.check_compliance(None, None, CheckReason::RuleChanged, 5_000)
+        .unwrap();
+    let res = &s
+        .compliance_results(Some(ntp_id), Some(branch), None, false)
+        .unwrap()[0];
+    assert_eq!((res.since_ms, res.checked_ms), (4_000, 5_000));
+    // Narrowing a rule's scope removes results it no longer covers;
+    // disabling removes all of its results.
+    let mut narrowed = r(ntp_id).new_rule();
+    narrowed.scope_site = "hq".into();
+    s.update_rule(ntp_id, &narrowed).unwrap();
+    s.check_compliance(None, Some(ntp_id), CheckReason::RuleChanged, 6_000)
+        .unwrap();
+    assert!(
+        s.compliance_results(Some(ntp_id), Some(branch), None, false)
+            .unwrap()
+            .is_empty()
+    );
+    narrowed.enabled = false;
+    s.update_rule(ntp_id, &narrowed).unwrap();
+    assert!(
+        s.compliance_results(Some(ntp_id), None, None, false)
+            .unwrap()
+            .is_empty()
+    );
+    // Testing an unsaved rule.
+    let o = s
+        .test_rule(
+            &NewRule {
+                kind: "forbid".into(),
+                patterns: vec!["snmp-server community *".into()],
+                ..ntp.clone()
+            },
+            branch,
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!((o.ok, o.total), (false, 1));
+    // Deleting a job or a rule removes its results.
+    s.delete_backup(core).unwrap();
+    assert!(
+        s.compliance_results(None, Some(core), None, false)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(s.delete_rule(rw).unwrap());
+    assert!(s.rule(rw).unwrap().is_none());
+}
