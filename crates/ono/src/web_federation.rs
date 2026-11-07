@@ -163,6 +163,120 @@ pub async fn devices(State(app): State<Shared>, Query(q): Query<DevicesQ>) -> Ap
 }
 
 #[derive(Deserialize)]
+pub struct TrafficQ {
+    minutes: Option<i64>,
+}
+
+/// Traffic per collector over the window, and this ONO's own total.
+pub async fn traffic(State(app): State<Shared>, Query(q): Query<TrafficQ>) -> ApiResult {
+    let minutes = q.minutes.unwrap_or(60).clamp(1, 60 * 24 * 31);
+    let v = blocking(&app, move |a| {
+        let local = a.store.series(minutes, None).map_err(s)?;
+        let (bytes, packets, flows) = local.iter().fold((0, 0, 0), |(b, p, f), x| {
+            (b + x.bytes, p + x.packets, f + x.flows)
+        });
+        Ok(json!({
+            "minutes": minutes,
+            "local": { "bytes": bytes, "packets": packets, "flows": flows },
+            "collectors": a.store.collector_traffic(minutes).map_err(s)?,
+        }))
+    })
+    .await?;
+    Ok(Json(v))
+}
+
+/// A collector's last top list `by`, shaped like local top-list rows (no
+/// device ids), with when it arrived and the window it covers.
+pub fn remote_top(
+    store: &ono_store::Store,
+    id: i64,
+    by: ono_store::TopBy,
+    limit: i64,
+) -> Result<Value, String> {
+    use ono_store::TopBy;
+    if store.collector(id).map_err(|e| e.to_string())?.is_none() {
+        return Err("no such collector".into());
+    }
+    let Some((text, at)) = store.collector_top(id).map_err(|e| e.to_string())? else {
+        return Ok(json!([]));
+    };
+    let lists: crate::federation::TopLists = serde_json::from_str(&text).unwrap_or_default();
+    let rows = match by {
+        TopBy::Talkers => lists.talkers,
+        TopBy::Conversations => lists.conversations,
+        TopBy::Ports => lists.ports,
+        TopBy::Protocols => lists.protocols,
+        TopBy::Exporters => Vec::new(),
+    };
+    let limit = limit.clamp(1, 1000) as usize;
+    Ok(json!(
+        rows.into_iter()
+            .take(limit)
+            .map(|r| {
+                let mut v = json!(r);
+                v["device_id"] = Value::Null;
+                v["reported_ms"] = json!(at);
+                v["window_minutes"] = json!(lists.minutes);
+                v
+            })
+            .collect::<Vec<_>>()
+    ))
+}
+
+/// Map id of a collector's device: negative, so it never meets a local id,
+/// and exact in JavaScript (collector ids below 2^12, remote ids below 2^40).
+pub fn remote_node_id(collector: i64, remote: i64) -> Option<i64> {
+    ((0..1 << 12).contains(&collector) && (0..1i64 << 40).contains(&remote))
+        .then(|| -((collector << 40) | remote))
+}
+
+/// Add every collector's devices and links to a topology answer. Remote
+/// nodes carry `collector`, `collector_id` and `remote_id`; their site is
+/// prefixed with the collector's name.
+pub fn add_remote_topology(store: &ono_store::Store, topo: &mut Value) -> ono_store::Result<()> {
+    let devices = store.collector_devices(None, "")?;
+    let links = store.collector_links(None)?;
+    let mut known = std::collections::HashSet::new();
+    let mut nodes = Vec::new();
+    for d in devices {
+        let Some(id) = remote_node_id(d.collector_id, d.device.id) else {
+            continue;
+        };
+        known.insert(id);
+        let site = match &d.device.site {
+            Some(site) => format!("{} · {site}", d.collector),
+            None => d.collector.clone(),
+        };
+        nodes.push(json!({
+            "id": id, "label": d.device.name, "kind": d.device.kind, "ip": d.device.ip,
+            "vendor": d.device.vendor, "status": d.device.status, "last_seen": d.device.last_seen,
+            "bytes_per_s": 0, "site": site, "tags": d.device.tags,
+            "collector": d.collector, "collector_id": d.collector_id, "remote_id": d.device.id,
+        }));
+    }
+    let mut edges = Vec::new();
+    for (cid, l) in links {
+        let (Some(from), Some(to)) = (remote_node_id(cid, l.from), remote_node_id(cid, l.to))
+        else {
+            continue;
+        };
+        if known.contains(&from) && known.contains(&to) {
+            edges.push(json!({
+                "from": from, "to": to, "kind": l.kind, "from_port": l.from_port,
+                "to_port": l.to_port, "confidence": l.confidence, "bytes_per_s": l.bytes_per_s,
+            }));
+        }
+    }
+    if let Some(n) = topo["nodes"].as_array_mut() {
+        n.extend(nodes);
+    }
+    if let Some(e) = topo["edges"].as_array_mut() {
+        e.extend(edges);
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
 pub struct Report {
     #[serde(default)]
     version: String,
@@ -172,6 +286,12 @@ pub struct Report {
     devices: Vec<RemoteDevice>,
     #[serde(default)]
     events: Vec<RemoteEvent>,
+    #[serde(default)]
+    links: Vec<ono_store::RemoteLink>,
+    #[serde(default)]
+    traffic: crate::federation::TrafficReport,
+    #[serde(default)]
+    dashboard_url: Option<String>,
 }
 
 /// A collector's report (collector token only, never a user's).
@@ -203,6 +323,16 @@ pub async fn report(
             return Ok(None);
         };
         let summary = r.summary.to_string();
+        let top = r
+            .traffic
+            .top
+            .map(|t| serde_json::to_string(&t.clean()).unwrap_or_default());
+        // A malformed link is dropped, not an error: it is only a link.
+        let dashboard = r
+            .dashboard_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|u| crate::federation::check_dashboard_url(u).is_ok());
         a.store
             .record_report(
                 c.id,
@@ -212,6 +342,10 @@ pub async fn report(
                     summary: &summary,
                     devices: &r.devices,
                     events: &r.events,
+                    traffic: &r.traffic.series,
+                    top: top.as_deref(),
+                    links: &r.links,
+                    dashboard_url: dashboard,
                 },
                 ono_store::now_ms(),
             )

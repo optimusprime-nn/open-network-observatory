@@ -135,7 +135,7 @@ impl TopBy {
     }
 }
 
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, serde::Deserialize, PartialEq, Eq)]
 pub struct SeriesPoint {
     pub t: i64,
     pub bytes: i64,

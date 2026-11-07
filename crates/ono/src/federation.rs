@@ -3,8 +3,10 @@
 //!
 //! A remote sends `POST /api/v1/federation/report` every
 //! `federation.interval_seconds` with its collector token: its devices
-//! (name, address, type, site, up/down), a summary of its own counts, and
-//! the events since the last report. The central answers with the last
+//! (name, address, type, site, tags, up/down) and the map links between
+//! them, a summary of its own counts, its per-minute traffic since the last
+//! good report with its top lists for the last hour, and the events since
+//! the last report. The central answers with the last
 //! event id it stored; only then does the remote move its cursor, so a
 //! report that fails is sent again and nothing is lost or doubled. The
 //! first report starts at the newest event (history is not replayed).
@@ -31,6 +33,11 @@ use std::{
 const EVENTS_PER_REPORT: i64 = 500;
 /// Devices per report.
 const DEVICES_PER_REPORT: i64 = 5000;
+/// Rows per top list, and the window they cover.
+const TOP_ROWS: i64 = 20;
+const TOP_MINUTES: i64 = 60;
+/// Traffic minutes sent again for late flow records.
+const TRAFFIC_OVERLAP_MS: i64 = 5 * 60_000;
 /// Largest report body the central accepts.
 pub const MAX_REPORT_BYTES: usize = 8 * 1024 * 1024;
 
@@ -76,6 +83,100 @@ pub struct Status {
 
 pub type SharedStatus = Arc<Mutex<Status>>;
 
+/// `http(s)://host[:port][/path]` without credentials: a link to a
+/// collector's own dashboard.
+pub fn check_dashboard_url(url: &str) -> Result<(), String> {
+    let u = url.trim();
+    let rest = u
+        .strip_prefix("https://")
+        .or_else(|| u.strip_prefix("http://"))
+        .ok_or("expected http:// or https://")?;
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty()
+        || authority.contains('@')
+        || u.len() > 300
+        || u.chars()
+            .any(|c| c.is_whitespace() || c.is_control() || c == '"' || c == '<' || c == '>')
+    {
+        return Err(
+            "expected http(s)://host[:port][/path], at most 300 characters, no credentials".into(),
+        );
+    }
+    Ok(())
+}
+
+/// One row of a collector's top list: like a local top-list row, without
+/// the collector's own device ids.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(default)]
+pub struct TopEntry {
+    pub key: String,
+    pub label: Option<String>,
+    pub peer: Option<String>,
+    pub peer_label: Option<String>,
+    pub protocol: Option<i64>,
+    pub port: Option<i64>,
+    pub bytes: i64,
+    pub packets: i64,
+    pub flows: i64,
+}
+
+/// A collector's top lists over its last `minutes`.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(default)]
+pub struct TopLists {
+    pub minutes: i64,
+    pub talkers: Vec<TopEntry>,
+    pub conversations: Vec<TopEntry>,
+    pub ports: Vec<TopEntry>,
+    pub protocols: Vec<TopEntry>,
+}
+
+fn clip(s: &str, max: usize) -> String {
+    s.chars()
+        .filter(|c| !c.is_control())
+        .take(max)
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+impl TopLists {
+    /// Bounded and cleaned, as the central stores it: at most 50 rows per
+    /// list, short printable text, no negative counts.
+    pub fn clean(mut self) -> Self {
+        self.minutes = self.minutes.clamp(1, 1440);
+        for list in [
+            &mut self.talkers,
+            &mut self.conversations,
+            &mut self.ports,
+            &mut self.protocols,
+        ] {
+            list.truncate(50);
+            for e in list.iter_mut() {
+                e.key = clip(&e.key, 80);
+                e.peer = e.peer.as_deref().map(|v| clip(v, 80));
+                e.label = e.label.as_deref().map(|v| clip(v, 200));
+                e.peer_label = e.peer_label.as_deref().map(|v| clip(v, 200));
+                e.protocol = e.protocol.filter(|p| (0..=255).contains(p));
+                e.port = e.port.filter(|p| (0..=65535).contains(p));
+                e.bytes = e.bytes.max(0);
+                e.packets = e.packets.max(0);
+                e.flows = e.flows.max(0);
+            }
+        }
+        self
+    }
+}
+
+/// The traffic part of a report.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct TrafficReport {
+    pub series: Vec<ono_store::SeriesPoint>,
+    pub top: Option<TopLists>,
+}
+
 /// What the central answers.
 #[derive(Debug, Deserialize)]
 struct Answer {
@@ -87,6 +188,8 @@ pub fn build_report(
     store: &Store,
     online_window_ms: i64,
     after: i64,
+    traffic_since_ms: Option<i64>,
+    dashboard_url: &str,
 ) -> Result<(Value, i64, usize, usize, i64), String> {
     fn e(x: impl ToString) -> String {
         x.to_string()
@@ -106,8 +209,62 @@ pub fn build_report(
             status: d.status,
             last_seen: d.last_seen,
             snmp: d.snmp,
+            tags: d.tags,
         })
         .collect();
+    let sent: std::collections::HashSet<i64> = devices.iter().map(|d| d.id).collect();
+    let links: Vec<ono_store::RemoteLink> = store
+        .topology(online_window_ms, 5)
+        .map_err(e)?
+        .edges
+        .into_iter()
+        .filter(|l| sent.contains(&l.from) && sent.contains(&l.to))
+        .take(ono_store::MAX_REPORT_LINKS)
+        .map(|l| ono_store::RemoteLink {
+            from: l.from,
+            to: l.to,
+            kind: l.kind,
+            from_port: l.from_port,
+            to_port: l.to_port,
+            confidence: l.confidence,
+            bytes_per_s: l.bytes_per_s,
+        })
+        .collect();
+    // Minutes since the last good report (again from a little earlier, for
+    // late records), or the last hour; at most a day.
+    let now = ono_store::now_ms();
+    let since = traffic_since_ms.map_or(now - 60 * 60_000, |t| t - TRAFFIC_OVERLAP_MS);
+    let minutes = ((now - since) / 60_000 + 1).clamp(1, 1440);
+    let series = store.series(minutes, None).map_err(e)?;
+    let top = |by| -> Result<Vec<TopEntry>, String> {
+        Ok(store
+            .top(by, TOP_MINUTES, TOP_ROWS)
+            .map_err(e)?
+            .into_iter()
+            .map(|r| TopEntry {
+                key: r.key,
+                label: r.label,
+                peer: r.peer,
+                peer_label: r.peer_label,
+                protocol: r.protocol,
+                port: r.port,
+                bytes: r.bytes,
+                packets: r.packets,
+                flows: r.flows,
+            })
+            .collect())
+    };
+    use ono_store::TopBy;
+    let traffic = TrafficReport {
+        series,
+        top: Some(TopLists {
+            minutes: TOP_MINUTES,
+            talkers: top(TopBy::Talkers)?,
+            conversations: top(TopBy::Conversations)?,
+            ports: top(TopBy::Ports)?,
+            protocols: top(TopBy::Protocols)?,
+        }),
+    };
     let (events, scanned) = store.events_after(after, EVENTS_PER_REPORT).map_err(e)?;
     let last_sent = events.last().map_or(after, |x| x.id);
     let ov = store.overview(online_window_ms).map_err(e)?;
@@ -127,6 +284,9 @@ pub fn build_report(
         "summary": summary,
         "devices": devices,
         "events": events,
+        "links": links,
+        "traffic": traffic,
+        "dashboard_url": (!dashboard_url.trim().is_empty()).then(|| dashboard_url.trim()),
     });
     Ok((body, last_sent, nd, ne, scanned))
 }
@@ -165,6 +325,7 @@ pub fn push_once(
     cfg: &Federation,
     store: &Store,
     online_window_ms: i64,
+    traffic_since_ms: Option<i64>,
 ) -> Result<(usize, usize), String> {
     check_central_url(&cfg.central_url)?;
     let token = cfg.token()?;
@@ -182,7 +343,13 @@ pub fn push_once(
             now
         }
     };
-    let (body, last_sent, nd, ne, scanned) = build_report(store, online_window_ms, after)?;
+    let (body, last_sent, nd, ne, scanned) = build_report(
+        store,
+        online_window_ms,
+        after,
+        traffic_since_ms,
+        &cfg.dashboard_url,
+    )?;
     let url = format!(
         "{}/api/v1/federation/report",
         cfg.central_url.trim().trim_end_matches('/')
@@ -256,7 +423,8 @@ pub fn spawn(
                 if fed.enabled() && since_push >= fed.interval_seconds {
                     since_push = 0;
                     let now = ono_store::now_ms();
-                    let r = push_once(&fed, &store, window);
+                    let last_ok = status.lock().ok().and_then(|s| s.last_ok_ms);
+                    let r = push_once(&fed, &store, window, last_ok);
                     if let Ok(mut s) = status.lock() {
                         s.central.clone_from(&fed.central_url);
                         s.last_attempt_ms = Some(now);
