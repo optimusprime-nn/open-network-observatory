@@ -224,10 +224,16 @@ jobs:
             dist/*.pkg
             dist/os-ono-src.tar.gz
           if-no-files-found: warn
-      # The container runs as root and writes into the runner's work folder.
-      - name: Give the workspace back to the runner user
+      # The container runs as root. The VM action keeps its downloaded images
+      # in the runner's shared actions folder, which the runner deletes before
+      # every job (of any repository): root-owned files there make every later
+      # job on that runner fail. Hand everything back, even after a failure or
+      # a cancel.
+      - name: Give the work folders back to the runner user
         if: always()
         run: |
           owner="$(stat -c '%u:%g' "$GITHUB_WORKSPACE/..")"
-          chown -R "$owner" "$GITHUB_WORKSPACE"
+          chown -R "$owner" "$GITHUB_WORKSPACE" /__w/_actions /__w/_temp 2>/dev/null || true
           chown -R "$owner" "$RUNNER_TEMP" 2>/dev/null || true
+          left=$(find /__w/_actions /__w/_temp "$GITHUB_WORKSPACE" ! -user "${owner%%:*}" 2>/dev/null | head -5)
+          if [ -n "$left" ]; then echo "::error::still not owned by the runner user: $left"; exit 1; fi
