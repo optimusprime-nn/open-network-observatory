@@ -74,6 +74,36 @@ impl Writer {
         counters: &Counters,
         waiters: &mut Vec<std::sync::mpsc::Sender<()>>,
     ) -> rusqlite::Result<()> {
+        // Counted once the batch is committed; a failed batch loses them all.
+        let batch_flows: u64 = jobs
+            .iter()
+            .map(|j| match j {
+                Job::Packet(_, p) => p.flows.len() as u64,
+                _ => 0,
+            })
+            .sum();
+        let result = self.apply_tx(conn, jobs, counters, waiters);
+        if result.is_ok() {
+            counters
+                .flows_written
+                .fetch_add(batch_flows, Ordering::Relaxed);
+        } else {
+            // The exporter id cache may name rows that were rolled back.
+            self.exporters.clear();
+            counters
+                .flows_failed
+                .fetch_add(batch_flows, Ordering::Relaxed);
+        }
+        result
+    }
+
+    fn apply_tx(
+        &mut self,
+        conn: &mut Connection,
+        jobs: Vec<Job>,
+        counters: &Counters,
+        waiters: &mut Vec<std::sync::mpsc::Sender<()>>,
+    ) -> rusqlite::Result<()> {
         let tx = conn.transaction()?;
         let result = (|| {
             for job in jobs {
@@ -122,14 +152,9 @@ impl Writer {
             }
             Ok(())
         })();
-        match result {
-            Ok(()) => tx.commit(),
-            Err(e) => {
-                // Exporter ID cache may reference rolled-back rows.
-                self.exporters.clear();
-                Err(e)
-            }
-        }
+        // On an error (or a failed commit) the transaction rolls back when
+        // dropped.
+        result.and_then(|()| tx.commit())
     }
 
     fn exporter_id(
@@ -243,9 +268,6 @@ impl Writer {
                 packets.unwrap_or(0),
             ])?;
         }
-        counters
-            .flows_written
-            .fetch_add(p.flows.len() as u64, Ordering::Relaxed);
         if !p.interface_counters.is_empty() {
             sflow_counters(tx, p, now, counters.util_alert_pct.load(Ordering::Relaxed))?;
         }
