@@ -481,13 +481,22 @@ pub(crate) fn checksum(sql: &str) -> String {
 }
 
 pub(crate) fn migrate(conn: &mut Connection, now_ms: i64) -> rusqlite::Result<()> {
+    migrate_with(conn, MIGRATIONS, now_ms)
+}
+
+/// Apply `migrations` (versions ascending) that are not yet recorded.
+pub(crate) fn migrate_with(
+    conn: &mut Connection,
+    migrations: &[(i64, &str)],
+    now_ms: i64,
+) -> rusqlite::Result<()> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS schema_migrations(
             version INTEGER PRIMARY KEY,
             checksum TEXT NOT NULL,
             applied_ms INTEGER NOT NULL)",
     )?;
-    for &(version, sql) in MIGRATIONS {
+    for &(version, sql) in migrations {
         let sum = checksum(sql);
         let applied: Option<String> = conn
             .query_row(
@@ -519,7 +528,7 @@ pub(crate) fn migrate(conn: &mut Connection, now_ms: i64) -> rusqlite::Result<()
         [],
         |r| r.get(0),
     )?;
-    let known = MIGRATIONS.last().map_or(0, |m| m.0);
+    let known = migrations.last().map_or(0, |m| m.0);
     if newest > known {
         return Err(crate::err(format!(
             "database schema {newest} is newer than this binary ({known}); upgrade ono"
