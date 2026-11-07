@@ -8,6 +8,7 @@ mod config;
 mod csv;
 mod demo;
 mod discovery;
+mod federation;
 mod identify;
 mod log;
 mod metrics;
@@ -29,6 +30,7 @@ mod web;
 mod web_auth;
 mod web_backups;
 mod web_compliance;
+mod web_federation;
 mod web_inventory;
 mod web_oidc;
 mod web_services;
@@ -552,6 +554,13 @@ pub(crate) fn serve(
     monitor::spawn(config.clone(), store.clone(), shutdown.clone());
     reports::spawn(config.clone(), store.clone(), shutdown.clone());
     checks::spawn(store.clone(), shutdown.clone());
+    let federation_status = crate::federation::SharedStatus::default();
+    federation::spawn(
+        config.clone(),
+        store.clone(),
+        federation_status.clone(),
+        shutdown.clone(),
+    );
     let known_hosts = backups::known_hosts_path(&cfg, config_path);
     backups::spawn(
         config.clone(),
@@ -606,6 +615,7 @@ pub(crate) fn serve(
         limiter: auth::Limiter::default(),
         oidc: oidc::Flows::default(),
         known_hosts,
+        federation: federation_status,
         frame_ancestors: if cfg.server.frame_ancestors.is_empty() {
             "'none'".to_string()
         } else {

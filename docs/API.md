@@ -44,6 +44,12 @@ values are Unix milliseconds (UTC). Counters are unsigned; values that were not 
 | POST | `/api/v1/compliance/check` | admin: check every rule against every job's newest configuration → `{checked, failing, newly_failing}` |
 | POST | `/api/v1/compliance/test` | admin: `{backup_id, rule: {..}}` try an unsaved rule → `{ok, total, blocks, findings: [{line, text}]}` |
 | GET | `/api/v1/compliance/results` | `?rule=&backup=&device=&failing=true` → `{results: [{rule_id, rule_name, severity, backup_id, backup_name, device_id, device_name, version_id, ok, total, findings, checked_ms, since_ms}], findings_shown}`; `findings` (configuration lines) only for administrators |
+| GET | `/api/v1/federation/collectors` | remote collectors `{id, name, state: ok\|late\|silent\|waiting, last_seen_ms, last_ip, version, devices, down, summary, last_event_id}` and, when this ONO reports to a central, `reporting: {central, last_ok_ms, last_error, devices_sent, events_sent}`; tokens are never listed |
+| POST | `/api/v1/federation/collectors` | admin of all sites: `{name, central_url?}` → `{id, token, config}`; the token is shown only here |
+| POST | `/api/v1/federation/collectors/{id}/token` | admin of all sites: a new token `{token}`; the old one stops working |
+| DELETE | `/api/v1/federation/collectors/{id}` | admin of all sites: remove the collector and its devices (its events stay) |
+| GET | `/api/v1/federation/devices` | `?collector=&q=` devices the collectors last reported, with `collector` |
+| POST | `/api/v1/federation/report` | collector token only (`Authorization: Bearer onoc_...`, never a user's): `{version, summary, devices: [{id, name, kind, ip, mac, vendor, site, status, last_seen, snmp}], events: [{id, ts, kind, severity, subject, message}]}` → `{ack, devices, events_added}`; at most 8 MiB, 20,000 devices, 1,000 events |
 | GET | `/api/v1/events` | `?limit=&since=&kind=&device=&open=true&min=warning` → `{events, open_alerts}` |
 | POST | `/api/v1/events/ack` | `{ids:[...]}`; empty list acknowledges all |
 | GET | `/api/v1/events/export` | CSV of events `?since=&min=&limit=` (default 5000) |
