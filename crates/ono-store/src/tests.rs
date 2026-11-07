@@ -1961,3 +1961,23 @@ fn snmp_ignores_link_local_and_multicast_addresses() {
         ["10.0.0.1", "10.0.0.20", "2001:db8::1", "2001:db8::20"]
     );
 }
+
+#[test]
+fn ipv4_becomes_the_primary_address_of_a_dual_stack_device() {
+    let (_d, s) = open();
+    let m = "00:50:56:00:00:30";
+    // Seen first over IPv6, then over IPv4: IPv4 is the main address.
+    s.record_discovery(vec![obs("2001:db8::30", Some(m))], None);
+    s.record_discovery(vec![obs("10.0.0.30", Some(m))], None);
+    // Seen again over IPv6: IPv4 stays.
+    s.record_discovery(vec![obs("2001:db8::31", Some(m))], None);
+    s.flush();
+    let d = s.devices("", 10, 0, 600_000).unwrap();
+    assert_eq!(d.len(), 1);
+    assert_eq!(d[0].ip.as_deref(), Some("10.0.0.30"));
+    // An IPv6-only device keeps its IPv6 address.
+    s.record_discovery(vec![obs("2001:db8::40", Some("00:50:56:00:00:40"))], None);
+    s.flush();
+    let d = s.devices("00:50:56:00:00:40", 10, 0, 600_000).unwrap();
+    assert_eq!(d[0].ip.as_deref(), Some("2001:db8::40"));
+}
