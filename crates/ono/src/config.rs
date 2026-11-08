@@ -22,6 +22,7 @@ pub struct Config {
     pub reports: Reports,
     pub oidc: Oidc,
     pub ldap: Ldap,
+    pub kerberos: Kerberos,
     pub backups: Backups,
     pub federation: Federation,
 }
@@ -422,6 +423,75 @@ impl Ldap {
     }
 }
 
+/// Windows integrated sign-in (Kerberos through HTTP Negotiate): browsers
+/// on domain-joined PCs sign in without a password. Needs ONO running on
+/// Windows; see docs/KERBEROS.md.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Kerberos {
+    pub enabled: bool,
+    /// Text of the sign-in page's button.
+    pub button_label: String,
+    /// Windows groups, as "DOMAIN\Group", just the group name or a SID
+    /// ("S-1-5-21-..."), compared without regard to case. Members of any
+    /// admin group are administrators.
+    pub admin_groups: Vec<String>,
+    /// Members of any of these (and no admin group) are viewers. Users in
+    /// none of the groups are refused.
+    pub viewer_groups: Vec<String>,
+    pub site_groups: BTreeMap<String, Vec<String>>,
+    pub all_sites_groups: Vec<String>,
+    /// Create an account on a user's first sign-in.
+    pub create_users: bool,
+    pub session_hours: u64,
+    /// Also accept NTLM when Kerberos is not possible (the browser reached
+    /// ONO by IP address, or no service principal name matches). Weaker
+    /// than Kerberos; off by default.
+    pub allow_ntlm: bool,
+}
+
+impl Default for Kerberos {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            button_label: "Sign in with Windows".into(),
+            admin_groups: Vec::new(),
+            viewer_groups: Vec::new(),
+            site_groups: BTreeMap::new(),
+            all_sites_groups: Vec::new(),
+            create_users: true,
+            session_hours: 8,
+            allow_ntlm: false,
+        }
+    }
+}
+
+impl Kerberos {
+    pub fn session_ms(&self) -> i64 {
+        (self.session_hours.clamp(1, 168) * 3_600_000) as i64
+    }
+
+    fn validate(&self, errors: &mut Vec<String>) {
+        if !self.enabled {
+            return;
+        }
+        let mut e = |m: String| errors.push(format!("kerberos.{m}"));
+        if !crate::negotiate::available() {
+            e("enabled: Windows sign-in needs ONO running on Windows".into());
+        }
+        if self.admin_groups.is_empty() && self.viewer_groups.is_empty() {
+            e("admin_groups / viewer_groups: name at least one group; users in no listed group are refused".into());
+        }
+        if !(1..=168).contains(&self.session_hours) {
+            e("session_hours: 1..=168".into());
+        }
+        let label = self.button_label.trim();
+        if label.is_empty() || label.chars().count() > 60 {
+            e("button_label: 1 to 60 characters".into());
+        }
+        check_site_groups(&self.site_groups, &mut e);
+    }
+}
 /// Configuration backups. Profiles hold credentials and are edited in the
 /// config file only; backup jobs (in the database) name a profile.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -1160,6 +1230,7 @@ impl Config {
         }
         self.oidc.validate(&mut errors);
         self.ldap.validate(&mut errors);
+        self.kerberos.validate(&mut errors);
         if self.reports.schedules.len() > 16 {
             errors.push("reports.schedules: at most 16".into());
         }

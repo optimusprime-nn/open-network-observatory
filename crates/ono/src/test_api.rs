@@ -66,6 +66,7 @@ pub fn serve() -> Server {
         known_hosts: dir.path().join("kh"),
         federation: crate::federation::SharedStatus::default(),
         flow_queries: Default::default(),
+        negotiate: Default::default(),
     });
     let router = crate::web::router(app.clone());
     std::thread::spawn(move || {

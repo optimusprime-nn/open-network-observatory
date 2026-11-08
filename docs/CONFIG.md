@@ -142,6 +142,18 @@ timeout_seconds = 10        # 2-60, per connection and request
 # [ldap.site_groups]
 # "CN=Paris NetOps,OU=Groups,DC=corp,DC=example" = ["paris"]
 
+[kerberos]                  # Windows sign-in (ONO on Windows only); see docs/KERBEROS.md
+enabled = false
+button_label = "Sign in with Windows"
+admin_groups = []           # 'CORPONO Admins', "ONO Admins" or a SID "S-1-5-21-..."
+viewer_groups = []          # users in none of the groups are refused
+all_sites_groups = []
+create_users = true
+session_hours = 8           # 1-168
+allow_ntlm = false          # also accept NTLM when Kerberos is not possible (weaker)
+# [kerberos.site_groups]
+# 'CORPParis NetOps' = ["paris"]
+
 [backups]                   # configuration backups; see docs/BACKUPS.md
 enabled = true              # fetch due backup jobs (▶ in the UI works either way)
 keep_versions = 100         # per job, 1-10000; unchanged fetches add none
