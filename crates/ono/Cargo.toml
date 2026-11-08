@@ -43,7 +43,7 @@ rustls-native-certs = "0.8.5"
 
 [target."cfg(windows)".dependencies]
 windows-service = "0.8.1"
-windows-sys = { version = "0.61.2", features = ["Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_Foundation", "Win32_System_IO"] }
+windows-sys = { version = "0.61.2", features = ["Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_Foundation", "Win32_System_IO", "Win32_Security", "Win32_Security_Authentication_Identity", "Win32_Security_Credentials", "Win32_Security_Authorization"] }
 
 [dev-dependencies]
 ono-snmp = { path = "../ono-snmp", features = ["test-agent"] }

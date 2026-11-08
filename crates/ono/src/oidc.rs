@@ -70,6 +70,14 @@ pub fn b64url_encode(data: &[u8]) -> String {
     b64_encode(data, B64URL, false)
 }
 
+/// Standard base64 (padding tolerated), as in HTTP Negotiate headers.
+pub fn b64_std_decode(s: &str) -> Option<Vec<u8>> {
+    if s.contains(['-', '_']) {
+        return None;
+    }
+    b64url_decode(&s.replace('+', "-").replace('/', "_"))
+}
+
 /// Unpadded base64url (padding tolerated). `None` on any invalid input.
 pub fn b64url_decode(s: &str) -> Option<Vec<u8>> {
     let s = s.trim_end_matches('=');

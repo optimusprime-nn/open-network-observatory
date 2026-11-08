@@ -75,10 +75,13 @@ async function signIn() {
   let st;
   try { st = await (await fetch('/api/v1/auth/status', { headers: token ? { Authorization: 'Bearer ' + token } : {} })).json(); } catch (_) { return; }
   if (st.authenticated) { me = st; return; }
-  if (st.accounts || st.sso || st.directory) loginForm(st); else askToken();
+  if (st.accounts || st.sso || st.directory || st.windows) loginForm(st); else askToken();
 }
 const SSO_ERRORS = {
-  off: 'Single sign-on is not turned on.',
+  off: 'That sign-in method is not turned on.',
+  windows: 'Windows sign-in did not work: this browser may not be allowed to sign in to this address automatically, or this PC is not signed in to the domain. Sign in below instead.',
+  ntlm: 'Windows sign-in fell back to NTLM, which this ONO does not accept. Open ONO by its DNS name (not its IP address) on a domain-joined PC.',
+  locked: 'Too many failed sign-ins from here; try again in a few minutes.',
   provider: 'The identity provider could not be reached or refused the request. The ONO log has details.',
   expired: 'That sign-in took too long or was already used. Try again.',
   browser: 'The sign-in finished in a different browser session than it started. Try again.',
@@ -110,11 +113,13 @@ function loginForm(st = {}) {
   };
   const failed = ssoError();
   if (failed) { msg.textContent = failed; msg.style.color = 'var(--bad)'; }
-  const sso = st.sso && h('div', {}, h('button', { class: 'primary', style: { width: '100%', marginBottom: '12px' }, onclick: () => { location.href = '/api/v1/auth/oidc/start'; } }, st.sso.label),
-    h('div', { class: 'muted', style: { textAlign: 'center', marginBottom: '8px' } }, st.directory ? 'or with your directory or ONO account' : 'or with an ONO account'));
+  const quick = [st.windows && h('button', { class: 'primary', style: { width: '100%', marginBottom: '8px' }, onclick: () => { location.href = '/api/v1/auth/negotiate'; } }, st.windows.label),
+    st.sso && h('button', { class: 'primary', style: { width: '100%', marginBottom: '8px' }, onclick: () => { location.href = '/api/v1/auth/oidc/start'; } }, st.sso.label)].filter(Boolean);
+  const sso = quick.length > 0 && h('div', {}, ...quick,
+    h('div', { class: 'muted', style: { textAlign: 'center', margin: '4px 0 8px' } }, st.directory ? 'or with your directory or ONO account' : 'or with an ONO account'));
   m.replaceChildren(h('div', { class: 'box' }, h('h2', {}, 'Sign in to ONO'), sso, user, pw, msg,
-    h('div', { class: 'row', style: { marginTop: '12px', justifyContent: 'flex-end' } }, h('button', { class: st.sso ? '' : 'primary', onclick: go }, 'Sign in'))));
-  m.hidden = false; if (!st.sso) user.focus();
+    h('div', { class: 'row', style: { marginTop: '12px', justifyContent: 'flex-end' } }, h('button', { class: sso ? '' : 'primary', onclick: go }, 'Sign in'))));
+  m.hidden = false; if (!sso) user.focus();
   pw.addEventListener('keydown', (e) => e.key === 'Enter' && go());
 }
 async function signOut() {
@@ -1080,6 +1085,14 @@ const FIELDS = {
     ['all_sites_groups', 'list', 'All-sites groups', 'Members see every site, whatever their site groups'],
     ['create_users', 'bool', 'Create accounts on first sign-in', 'Off = only users who have signed in before'],
     ['session_hours', 'num', 'Session length (hours)'], ['timeout_seconds', 'num', 'Directory timeout (seconds)']],
+  kerberos: [['enabled', 'bool', 'Windows sign-in', 'People on domain-joined Windows PCs sign in with one click (Kerberos), no password. Needs ONO running on Windows in the domain, opened by its DNS name; see docs/KERBEROS.md.'],
+    ['admin_groups', 'list', 'Administrator groups', 'CORP\\Group, the group name alone, or its SID (S-1-5-21-…); any case. Members are administrators.'],
+    ['viewer_groups', 'list', 'Viewer groups', 'Members are read-only viewers. Users in none of the groups are refused.'],
+    ['site_groups', 'map', 'Sites from groups', 'One per line: group = site, site (with spaces around =). Members see only those sites. When set, users in no site group (and no all-sites group) are refused.'],
+    ['all_sites_groups', 'list', 'All-sites groups', 'Members see every site, whatever their site groups'],
+    ['create_users', 'bool', 'Create accounts on first sign-in', 'Off = only users who have signed in before'],
+    ['allow_ntlm', 'bool', 'Also accept NTLM', 'When Kerberos is not possible (ONO opened by IP address, no SPN). NTLM is weaker; leave off unless needed.'],
+    ['session_hours', 'num', 'Session length (hours)'], ['button_label', 'text', 'Button text']],
   backups: [['enabled', 'bool', 'Scheduled configuration backups', 'Fetch each backup job at its interval. Off = only when you press ▶.'],
     ['keep_versions', 'num', 'Versions kept per backup', 'Only changed configurations add a version; the oldest go first']],
   backup: 'custom',
@@ -1097,7 +1110,7 @@ async function settings() {
       h('label', { class: 'pill' }, 'Theme ', h('select', { onchange: (e) => { store.set('ono.theme', e.target.value); applyTheme(); } },
         ['auto', 'light', 'dark'].map((t) => h('option', { value: t, selected: (store.get('ono.theme') || 'auto') === t }, t)))))));
   function render() {
-    tabBar.replaceChildren(...Object.keys(FIELDS).map((t) => h('button', { class: t === tab ? 'on' : '', onclick: () => { tab = t; render(); } }, ({ snmp: 'SNMP', netflow: 'NetFlow', 'alerts.email': 'Email', accounts: 'Accounts', oidc: 'Single sign-on', ldap: 'Directory', backups: 'Config backups', backup: 'Backup' })[t] || t[0].toUpperCase() + t.slice(1))));
+    tabBar.replaceChildren(...Object.keys(FIELDS).map((t) => h('button', { class: t === tab ? 'on' : '', onclick: () => { tab = t; render(); } }, ({ snmp: 'SNMP', netflow: 'NetFlow', 'alerts.email': 'Email', accounts: 'Accounts', oidc: 'Single sign-on', ldap: 'Directory', kerberos: 'Windows sign-in', backups: 'Config backups', backup: 'Backup' })[t] || t[0].toUpperCase() + t.slice(1))));
     if (tab === 'alerts' || tab === 'alerts.email') {
       const out = h('div', { class: 'help', style: { gridColumn: '1 / -1' } });
       queueMicrotask(() => form.append(h('div', { style: { gridColumn: '1 / -1' }, class: 'row' },
@@ -1419,7 +1432,7 @@ async function accountsPanel(box) {
       const nu = h('input', { type: 'text', placeholder: 'new user' }), np = h('input', { type: 'password', placeholder: 'password' });
       const nr = h('select', {}, h('option', { value: 'viewer' }, 'viewer'), h('option', { value: 'admin' }, 'admin'));
       users.replaceChildren(h('table', {}, h('thead', {}, h('tr', {}, ['User', 'Role', 'Sites', 'Last sign-in', ''].map((t) => h('th', {}, t)))),
-        h('tbody', {}, list.map((u) => h('tr', { class: u.disabled ? 'acked' : '' }, h('td', {}, u.username, u.disabled ? ' (disabled)' : '', u.sso ? h('span', { class: 'pill tag', title: u.directory ? "Signs in with a directory (LDAP) account; the role is set from the directory's groups at each sign-in" : "Signs in with single sign-on; the role is set from the provider's groups at each sign-in", style: { marginLeft: '6px' } }, u.directory ? 'Directory' : 'SSO') : ''),
+        h('tbody', {}, list.map((u) => h('tr', { class: u.disabled ? 'acked' : '' }, h('td', {}, u.username, u.disabled ? ' (disabled)' : '', u.sso ? h('span', { class: 'pill tag', title: u.windows ? "Signs in with Windows (Kerberos); the role is set from the Windows groups at each sign-in" : u.directory ? "Signs in with a directory (LDAP) account; the role is set from the directory's groups at each sign-in" : "Signs in with single sign-on; the role is set from the provider's groups at each sign-in", style: { marginLeft: '6px' } }, u.windows ? 'Windows' : u.directory ? 'Directory' : 'SSO') : ''),
           h('td', {}, h('select', { onchange: async (e) => { try { await post('/users/' + u.id, { role: e.target.value }, 'PATCH'); toast('Role changed'); } catch (x) { toast(x.message); load(); } } },
             ['admin', 'viewer'].map((r) => h('option', { value: r, selected: r === u.role }, r)))),
           h('td', {}, h('button', { title: 'Limit this user to some sites', onclick: () => userSites(u, load) }, u.sites ? u.sites.join(' · ') : 'All sites')),
