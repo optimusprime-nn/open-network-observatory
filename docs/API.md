@@ -66,6 +66,7 @@ values are Unix milliseconds (UTC). Counters are unsigned; values that were not 
 | POST | `/api/v1/discovery/run` | start a discovery pass now (`{networks?:[...]}`, IPv4 or IPv6 addresses or CIDRs inside the configured or attached networks); 202 |
 | GET | `/api/v1/discovery/status` | running/idle, progress, last run |
 | GET | `/api/v1/auth/status` | `{accounts, authenticated, user, role, via, sso, directory}` — no auth required; `sso` is `{label}` when single sign-on is on, else null; `directory` is true when directory (LDAP) sign-in is on |
+| GET | `/api/v1/auth/negotiate` | browser: Windows sign-in (HTTP Negotiate). Without a token: 401 `WWW-Authenticate: Negotiate`; each step 401 with the next token; at the end 303 to `/#/overview` with the session cookie, or to `/?sso=<reason>` (off, windows, ntlm, nogroup, nosite, noaccount, disabled, locked). ONO on Windows only |
 | GET | `/api/v1/auth/oidc/start` | browser: redirect to the identity provider (sets a 5-minute browser-binding cookie) |
 | GET | `/api/v1/auth/oidc/callback` | browser: the provider returns here; on success sets the session cookie and redirects to `/#/overview`, otherwise to `/?sso=<reason>` (`nogroup`, `nosite`, `noaccount`, `disabled`, `denied`, `expired`, `browser`, `token`, `provider`, `config`) |
 | POST | `/api/v1/auth/setup` | `{username, password}` first administrator; only while no account exists, from this machine or with the config token |

@@ -169,6 +169,12 @@ pub async fn status(State(app): State<Shared>, headers: HeaderMap) -> ApiResult 
     let (users, who) =
         blocking(move || Ok((a.store.user_count().map_err(s)?, resolve(&a, &headers)?))).await?;
     let directory = app.config.read().map(|c| c.ldap.enabled).unwrap_or(false);
+    let windows = app
+        .config
+        .read()
+        .ok()
+        .filter(|c| c.kerberos.enabled)
+        .map(|c| json!({ "label": c.kerberos.button_label }));
     let (token, sso) = app
         .config
         .read()
@@ -184,6 +190,7 @@ pub async fn status(State(app): State<Shared>, headers: HeaderMap) -> ApiResult 
     Ok(Json(json!({
         "sso": sso,
         "directory": directory,
+        "windows": windows,
         "accounts": users > 0,
         "config_token": token,
         "authenticated": who.is_some(),
@@ -715,6 +722,7 @@ pub async fn list_users(
             let issuer = sso.get(&u.id);
             v["sso"] = json!(issuer.is_some());
             v["directory"] = json!(issuer.is_some_and(|i| i == "ldap"));
+            v["windows"] = json!(issuer.is_some_and(|i| i == "windows"));
             v
         })
         .collect();
@@ -972,4 +980,181 @@ pub async fn audit_log(
     let a = app.clone();
     let rows = blocking(move || a.store.audit_log(q.limit.unwrap_or(200)).map_err(s)).await?;
     Ok(Json(json!(rows)))
+}
+
+/// Where a Windows sign-in sends the browser afterwards.
+fn negotiate_redirect(to: &str, cookie: Option<String>, mutual: &[u8]) -> Response {
+    let mut r = StatusCode::SEE_OTHER.into_response();
+    if let Ok(v) = HeaderValue::from_str(to) {
+        r.headers_mut().insert(header::LOCATION, v);
+    }
+    if let Some(c) = cookie.and_then(|c| HeaderValue::from_str(&c).ok()) {
+        r.headers_mut().insert(header::SET_COOKIE, c);
+    }
+    if !mutual.is_empty()
+        && let Ok(v) = HeaderValue::from_str(&format!("Negotiate {}", crate::oidc::b64_std(mutual)))
+    {
+        r.headers_mut().insert(header::WWW_AUTHENTICATE, v);
+    }
+    r
+}
+
+fn negotiate_failed(code: &str) -> Response {
+    negotiate_redirect(&format!("/?sso={code}#/overview"), None, &[])
+}
+
+/// Ask the browser for (more of) a Negotiate handshake. Shown as a page when
+/// the browser cannot sign in to this address automatically.
+fn negotiate_challenge(token: &[u8]) -> Response {
+    let mut r = (
+        StatusCode::UNAUTHORIZED,
+        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+        "<!doctype html><meta charset=utf-8><title>Windows sign-in</title>\
+         <p>Windows sign-in did not complete. This browser may not be allowed to sign in to this \
+         address automatically, or this PC is not signed in to the domain.</p>\
+         <p><a href=\"/?sso=windows#/overview\">Back to the sign-in page</a></p>",
+    )
+        .into_response();
+    let value = if token.is_empty() {
+        "Negotiate".to_string()
+    } else {
+        format!("Negotiate {}", crate::oidc::b64_std(token))
+    };
+    if let Ok(v) = HeaderValue::from_str(&value) {
+        r.headers_mut().insert(header::WWW_AUTHENTICATE, v);
+    }
+    r
+}
+
+/// Windows integrated sign-in (HTTP Negotiate). The browser comes here from
+/// the sign-in page's button; on success it gets a session cookie and goes
+/// to the dashboard, otherwise back to the sign-in page with a reason.
+pub async fn negotiate(
+    State(app): State<Shared>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(cfg) = app
+        .config
+        .read()
+        .ok()
+        .map(|c| c.kerberos.clone())
+        .filter(|k| k.enabled)
+    else {
+        return negotiate_failed("off");
+    };
+    let ip = peer.ip().to_string();
+    let ip_key = format!("ip:{ip}");
+    if app.limiter.blocked(&ip_key) {
+        return negotiate_failed("locked");
+    }
+    let Some(token) = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Negotiate "))
+        .map(str::trim)
+    else {
+        return negotiate_challenge(&[]);
+    };
+    let Some(token) = crate::oidc::b64_std_decode(token) else {
+        app.limiter.fail(&ip_key);
+        return negotiate_failed("windows");
+    };
+    let a = app.clone();
+    let step = tokio::task::spawn_blocking(move || a.negotiate.step(peer, &token)).await;
+    let (identity, mutual) = match step {
+        Ok(Ok(crate::negotiate::Step::Continue(out))) => return negotiate_challenge(&out),
+        Ok(Ok(crate::negotiate::Step::Done(identity, out))) => (identity, out),
+        Ok(Err(e)) => {
+            app.limiter.fail(&ip_key);
+            crate::log::warn(format!("Windows sign-in from {ip} failed: {e}"));
+            app.store.audit(
+                "",
+                "login_failed",
+                &format!("Windows sign-in: {e}"),
+                Some(&ip),
+            );
+            return negotiate_failed("windows");
+        }
+        Err(e) => {
+            crate::log::warn(format!("Windows sign-in: {e}"));
+            return negotiate_failed("windows");
+        }
+    };
+    if !identity.package.eq_ignore_ascii_case("Kerberos") && !cfg.allow_ntlm {
+        app.store.audit(
+            &identity.name,
+            "login_failed",
+            &format!(
+                "Windows sign-in used {} and kerberos.allow_ntlm is off",
+                if identity.package.is_empty() {
+                    "an unknown package"
+                } else {
+                    &identity.package
+                }
+            ),
+            Some(&ip),
+        );
+        return negotiate_failed("ntlm");
+    }
+    let role = if crate::negotiate::in_any(&identity.groups, &cfg.admin_groups) {
+        Some(Role::Admin)
+    } else if crate::negotiate::in_any(&identity.groups, &cfg.viewer_groups) {
+        Some(Role::Viewer)
+    } else {
+        None
+    };
+    let sites = auth::sites_from_groups(&cfg.site_groups, &cfg.all_sites_groups, |g| {
+        crate::negotiate::group_matches(&identity.groups, g)
+    });
+    let (a, create) = (app.clone(), cfg.create_users);
+    let who = identity.name.clone();
+    let bound = tokio::task::spawn_blocking(move || {
+        bind_identity(
+            &a.store,
+            Vouched {
+                issuer: "windows",
+                subject: &identity.sid,
+                names: &identity.account_names(),
+                who: &format!("{} ({})", identity.name, identity.sid),
+                role,
+                sites,
+                create,
+                how: &format!("Windows sign-in ({})", identity.package),
+            },
+        )
+    })
+    .await;
+    let (user, detail) = match bound {
+        Ok(Ok(v)) => v,
+        Ok(Err(r)) => {
+            app.store.audit(&who, "login_failed", &r.detail, Some(&ip));
+            return negotiate_failed(r.code);
+        }
+        Err(e) => {
+            crate::log::warn(format!("Windows sign-in: {e}"));
+            return negotiate_failed("windows");
+        }
+    };
+    let Ok(session) = auth::random_token("") else {
+        return negotiate_failed("windows");
+    };
+    let (a, hash, ttl, uid) = (
+        app.clone(),
+        auth::sha256_hex(&session),
+        cfg.session_ms(),
+        user.id,
+    );
+    let created =
+        tokio::task::spawn_blocking(move || a.store.create_session(&hash, uid, ttl)).await;
+    if !matches!(created, Ok(Ok(_))) {
+        return negotiate_failed("windows");
+    }
+    app.limiter.clear(&ip_key);
+    app.store.audit(&user.username, "login", &detail, Some(&ip));
+    negotiate_redirect(
+        "/#/overview",
+        Some(auth::session_cookie_for(&session, secure(&app), ttl)),
+        &mutual,
+    )
 }

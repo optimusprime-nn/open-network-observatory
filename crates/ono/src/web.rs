@@ -49,6 +49,8 @@ pub struct App {
     pub federation: crate::federation::SharedStatus,
     /// Flow searches waiting for remote collectors (central side).
     pub flow_queries: crate::federation::queries::FlowQueries,
+    /// Windows sign-in handshakes in progress.
+    pub negotiate: crate::negotiate::Handshakes,
 }
 
 /// Host names the server answers to: loopback, the listen address (or every
@@ -340,6 +342,7 @@ pub fn router(app: Shared) -> Router {
         .route("/api/v1/auth/logout", post(crate::web_auth::logout))
         .route("/api/v1/auth/oidc/start", get(crate::web_oidc::start))
         .route("/api/v1/auth/oidc/callback", get(crate::web_oidc::callback))
+        .route("/api/v1/auth/negotiate", get(crate::web_auth::negotiate))
         .nest("/api/v1", api)
         .route("/", get(index))
         .route("/app.js", get(app_js))
