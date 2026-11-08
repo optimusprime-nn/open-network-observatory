@@ -14,6 +14,7 @@ mod ldap;
 mod log;
 mod metrics;
 mod monitor;
+mod negotiate;
 mod net;
 mod oidc;
 mod reports;
@@ -632,6 +633,7 @@ pub(crate) fn serve(
         known_hosts,
         federation: federation_status,
         flow_queries: Default::default(),
+        negotiate: Default::default(),
         frame_ancestors: if cfg.server.frame_ancestors.is_empty() {
             "'none'".to_string()
         } else {

@@ -23,8 +23,9 @@ All dates are intentionally unset. Capacity figures are targets until supported 
 | 14. Per-site permissions | Implemented: accounts limited to sites, default-deny route list, every allowed route narrowed to the sites' devices, site administrators, UI and `ono user sites` (loopback API tests); sites from directory and single sign-on groups (phase 16) |
 | 15. Federation | Implemented: remote collectors push devices, summaries and events to a central over HTTPS, per-collector tokens, acknowledged event cursor, silent-collector alerts, Collectors page, overview, report and metrics; remote traffic (per-minute totals and top lists, every site together or one collector), remote devices and links in the device list and on the map, links to each collector's dashboard, collector traffic in the summary report and metrics (loopback, HTTPS with a self-signed certificate, two processes on one PC); flow searches on a collector's raw records from the central (long poll, loopback); separate machines open |
 | 16. Directory sign-in | Implemented: LDAP / Active Directory accounts on the normal sign-in form over ldaps:// or StartTLS, service-account or direct bind, groups from memberOf, group search and AD nested groups, roles and sites from groups (also for single sign-on), accounts bound to objectGUID/entryUUID, a step-by-step test in Settings (fake directory on loopback; a real directory open) |
+| 17. Windows sign-in | Implemented on Windows: Kerberos through HTTP Negotiate (SSPI), roles and sites from Windows groups by name or SID, accounts bound to the SID, NTLM only when allowed, Settings tab (SSPI loopback and HTTP tests on a stand-alone PC with NTLM, a real browser at localhost); a real domain and ONO on Linux/FreeBSD open |
 
-Next candidates: acceptance against a real Active Directory and OpenLDAP; federation between
+Next candidates: acceptance against a real Active Directory (directory and Windows sign-in) and OpenLDAP; federation between
 separate machines. Other candidates: live authentik acceptance, backups of real devices, soak tests on real exporters and on an
 OPNsense appliance.
 
