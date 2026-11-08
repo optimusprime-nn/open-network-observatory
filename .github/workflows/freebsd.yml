@@ -4,6 +4,8 @@ on:
   push:
   pull_request:
   workflow_dispatch:
+  # The release workflow builds its FreeBSD and OPNsense packages here.
+  workflow_call:
 
 permissions:
   contents: read

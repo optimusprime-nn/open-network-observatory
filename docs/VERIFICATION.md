@@ -314,3 +314,12 @@ Windows 11 x86_64 MSVC, Rust 1.99.1, branch `feature/kerberos-sign-in` on `main`
 | HTTP through the router | Off: 303 to `/?sso=off`. On, Everyone as viewers, NTLM allowed: the handshake over one kept-alive connection ended in 303 with a session cookie; `/auth/me` says the Windows user, viewer; the status endpoint offers the button; signing in again with Everyone as administrators made the same account an administrator; the audit log has the Windows sign-ins. In no listed group: `/?sso=nogroup` and no cookie. NTLM with `allow_ntlm` off: `/?sso=ntlm`, audited. A garbage token: `/?sso=windows` |
 | Real browser | `ono serve` on loopback with Windows sign-in on: at `http://127.0.0.1` the browser did not negotiate and showed the fallback page; at `http://localhost` it negotiated by itself, the account `nick` was created as a viewer with a session; after signing out the sign-in page showed **Sign in with Windows**, and one click signed in again. Found during the test: a test HTTP client that does not read the 401 page opens a new connection and breaks NTLM's second step (browsers keep it) |
 | Not tested | An Active Directory domain with Kerberos tickets, SPNs and group policy for the browser allowlist; ONO on Linux or FreeBSD (refused by the config check) |
+
+## Release v0.1.0 (November 8, 2026)
+
+Tag `v0.1.0` on `main` d33d34d; release workflow run 42430528078 (linux, notices, windows, publish all passed).
+
+| Check | Result |
+| --- | --- |
+| Assets | Windows installer and zip, Linux tarball, FreeBSD `ono-0.1.0.pkg`, OPNsense `os-ono-0.1.pkg` and plugin source, third-party notices, SHA256SUMS |
+| Provenance | The FreeBSD/OPNsense files the publish job attached did not match the FreeBSD run for the tag (42430528085, same commit): they were left in the runner's workspace by an earlier FreeBSD build, and the publish job (no checkout) uploaded everything in `dist`. They were replaced with that run's artifact and SHA256SUMS corrected; every asset was downloaded again and passed `sha256sum -c`. Fixed for later releases: the publish job starts from an empty `dist`, and the release workflow builds the FreeBSD packages in its own run |

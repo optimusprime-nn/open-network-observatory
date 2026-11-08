@@ -107,15 +107,25 @@ jobs:
           chown -R "$owner" "$GITHUB_WORKSPACE"
           chown -R "$owner" "$RUNNER_TEMP" 2>/dev/null || true
 
+  # FreeBSD and OPNsense packages, built in this run so the release carries
+  # exactly these (tags only; pull requests build them in their own workflow).
+  freebsd:
+    if: github.ref_type == 'tag'
+    uses: ./.github/workflows/freebsd.yml
+
   publish:
     if: github.ref_type == 'tag'
-    needs: [windows, linux]
+    needs: [windows, linux, freebsd]
     runs-on: [self-hosted, Linux, X64, big]
     container:
       image: debian:bookworm
     permissions:
       contents: write
     steps:
+      # No checkout here, so the workspace still holds whatever an earlier job
+      # on this runner left (v0.1.0 picked up stale FreeBSD packages): start
+      # from an empty dist.
+      - run: rm -rf dist
       - run: apt-get update -qq && apt-get install -y -qq gh ca-certificates
       - uses: actions/download-artifact@v4
         with:
