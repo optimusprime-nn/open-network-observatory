@@ -1,8 +1,9 @@
 # OPNsense and FreeBSD integration
 
 Status: a FreeBSD package (`ono`), an rc.d service script and an OPNsense plugin
-(`os-ono`) exist in this repository and are built in CI on a FreeBSD VM. **None
-of it has been installed or run on an OPNsense appliance.** See
+(`os-ono`) exist in this repository, are built in CI on a FreeBSD VM and are
+attached to each release. The daemon package is installed and started on plain
+FreeBSD in CI. **None of it has been installed or run on an OPNsense appliance.** See
 [Tested / Not tested](#tested--not-tested) before relying on any of it.
 
 | Piece | Location |
@@ -40,11 +41,20 @@ service ono configtest
 service ono start
 ```
 
-### OPNsense, from CI artifacts (manual `pkg add`)
+### OPNsense, from a release (manual `pkg add`)
 
-The `freebsd-packages` artifact of the FreeBSD workflow contains
-`ono-<version>.pkg` (once the daemon crate exists), `os-ono-<version>.pkg` and
-`os-ono-src.tar.gz`. Both packages are built on FreeBSD 14.3 amd64; check that
+Each release has `ono-<version>.pkg` (the daemon), `os-ono-<version>.pkg` (the
+plugin) and `os-ono-src.tar.gz`, with their hashes in `SHA256SUMS`. The repository
+is private, so download them signed in, for example:
+
+```sh
+gh release download v0.1.0 --repo optimusprime-nn/open-network-observatory --pattern "*.pkg" --pattern SHA256SUMS
+```
+
+The `freebsd-packages` artifact of any FreeBSD workflow run has the same three
+files for that commit. Take a configuration backup (or a snapshot) of the
+appliance first: this has not been tried on one. Copy the two packages to the
+firewall. Both are built on FreeBSD 14.3 amd64; check that
 `opnsense-version` on your appliance is based on a matching FreeBSD major
 release and architecture before installing.
 
@@ -87,16 +97,17 @@ package still has to be installed separately.
    listens on `127.0.0.1:8787` and the NetFlow collector on `127.0.0.1:2055`, so
    nothing is exposed until you change it. The service itself starts disabled.
 3. **Discovery** is enabled by default (as in `docs/CONFIG.md`) with *Networks*
-   empty, which means "auto-detect attached IPv4 subnets". On a firewall that
-   includes the WAN subnet. Enter your internal networks explicitly before
+   empty, which means "auto-detect attached subnets" (IPv4, and global or
+   unique-local IPv6 prefixes). On a firewall that includes the WAN subnet. Enter your internal networks explicitly before
    enabling the service.
 4. **Local NetFlow export**: OPNsense's NetFlow exporter (Reporting > NetFlow;
    System > Reporting > NetFlow on older releases) is based on `ng_netflow`. Add
-   `127.0.0.1:2055` as a destination and choose version 9 if your release offers
-   a version selector. ONO decodes NetFlow v9 only: verify the version your
-   appliance actually exports (e.g. with `tcpdump -i lo0 -c 5 -vv udp port 2055`)
-   instead of assuming it. Do not reuse a port another local collector already
-   listens on.
+   `127.0.0.1:2055` as a destination. ONO decodes NetFlow v5 and v9, IPFIX and
+   sFlow v5 (see `docs/PROTOCOLS.md`), so either version the exporter offers
+   works; v9 carries more fields. The Exporters page of the ONO dashboard shows
+   what arrives and which protocol it is. Do not reuse a port another local
+   collector already listens on. To send the flows to an ONO on another machine
+   instead, add `<that-host>:2055` as the destination there.
 5. **Dashboard page** (Services > Network Observatory > Dashboard) shows the
    service status (`configctl ono status`), the daemon's `/api/v1/health` and
    `/api/v1/stats` (fetched by the firewall from the configured listen address,
@@ -144,7 +155,14 @@ unverified.
   `docs/CONFIG.md` defaults (except the two documented listen addresses), quotes,
   backslashes, control characters and IPv6 addresses round-trip, and every
   rendered key exists in the `docs/CONFIG.md` contract.
-- CI, `.github/workflows/freebsd.yml`, run
+- CI today (`.github/workflows/freebsd.yml`, every push; FreeBSD 14.3 amd64 VM):
+  the workspace builds and its tests pass on FreeBSD; the real `ono` package is
+  built, added with `pkg add`, passes `service ono configtest`, starts under the
+  rc script, answers `/api/v1/health` on loopback, and stops; the plugin package
+  is built from the upstream plugins tree. The rc script's supervision (restart
+  after a kill, running as `ono`, syslog) is exercised with a stub binary, as
+  described next.
+- The first CI run, `.github/workflows/freebsd.yml`, run
   [41999724301](https://github.com/Optimusprimeums/open-network-observatory/actions/runs/41999724301)
   on commit `907a8bb` (FreeBSD 14.3-RELEASE amd64 VM via `vmactions/freebsd-vm`
   v1.5.9, `pkg install rust` = rust 1.99.1):
@@ -176,10 +194,10 @@ unverified.
   Dashboard pages, model validation messages, configd actions, template
   generation by the real configd engine, file permissions produced by it,
   service widgets, the log view, HA sync, upgrade and uninstall.
-- Whether OPNsense's NetFlow exporter emits v9 to `127.0.0.1:2055` and whether
-  ONO decodes it.
-- Real `ono` daemon behaviour under the rc script (startup, SIGTERM shutdown,
-  restart, resource use) until the daemon crate exists.
+- What OPNsense's NetFlow exporter sends to `127.0.0.1:2055` and whether ONO
+  decodes it (the decoders are tested with synthetic packets only).
+- The real `ono` daemon under the rc script beyond a start, a health request and
+  a stop: long runs, restart after a crash, resource use on a firewall.
 - Mixed-content / framing behaviour of the Dashboard page.
 
 ## Original integration plan
