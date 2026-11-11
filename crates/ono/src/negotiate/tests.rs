@@ -184,7 +184,9 @@ fn windows_sign_in_over_http() {
         .read_to_string()
         .map(|t| serde_json::from_str(&t).unwrap())
         .unwrap();
-    let user = std::env::var("USERNAME").unwrap().to_ascii_lowercase();
+    // The account name ONO gives it: lower case, without characters such as
+    // the "$" of a machine account (a service running as LocalSystem).
+    let user = ono_store::clean_name(&std::env::var("USERNAME").unwrap().to_ascii_lowercase());
     assert_eq!(me["role"], "viewer", "{me}");
     assert_eq!(me["user"], user.as_str(), "{me}");
     // The status endpoint offers the button.
