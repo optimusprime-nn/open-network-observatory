@@ -103,8 +103,20 @@ fn tcp_open_and_closed() {
     let r = run("tcp", &format!("127.0.0.1:{port}"), &Options::default(), T);
     assert!(r.ok, "{r:?}");
     drop(l);
+    // A port that stays closed: bound but not listening, so no test running
+    // in parallel can take it (a just-freed port is reused at once).
+    let closed = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap();
+    closed
+        .bind(
+            &"127.0.0.1:0"
+                .parse::<std::net::SocketAddr>()
+                .unwrap()
+                .into(),
+        )
+        .unwrap();
+    let port = closed.local_addr().unwrap().as_socket().unwrap().port();
     let r = run("tcp", &format!("127.0.0.1:{port}"), &Options::default(), T);
-    assert!(!r.ok);
+    assert!(!r.ok, "{r:?}");
     assert!(
         r.detail.contains("refused") || r.detail.contains("timed out"),
         "{}",
