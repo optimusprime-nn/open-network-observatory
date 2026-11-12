@@ -498,12 +498,12 @@ fn interleaved_exports_under_one_source_id_keep_their_templates() {
     let lan = |seq: u32, up: u32, with_template: bool| {
         let b = PacketBuilder::new(seq, 0).uptime(up);
         let b = if with_template { b.template(256, T) } else { b };
-        b.data(256, &[rec([192, 168, 2, 70], 100)]).build()
+        b.data(256, &[rec([192, 0, 2, 70], 100)]).build()
     };
     let wan = |seq: u32, up: u32, with_template: bool| {
         let b = PacketBuilder::new(seq, 0).uptime(up);
         let b = if with_template { b.template(256, T) } else { b };
-        b.data(256, &[rec([76, 88, 144, 158], 200)]).build()
+        b.data(256, &[rec([203, 0, 113, 158], 200)]).build()
     };
     let packets = [
         lan(0x0ffb, up, true),
@@ -529,7 +529,7 @@ fn interleaved_exports_under_one_source_id_keep_their_templates() {
     // A real reboot (uptime back near zero) still drops the templates.
     let reboot = PacketBuilder::new(1, 0)
         .uptime(5_000)
-        .data(256, &[rec([192, 168, 2, 70], 100)])
+        .data(256, &[rec([192, 0, 2, 70], 100)])
         .build();
     let out = d.decode(exporter(), &reboot).unwrap();
     assert_eq!(out.sequence, SequenceStatus::Restart);
@@ -545,7 +545,8 @@ fn hex(s: &str) -> Vec<u8> {
         .collect()
 }
 
-/// A MikroTik RouterOS NetFlow v9 export, captured from a test network: its
+/// A MikroTik RouterOS NetFlow v9 export, modelled on a capture (addresses and
+/// MACs replaced with documentation values): its
 /// templates (256 for IPv4, 94-byte records; 257 for IPv6), then a data
 /// FlowSet of one record and two padding bytes holding leftovers (0x0662)
 /// instead of zeros. Rejecting that padding hid two of three MikroTiks.
@@ -563,18 +564,18 @@ fn mikrotik_export_with_nonzero_padding_decodes() {
     );
     let data = hex(
         "0009 0001 2294 f2b0 6af5 8b11 0000 00e8 0000 0000 0100 0064 2294 b386 2294 b386 \
-         0000 0000 0000 0001 0000 0000 0000 0048 0000 0009 0000 0000 c0a8 02b9 ffff ffff \
+         0000 0000 0000 0001 0000 0000 0000 0048 0000 0009 0000 0000 c000 02b9 ffff ffff \
          1100 ffe2 ffe2 0000 0000 0000 0000 0000 0001 ffff ffff ffff 0200 0000 0001 0200 \
-         0000 0002 0000 0000 0000 c0a8 02b9 ffff ffff 0000 ffe2 0662",
+         0000 0002 0000 0000 0000 c000 02b9 ffff ffff 0000 ffe2 0662",
     );
-    let from: SocketAddr = "192.168.2.102:2057".parse().unwrap();
+    let from: SocketAddr = "192.0.2.102:2057".parse().unwrap();
     let mut d = Decoder::default();
     assert_eq!(d.decode(from, &templates).unwrap().templates_learned, 2);
     let out = d.decode(from, &data).unwrap();
     assert_eq!(out.flows.len(), 1);
     assert_eq!(out.nonzero_padding, 1);
     let f = &out.flows[0];
-    assert_eq!(f.src, Some("192.168.2.185".parse().unwrap()));
+    assert_eq!(f.src, Some("192.0.2.185".parse().unwrap()));
     assert_eq!(f.dst, Some("255.255.255.255".parse().unwrap()));
     assert_eq!(
         (f.src_port, f.dst_port, f.protocol),
