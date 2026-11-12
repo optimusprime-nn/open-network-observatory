@@ -961,20 +961,35 @@ async function traffic() {
 
 // ---------- Exporters ----------
 async function exporters() {
-  const box = h('div'), stats = h('div');
+  const box = h('div'), stats = h('div'), howTo = h('div');
+  // Instructions with the port (and, for a loopback listener, the address)
+  // the collector really listens on.
+  let shownFor = null;
+  const renderHowTo = (listen) => {
+    if (listen === shownFor) return;
+    shownFor = listen;
+    const m = /^[?(.*?)]?:(d+)$/.exec(listen || '');
+    const host = m ? m[1] : '', port = m ? m[2] : '2055';
+    const local = host === '127.0.0.1' || host === '::1';
+    const dest = local ? `${host}:${port}` : `<this server>:${port}`;
+    howTo.replaceChildren(
+      h('p', {}, local
+        ? `ONO listens on ${dest} (this machine only): exporters on this machine send there. To receive from other devices, set the NetFlow listen address to a LAN address or 0.0.0.0.`
+        : `Configure routers, firewalls or switches to export flows to this server on UDP port ${port}. ONO decodes NetFlow v5 and v9, IPFIX and sFlow v5 (sFlow: the sFlow port, 6343 by default).`),
+      h('ul', {},
+        h('li', {}, `OPNsense: Reporting → NetFlow, add destination ${local ? dest : '<this server>:' + port} (v9 or v5). Keep Insight's own 127.0.0.1:2055.`),
+        h('li', {}, `pfSense: install softflowd, version 9, host = this server, port ${port}.`),
+        h('li', {}, `Cisco IOS: flow exporter → destination <ip>, transport udp ${port}, export-protocol netflow-v9 (or ipfix).`),
+        h('li', {}, `MikroTik: IP → Traffic Flow, version 9 or IPFIX, target <ip>:${port}.`),
+        h('li', {}, `Linux: softflowd -i eth0 -n <ip>:${port} -v 9.`)),
+      h('p', { class: 'muted' }, `Windows: allow inbound UDP ${port} in Windows Defender Firewall for remote exporters. Test locally with: ono generate ${local ? dest : '127.0.0.1:' + port}`));
+  };
   view.append(h('div', { class: 'card' }, h('h2', {}, 'Exporters'), box), h('div', { style: { height: '16px' } }),
     h('div', { class: 'card' }, h('h2', {}, 'Collector health'), stats), h('div', { style: { height: '16px' } }),
-    h('div', { class: 'card' }, h('h2', {}, 'Sending flows to ONO'),
-      h('p', {}, 'Configure routers, firewalls or switches to export NetFlow v9 to this server on UDP port 2055 (or the [netflow] listen port).'),
-      h('ul', {},
-        h('li', {}, 'OPNsense: Reporting → NetFlow, set the destination to this host:2055, version v9.'),
-        h('li', {}, 'pfSense: install softflowd, version 9, host = this server.'),
-        h('li', {}, 'Cisco IOS: flow exporter → destination <ip>, transport udp 2055, export-protocol netflow-v9.'),
-        h('li', {}, 'MikroTik: IP → Traffic Flow, version 9, target <ip>:2055.'),
-        h('li', {}, 'Linux: softflowd -i eth0 -n <ip>:2055 -v 9.')),
-      h('p', { class: 'muted' }, 'Windows: allow inbound UDP 2055 in Windows Defender Firewall for remote exporters. Test locally with: ono generate 127.0.0.1:2055')));
+    h('div', { class: 'card' }, h('h2', {}, 'Sending flows to ONO'), howTo));
   every(10000, async () => {
     const [rows, s] = await Promise.all([api('/exporters'), api('/stats')]);
+    renderHowTo(s.netflow?.listen);
     box.replaceChildren(rows.length ? h('table', {}, h('thead', {}, h('tr', {}, ['Exporter', 'Protocol', 'Source ID', 'Last packet', 'Packets', 'Flows', 'Missing', 'Restarts', 'Rejected', 'No template', 'Sampling'].map((t, i) => h('th', { class: i > 3 ? 'num' : '' }, t)))),
       h('tbody', {}, rows.map((e) => h('tr', {}, h('td', {}, endpoint(e.ip, e.label)), h('td', {}, e.protocol || '–'), h('td', {}, e.source_id), h('td', {}, ago(e.last_seen)),
         h('td', { class: 'num' }, num(e.packets)), h('td', { class: 'num' }, num(e.flows)),
