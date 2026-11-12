@@ -159,7 +159,7 @@
         <!-- [storage]; path is fixed to /var/db/ono/ono.db by the template -->
         <storage>
             <raw_retention_hours type="IntegerField">
-                <Default>48</Default>
+                <Default>24</Default>
                 <Required>Y</Required>
                 <MinimumValue>1</MinimumValue>
                 <MaximumValue>8760</MaximumValue>
@@ -173,7 +173,7 @@
                 <ValidationMessage>Rollup retention must be between 1 and 3650 days.</ValidationMessage>
             </aggregate_retention_days>
             <max_db_mb type="IntegerField">
-                <Default>2048</Default>
+                <Default>256</Default>
                 <Required>Y</Required>
                 <MinimumValue>16</MinimumValue>
                 <MaximumValue>1048576</MaximumValue>

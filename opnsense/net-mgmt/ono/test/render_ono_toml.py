@@ -139,6 +139,12 @@ def main():
     expected["traps"]["listen"] = "127.0.0.1:10162"
     expected["server"]["frame_ancestors"] = ["https:"]
     expected["storage"]["path"] = "/var/db/ono/ono.db"
+    # Firewall-sized defaults (docs/OPNSENSE_FREEBSD.md).
+    expected["storage"]["raw_retention_hours"] = 24
+    expected["storage"]["max_db_mb"] = 256
+    expected["discovery"]["workers"] = 16
+    expected["discovery"]["max_hosts"] = 1024
+    expected["discovery"]["identify"] = False
     for section, table in doc.items():
         for key, value in table.items():
             if value != expected[section][key]:
