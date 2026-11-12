@@ -1,11 +1,16 @@
-Open Network Observatory (ONO) is a network discovery and NetFlow v9
-monitoring suite written in Rust: a NetFlow collector, active discovery with
-SNMP enrichment, and a web dashboard/API in a single "ono" binary.
+Open Network Observatory (ONO) is a network map, flow and monitoring suite
+written in Rust: a NetFlow v5/v9, IPFIX and sFlow collector, discovery with SNMP
+(IPv4 and IPv6), monitoring and alerts, configuration backups, and a web
+dashboard/API in a single "ono" binary.
 
 This plugin adds settings, service control and a status/dashboard page to
 OPNsense. The "ono" binary, its rc.d script and the "ono" service account come
 from the separate "ono" package (packaging/freebsd/build-pkg.sh in the ONO
 repository), which must be installed first.
+
+Installed with pkg add rather than from a repository, OPNsense lists the plugin
+as "misconfigured" until it is registered:
+/usr/local/opnsense/scripts/firmware/register.php install os-ono
 
 Not tested on an OPNsense appliance yet; see docs/OPNSENSE_FREEBSD.md.
 
@@ -13,6 +18,11 @@ WWW: https://github.com/optimusprime-nn/open-network-observatory
 
 Changelog
 ---------
+
+0.1_1
+
+* Package description lists the protocols ONO decodes (NetFlow v5/v9,
+  IPFIX, sFlow); FreeBSD 14 and 15 builds
 
 0.1
 

@@ -71,7 +71,12 @@ two packages to the firewall and compare their `sha256` with `SHA256SUMS`.
 # on the firewall, as root (console or SSH); N = 14 or 15
 pkg add ./ono-<version>-freebsdN.pkg
 pkg add ./os-ono-<version>-freebsdN.pkg
+# register the plugin, or System > Firmware > Plugins shows it as "misconfigured"
+/usr/local/opnsense/scripts/firmware/register.php install os-ono
 ```
+
+To move to a newer release, use `pkg add -f` with the new files (the same order),
+then Apply in the plugin's Settings.
 
 Packages added this way are not from a configured repository: OPNsense firmware
 updates will not update them, and `pkg add` does not verify a signature. Remove
