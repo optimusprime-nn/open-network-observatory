@@ -485,3 +485,53 @@ fn mutation_fuzz_never_panics_or_leaks_state() {
         }
     }
 }
+
+/// OPNsense (seen on a test firewall): one NetFlow v9 export per interface,
+/// all through one socket with source ID 0 and one uptime clock, so two
+/// sequence runs interleave (LAN 0x0ffb.., WAN 0x0623..). Each sends its
+/// template once. Every flow decodes; no restart drops the templates.
+#[test]
+fn interleaved_exports_under_one_source_id_keep_their_templates() {
+    let mut d = Decoder::default();
+    let up = 0x344d_c928u32;
+    let lan = |seq: u32, up: u32, with_template: bool| {
+        let b = PacketBuilder::new(seq, 0).uptime(up);
+        let b = if with_template { b.template(256, T) } else { b };
+        b.data(256, &[rec([192, 168, 2, 70], 100)]).build()
+    };
+    let wan = |seq: u32, up: u32, with_template: bool| {
+        let b = PacketBuilder::new(seq, 0).uptime(up);
+        let b = if with_template { b.template(256, T) } else { b };
+        b.data(256, &[rec([76, 88, 144, 158], 200)]).build()
+    };
+    let packets = [
+        lan(0x0ffb, up, true),
+        lan(0x0ffc, up, false),
+        wan(0x0623, up, true),
+        lan(0x0ffd, up + 1000, false),
+        wan(0x0624, up + 1000, false),
+        lan(0x0ffe, up + 1000, false),
+        wan(0x0625, up + 2000, false),
+        lan(0x0fff, up + 2000, false),
+        lan(0x1001, up + 2000, false), // 0x1000 lost
+        wan(0x0626, up + 3000, false),
+    ];
+    let mut flows = 0;
+    for p in &packets {
+        flows += d.decode(exporter(), p).unwrap().flows.len();
+    }
+    assert_eq!(flows, packets.len());
+    let s = d.stats();
+    assert_eq!(s.exporter_restarts, 0);
+    assert_eq!(s.unknown_template_flowsets, 0);
+    assert_eq!((s.sequence_gaps, s.sequence_missing), (1, 1));
+    // A real reboot (uptime back near zero) still drops the templates.
+    let reboot = PacketBuilder::new(1, 0)
+        .uptime(5_000)
+        .data(256, &[rec([192, 168, 2, 70], 100)])
+        .build();
+    let out = d.decode(exporter(), &reboot).unwrap();
+    assert_eq!(out.sequence, SequenceStatus::Restart);
+    assert!(out.flows.is_empty());
+    assert_eq!(out.unknown_template_flowsets, 1);
+}
