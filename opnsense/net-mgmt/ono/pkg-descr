@@ -11,6 +11,8 @@ repository), which must be installed first.
 Installed with pkg add rather than from a repository, OPNsense lists the plugin
 as "misconfigured" until it is registered:
 /usr/local/opnsense/scripts/firmware/register.php install os-ono
+It is then listed as "orphaned" (not from a configured repository), which is
+expected: firmware updates do not update it; install new releases by hand.
 
 Not tested on an OPNsense appliance yet; see docs/OPNSENSE_FREEBSD.md.
 
