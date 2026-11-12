@@ -118,6 +118,12 @@ package still has to be installed separately.
    The port is 2056, not 2055, because OPNsense's own collector for Reporting >
    Insight (`flowd`) already listens on `127.0.0.1:2055`; ONO then reports
    "Address already in use" (seen on the test firewall).
+   Storage and discovery are also sized for a firewall rather than a server: a
+   256 MB database budget and 24 hours of raw flows (instead of 2048 MB and 48 h),
+   and discovery with 16 parallel probes, at most 1,024 hosts per sweep and no
+   multicast fingerprinting or banner grabs (`identify` off). These defaults only
+   apply to a fresh install: a firewall that already saved settings keeps its
+   values, so check Storage after upgrading the plugin.
 3. **Discovery** is off by default in the plugin (unlike `docs/CONFIG.md`). With
    *Networks* empty, turning it on means "auto-detect attached subnets" (IPv4, and global or
    unique-local IPv6 prefixes). On a firewall that includes the WAN subnet. Enter your internal networks explicitly before
