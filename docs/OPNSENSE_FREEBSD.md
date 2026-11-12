@@ -75,6 +75,11 @@ pkg add ./os-ono-<version>-freebsdN.pkg
 /usr/local/opnsense/scripts/firmware/register.php install os-ono
 ```
 
+Once registered, System > Firmware > Plugins lists it as "orphaned" from an
+"unknown-repository". That is expected for a package installed by hand: it is
+installed and registered, but no configured repository offers it, so firmware
+updates leave it alone.
+
 To move to a newer release, use `pkg add -f` with the new files (the same order),
 then Apply in the plugin's Settings.
 
