@@ -101,7 +101,42 @@ ono_prestart()
 		chgrp "${ono_runas}" "${ono_config}" && chmod g+r,o-rwx "${ono_config}" || return 1
 	fi
 
+	ono_tls_cert || return 1
 	ono_configtest || return 1
+}
+
+# With [server] tls = true and no cert/key configured, ono uses a
+# self-signed certificate next to its config. The config directory is
+# root-owned and only readable by the ono group, so the daemon cannot create
+# it there itself: create it here, as root, readable by the ono group.
+ono_tls_cert()
+{
+	[ -f "${ono_config}" ] || return 0
+	grep -Eq '^[[:space:]]*tls[[:space:]]*=[[:space:]]*true' "${ono_config}" || return 0
+	if grep -Eq '^[[:space:]]*(cert|key)[[:space:]]*=[[:space:]]*"[^"]' "${ono_config}"; then
+		return 0
+	fi
+	_dir=$(dirname "${ono_config}")
+	_cert="${_dir}/ono-tls-cert.pem"
+	_key="${_dir}/ono-tls-key.pem"
+	if [ ! -s "${_cert}" ] || [ ! -s "${_key}" ]; then
+		_host=$(hostname)
+		_old=$(umask)
+		umask 077
+		/usr/bin/openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
+		    -nodes -days 3650 -subj "/CN=${_host}" \
+		    -addext "subjectAltName=DNS:localhost,DNS:${_host},IP:127.0.0.1" \
+		    -keyout "${_key}" -out "${_cert}" >/dev/null 2>&1
+		_rc=$?
+		umask "${_old}"
+		if [ "${_rc}" -ne 0 ]; then
+			warn "could not create the self-signed certificate ${_cert}"
+			return 1
+		fi
+		echo "Created self-signed TLS certificate ${_cert}."
+	fi
+	chown root:"${ono_runas}" "${_cert}" "${_key}" &&
+	    chmod 0644 "${_cert}" && chmod 0640 "${_key}"
 }
 
 ono_poststop()

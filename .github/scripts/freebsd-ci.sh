@@ -90,6 +90,20 @@ if [ "$have_ono" = 1 ]; then
   fetch -qo - http://127.0.0.1:8787/api/v1/health
   echo
   service ono stop
+  # HTTPS with a generated certificate (the OPNsense plugin's default): the
+  # rc script creates it as root, since the daemon cannot write the config
+  # directory.
+  conf=/usr/local/etc/ono/ono.toml
+  awk '{ print } /^\[server\]/ { print "tls = true" }' "$conf" > "$conf.new"
+  mv "$conf.new" "$conf"
+  service ono start
+  sleep 5
+  service ono status
+  ls -l /usr/local/etc/ono/
+  test "$(stat -f '%Su:%Sg %Lp' /usr/local/etc/ono/ono-tls-key.pem)" = "root:ono 640"
+  fetch --no-verify-peer -qo - https://127.0.0.1:8787/api/v1/health
+  echo
+  service ono stop
   pkg delete -y ono
 else
   echo "Skipping ono .pkg: no ono binary."

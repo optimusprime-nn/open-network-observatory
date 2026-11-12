@@ -29,7 +29,7 @@
         <id>ono.general.tls</id>
         <label>HTTPS</label>
         <type>checkbox</type>
-        <help>Serve the ONO web UI over HTTPS with a self-signed certificate generated in /usr/local/etc/ono (replace ono-tls-cert.pem / ono-tls-key.pem with your own if you like). Needed to embed the UI in this HTTPS web GUI and to keep the token private on the network.</help>
+        <help>Serve the ONO web UI over HTTPS with a self-signed certificate that the service creates (as root) in /usr/local/etc/ono at its first start (replace ono-tls-cert.pem / ono-tls-key.pem with your own if you like). Needed to embed the UI in this HTTPS web GUI and to keep the token private on the network.</help>
     </field>
     <field>
         <id>ono.general.token</id>

@@ -1321,7 +1321,7 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
 name = "ono"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "argon2",
  "axum",
@@ -1359,7 +1359,7 @@ dependencies = [
 
 [[package]]
 name = "ono-bench"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "clap",
  "libc",
@@ -1375,11 +1375,11 @@ dependencies = [
 
 [[package]]
 name = "ono-core"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "ono-identify"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ono-core",
  "socket2",
@@ -1387,7 +1387,7 @@ dependencies = [
 
 [[package]]
 name = "ono-snmp"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "aes",
  "cbc",
@@ -1401,7 +1401,7 @@ dependencies = [
 
 [[package]]
 name = "ono-store"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ono-core",
  "rusqlite",
