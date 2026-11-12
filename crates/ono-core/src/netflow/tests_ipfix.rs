@@ -552,13 +552,15 @@ fn padding_rules() {
         .decode(exporter(), &IpfixBuilder::new(0, 1).raw(&ok).build())
         .unwrap();
     assert_eq!(out.flows.len(), 1);
-    let mut bad = vec![1, 0, 0, 14];
-    bad.extend(rec([1, 1, 1, 1], 1));
-    bad.extend([0, 7]);
-    assert!(matches!(
-        d.decode(exporter(), &IpfixBuilder::new(1, 1).raw(&bad).build()),
-        Err(DecodeError::InvalidPadding { .. })
-    ));
+    // Non-zero padding: accepted (RFC 7011 asks only the exporter to zero
+    // it), counted.
+    let mut odd = vec![1, 0, 0, 14];
+    odd.extend(rec([1, 1, 1, 1], 1));
+    odd.extend([0, 7]);
+    let out = d
+        .decode(exporter(), &IpfixBuilder::new(1, 1).raw(&odd).build())
+        .unwrap();
+    assert_eq!((out.flows.len(), out.nonzero_padding), (1, 1));
 }
 
 #[test]

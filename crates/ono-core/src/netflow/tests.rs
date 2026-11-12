@@ -264,22 +264,23 @@ fn padding_rules() {
             .len(),
         1
     );
-    // Non-zero trailing bytes: rejected.
-    let mut bad = vec![1, 0, 0, 14];
-    bad.extend(rec([1, 1, 1, 1], 1));
-    bad.extend([0, 7]);
-    assert!(
-        d.decode(exporter(), &PacketBuilder::new(3, 0).raw(&bad).build())
-            .is_err()
-    );
-    // Seven bytes of trailing zeros exceed 32-bit alignment: rejected.
+    // Non-zero trailing bytes (MikroTik sends leftovers): accepted, counted.
+    let mut odd = vec![1, 0, 0, 14];
+    odd.extend(rec([1, 1, 1, 1], 1));
+    odd.extend([0, 7]);
+    let out = d
+        .decode(exporter(), &PacketBuilder::new(3, 0).raw(&odd).build())
+        .unwrap();
+    assert_eq!((out.flows.len(), out.nonzero_padding), (1, 1));
+    // Anything shorter than a record is padding: seven zero bytes too.
     let mut long = vec![1, 0, 0, 19];
     long.extend(rec([1, 1, 1, 1], 1));
     long.extend([0; 7]);
-    assert!(
-        d.decode(exporter(), &PacketBuilder::new(4, 0).raw(&long).build())
-            .is_err()
-    );
+    let out = d
+        .decode(exporter(), &PacketBuilder::new(4, 0).raw(&long).build())
+        .unwrap();
+    assert_eq!((out.flows.len(), out.nonzero_padding), (1, 0));
+    assert_eq!(d.stats().nonzero_padding, 1);
 }
 
 #[test]
@@ -484,4 +485,100 @@ fn mutation_fuzz_never_panics_or_leaks_state() {
             }
         }
     }
+}
+
+/// OPNsense (seen on a test firewall): one NetFlow v9 export per interface,
+/// all through one socket with source ID 0 and one uptime clock, so two
+/// sequence runs interleave (LAN 0x0ffb.., WAN 0x0623..). Each sends its
+/// template once. Every flow decodes; no restart drops the templates.
+#[test]
+fn interleaved_exports_under_one_source_id_keep_their_templates() {
+    let mut d = Decoder::default();
+    let up = 0x344d_c928u32;
+    let lan = |seq: u32, up: u32, with_template: bool| {
+        let b = PacketBuilder::new(seq, 0).uptime(up);
+        let b = if with_template { b.template(256, T) } else { b };
+        b.data(256, &[rec([192, 168, 2, 70], 100)]).build()
+    };
+    let wan = |seq: u32, up: u32, with_template: bool| {
+        let b = PacketBuilder::new(seq, 0).uptime(up);
+        let b = if with_template { b.template(256, T) } else { b };
+        b.data(256, &[rec([76, 88, 144, 158], 200)]).build()
+    };
+    let packets = [
+        lan(0x0ffb, up, true),
+        lan(0x0ffc, up, false),
+        wan(0x0623, up, true),
+        lan(0x0ffd, up + 1000, false),
+        wan(0x0624, up + 1000, false),
+        lan(0x0ffe, up + 1000, false),
+        wan(0x0625, up + 2000, false),
+        lan(0x0fff, up + 2000, false),
+        lan(0x1001, up + 2000, false), // 0x1000 lost
+        wan(0x0626, up + 3000, false),
+    ];
+    let mut flows = 0;
+    for p in &packets {
+        flows += d.decode(exporter(), p).unwrap().flows.len();
+    }
+    assert_eq!(flows, packets.len());
+    let s = d.stats();
+    assert_eq!(s.exporter_restarts, 0);
+    assert_eq!(s.unknown_template_flowsets, 0);
+    assert_eq!((s.sequence_gaps, s.sequence_missing), (1, 1));
+    // A real reboot (uptime back near zero) still drops the templates.
+    let reboot = PacketBuilder::new(1, 0)
+        .uptime(5_000)
+        .data(256, &[rec([192, 168, 2, 70], 100)])
+        .build();
+    let out = d.decode(exporter(), &reboot).unwrap();
+    assert_eq!(out.sequence, SequenceStatus::Restart);
+    assert!(out.flows.is_empty());
+    assert_eq!(out.unknown_template_flowsets, 1);
+}
+
+fn hex(s: &str) -> Vec<u8> {
+    let s: String = s.split_whitespace().collect();
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+        .collect()
+}
+
+/// A MikroTik RouterOS NetFlow v9 export, captured from a test network: its
+/// templates (256 for IPv4, 94-byte records; 257 for IPv6), then a data
+/// FlowSet of one record and two padding bytes holding leftovers (0x0662)
+/// instead of zeros. Rejecting that padding hid two of three MikroTiks.
+#[test]
+fn mikrotik_export_with_nonzero_padding_decodes() {
+    let templates = hex(
+        "0009 0002 2294 eeaa 6af5 8b10 0000 00e7 0000 0000 0000 00d8 0100 001a 0015 0004 \
+         0016 0004 0002 0008 0001 0008 000a 0004 000e 0004 0008 0004 000c 0004 0004 0001 \
+         0005 0001 0007 0002 000b 0002 000f 0004 000d 0001 0009 0001 0006 0001 0022 0004 \
+         0023 0001 0050 0006 0038 0006 0039 0006 0051 0006 00e1 0004 00e2 0004 00e3 0002 \
+         00e4 0002 0101 0019 003c 0001 001b 0010 001d 0001 000a 0004 001c 0010 001e 0001 \
+         000e 0004 003e 0010 0004 0001 0006 0001 0022 0004 0023 0001 0005 0001 0007 0002 \
+         000b 0002 001f 0004 0040 0004 0015 0004 0016 0004 0001 0008 0002 0008 0050 0006 \
+         0038 0006 0039 0006 0051 0006",
+    );
+    let data = hex(
+        "0009 0001 2294 f2b0 6af5 8b11 0000 00e8 0000 0000 0100 0064 2294 b386 2294 b386 \
+         0000 0000 0000 0001 0000 0000 0000 0048 0000 0009 0000 0000 c0a8 02b9 ffff ffff \
+         1100 ffe2 ffe2 0000 0000 0000 0000 0000 0001 ffff ffff ffff 04f4 1c04 e52a 7c87 \
+         ce31 ab64 0000 0000 0000 c0a8 02b9 ffff ffff 0000 ffe2 0662",
+    );
+    let from: SocketAddr = "192.168.2.102:2057".parse().unwrap();
+    let mut d = Decoder::default();
+    assert_eq!(d.decode(from, &templates).unwrap().templates_learned, 2);
+    let out = d.decode(from, &data).unwrap();
+    assert_eq!(out.flows.len(), 1);
+    assert_eq!(out.nonzero_padding, 1);
+    let f = &out.flows[0];
+    assert_eq!(f.src, Some("192.168.2.185".parse().unwrap()));
+    assert_eq!(f.dst, Some("255.255.255.255".parse().unwrap()));
+    assert_eq!(
+        (f.src_port, f.dst_port, f.protocol),
+        (Some(65506), Some(65506), Some(17))
+    );
+    assert_eq!((f.bytes, f.packets), (Some(72), Some(1)));
 }
