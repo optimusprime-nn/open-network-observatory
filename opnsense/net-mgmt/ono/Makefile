@@ -1,6 +1,7 @@
 PLUGIN_NAME=		ono
 PLUGIN_VERSION=		0.1
-PLUGIN_COMMENT=		Open Network Observatory discovery and NetFlow v9 monitoring
+PLUGIN_REVISION=	1
+PLUGIN_COMMENT=		Open Network Observatory network map, flow and monitoring suite
 PLUGIN_DEPENDS=
 PLUGIN_MAINTAINER=	optimusprimeums@gmail.com
 PLUGIN_WWW=		https://github.com/optimusprime-nn/open-network-observatory
