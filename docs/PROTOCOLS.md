@@ -89,7 +89,10 @@ short datagram and trailing bytes are all rejected.
   equal to the Set ID (2 or 3) withdraws every data template or every options template of the
   domain. Withdrawals and redefinitions apply in message order, within the message too.
   Withdrawing a reserved ID (1 to 255, other than the Set ID) is rejected.
-- Padding (section 3.3.1): trailing bytes shorter than the minimum record length must be zero.
+- Padding (section 3.3.1, and NetFlow v9 alike): trailing bytes shorter than the minimum record
+  length (or than a template header, in template sets) are padding. Only the exporter is asked
+  to zero them; some (MikroTik RouterOS) send leftover bytes, so the content is not checked,
+  and FlowSets ending in non-zero padding are counted in `DecoderStats::nonzero_padding`.
   When records are shorter than 4 bytes, or contain only variable-length fields, zero padding
   looks like empty records and is decoded as records. This is the same ambiguity v9 has.
 
