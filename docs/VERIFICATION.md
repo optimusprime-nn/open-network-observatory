@@ -323,3 +323,19 @@ Tag `v0.1.0` on `main` d33d34d; release workflow run 42430528078 (linux, notices
 | --- | --- |
 | Assets | Windows installer and zip, Linux tarball, FreeBSD `ono-0.1.0.pkg`, OPNsense `os-ono-0.1.pkg` and plugin source, third-party notices, SHA256SUMS |
 | Provenance | The FreeBSD/OPNsense files the publish job attached did not match the FreeBSD run for the tag (42430528085, same commit): they were left in the runner's workspace by an earlier FreeBSD build, and the publish job (no checkout) uploaded everything in `dist`. They were replaced with that run's artifact and SHA256SUMS corrected; every asset was downloaded again and passed `sha256sum -c`. Fixed for later releases: the publish job starts from an empty `dist`, and the release workflow builds the FreeBSD packages in its own run |
+
+## First appliance test, OPNsense on FreeBSD 15.1 (November 11-12, 2026)
+
+v0.1.0 on the user's OPNsense test firewall (FreeBSD 15.1-RELEASE-p6 amd64), with the FreeBSD 15.1 packages from CI, and three MikroTik RouterOS exporters on the LAN. Fixed for v0.1.1 from what it showed.
+
+| Found | Fix |
+| --- | --- |
+| The v0.1.0 packages are built on FreeBSD 14 | CI builds and packages on 14.3 and 15.1; packages are named `-freebsd14` / `-freebsd15` (#25) |
+| `pkg add` of the plugin lists it as "misconfigured", then (registered) "orphaned" | Documented: register with `firmware/register.php install os-ono`; "orphaned" is expected for a package installed by hand (#26) |
+| With HTTPS on (the plugin's default) the service showed running but nothing answered: the daemon could not write its certificate in the root-owned config directory and was restarted every few seconds | The rc script creates the certificate as root (root:ono, key 0640); FreeBSD CI starts with HTTPS on and fetches `/api/v1/health` over HTTPS (#26) |
+| NetFlow on `127.0.0.1:2055`: "Address already in use", held by OPNsense's Insight collector (flowd) | Plugin default 2056; help and guide say to add it as another destination (#26) |
+| ONO's own Settings page failed to save with "Permission denied" (the plugin generates the file) | The page is read-only with a notice naming the plugin; PUT refuses with 409 (#26) |
+| The Exporters page always said UDP 2055 and NetFlow v9 | It shows the real listen address and the protocols ONO decodes (#26) |
+| OPNsense's own export: hundreds of restarts, most datagrams without a template, millions "missing" | One export per interface through one socket, same source ID, interleaved sequence runs; up to 8 runs are followed and a restart needs uptime to go back over 10 s (#27) |
+| Only one of three MikroTiks appeared, with many rejected | MikroTik pads FlowSets with leftover bytes; padding content is no longer checked, only counted (#27) |
+| Not yet verified on the appliance | v0.1.1 itself: HTTPS start, port 2056, all three MikroTiks listed, restarts no longer counted for OPNsense's export |
