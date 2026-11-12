@@ -86,6 +86,57 @@ struct Counters {
     not_allowed: AtomicU64,
     recv_errors: AtomicU64,
     dequeued: AtomicU64,
+    /// Senders whose datagrams were dropped, by address (bounded).
+    dropped: Mutex<std::collections::HashMap<IpAddr, DroppedSender>>,
+}
+
+/// Most senders kept in [`Collector::dropped_senders`]; the one dropped
+/// longest ago makes room.
+pub const MAX_DROPPED_SENDERS: usize = 64;
+
+/// A sender whose datagrams the collector dropped, and why. An exporter
+/// whose every datagram is dropped never reaches the store, so this is the
+/// only place it shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DroppedSender {
+    pub ip: IpAddr,
+    /// Not in the allow list.
+    pub not_allowed: u64,
+    /// Accepted but not decodable.
+    pub undecodable: u64,
+    /// The newest decode error.
+    pub last_error: Option<String>,
+    /// When the newest one was dropped.
+    pub last: SystemTime,
+}
+
+impl Counters {
+    fn record_drop(&self, ip: IpAddr, error: Option<String>) {
+        let Ok(mut map) = self.dropped.lock() else {
+            return;
+        };
+        if !map.contains_key(&ip)
+            && map.len() >= MAX_DROPPED_SENDERS
+            && let Some(oldest) = map.values().min_by_key(|d| d.last).map(|d| d.ip)
+        {
+            map.remove(&oldest);
+        }
+        let d = map.entry(ip).or_insert(DroppedSender {
+            ip,
+            not_allowed: 0,
+            undecodable: 0,
+            last_error: None,
+            last: SystemTime::now(),
+        });
+        d.last = SystemTime::now();
+        match error {
+            None => d.not_allowed += 1,
+            Some(e) => {
+                d.undecodable += 1;
+                d.last_error = Some(e);
+            }
+        }
+    }
 }
 
 /// Point-in-time collector counters.
@@ -146,6 +197,7 @@ fn spawn_receiver(
                 counters.bytes.fetch_add(n as u64, Ordering::Relaxed);
                 if !allow.is_empty() && !allow.contains(&from.ip()) {
                     counters.not_allowed.fetch_add(1, Ordering::Relaxed);
+                    counters.record_drop(from.ip(), None);
                     continue;
                 }
                 match tx.try_send((SystemTime::now(), from, buf[..n].to_vec())) {
@@ -229,11 +281,14 @@ impl Collector {
                     for (received, exporter, datagram) in rx {
                         let event = match decoder.decode(exporter, &datagram) {
                             Ok(packet) => Event::Packet { received, packet },
-                            Err(error) => Event::Rejected {
-                                received,
-                                exporter,
-                                error,
-                            },
+                            Err(error) => {
+                                counters.record_drop(exporter.ip(), Some(error.to_string()));
+                                Event::Rejected {
+                                    received,
+                                    exporter,
+                                    error,
+                                }
+                            }
                         };
                         counters.dequeued.fetch_add(1, Ordering::Relaxed);
                         if let Ok(mut s) = decoder_stats.lock() {
@@ -304,6 +359,19 @@ impl Collector {
             queue_depth: received.saturating_sub(dropped).saturating_sub(dequeued),
             decoder: self.decoder_stats.lock().map(|s| *s).unwrap_or_default(),
         }
+    }
+
+    /// Senders whose datagrams were dropped (not allowed or undecodable),
+    /// most recent first.
+    pub fn dropped_senders(&self) -> Vec<DroppedSender> {
+        let mut list: Vec<DroppedSender> = self
+            .counters
+            .dropped
+            .lock()
+            .map(|m| m.values().cloned().collect())
+            .unwrap_or_default();
+        list.sort_by(|a, b| b.last.cmp(&a.last));
+        list
     }
 
     /// Stop receiving, decode everything already queued, and join.
@@ -517,9 +585,51 @@ mod tests {
         while collector.stats().not_allowed < 1 && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(10));
         }
+        let dropped = collector.dropped_senders();
         let stats = collector.stop();
         assert_eq!(stats.not_allowed, 1);
         assert_eq!(stats.decoder.packets, 0);
+        // The refused sender is listed with the reason.
+        assert_eq!(dropped.len(), 1);
+        assert_eq!(dropped[0].ip, "127.0.0.1".parse::<IpAddr>().unwrap());
+        assert_eq!((dropped[0].not_allowed, dropped[0].undecodable), (1, 0));
+    }
+
+    #[test]
+    fn undecodable_senders_are_listed_with_the_error() {
+        let collector = Collector::start(config(), |_| {}).unwrap();
+        let tx = UdpSocket::bind("127.0.0.1:0").unwrap();
+        // NetFlow v9 header claiming a FlowSet longer than the datagram.
+        let mut bad = PacketBuilder::new(1, 0).build();
+        bad.extend([1, 0, 0, 200]);
+        tx.send_to(&bad, collector.local_addr()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while collector.dropped_senders().is_empty() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        let dropped = collector.dropped_senders();
+        collector.stop();
+        assert_eq!(dropped.len(), 1);
+        assert_eq!((dropped[0].not_allowed, dropped[0].undecodable), (0, 1));
+        assert!(
+            dropped[0]
+                .last_error
+                .as_deref()
+                .is_some_and(|e| !e.is_empty()),
+            "{dropped:?}"
+        );
+    }
+
+    #[test]
+    fn dropped_senders_are_bounded() {
+        let c = Counters::default();
+        for i in 0..(MAX_DROPPED_SENDERS as u32 + 10) {
+            c.record_drop(
+                IpAddr::from(std::net::Ipv4Addr::from(0x0a00_0000 + i)),
+                None,
+            );
+        }
+        assert_eq!(c.dropped.lock().unwrap().len(), MAX_DROPPED_SENDERS);
     }
 
     #[test]
