@@ -132,7 +132,7 @@ def main():
     errors += check_keys(doc, ref, "defaults")
     expected = copy.deepcopy(ref)
     expected["server"]["listen"] = "127.0.0.1:8787"
-    expected["netflow"]["listen"] = "127.0.0.1:2055"
+    expected["netflow"]["listen"] = "127.0.0.1:2056"
     expected["discovery"]["enabled"] = False
     expected["server"]["tls"] = True
     expected["syslog"]["listen"] = "127.0.0.1:5514"
@@ -165,7 +165,7 @@ def main():
     want = {
         ("server", "listen"): "[::1]:9000",
         ("server", "token"): "abc/def+ghi=jkl_mno-pqr~",
-        ("netflow", "listen"): "0.0.0.0:2055",
+        ("netflow", "listen"): "0.0.0.0:2056",
         ("netflow", "allow"): ["192.0.2.1", "2001:db8::1"],
         ("netflow", "enabled"): False,
         ("discovery", "networks"): ["192.168.1.0/24", "10.0.0.0/8"],

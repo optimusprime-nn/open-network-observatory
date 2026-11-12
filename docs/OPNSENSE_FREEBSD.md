@@ -113,15 +113,18 @@ package still has to be installed separately.
    restarts the service; the rc script refuses to start if `ono check-config`
    rejects the file. Do not edit `ono.toml` by hand on OPNsense.
 2. Defaults match `docs/CONFIG.md` except two listen addresses: the dashboard
-   listens on `127.0.0.1:8787` and the NetFlow collector on `127.0.0.1:2055`, so
+   listens on `127.0.0.1:8787` and the NetFlow collector on `127.0.0.1:2056`, so
    nothing is exposed until you change it. The service itself starts disabled.
-3. **Discovery** is enabled by default (as in `docs/CONFIG.md`) with *Networks*
-   empty, which means "auto-detect attached subnets" (IPv4, and global or
+   The port is 2056, not 2055, because OPNsense's own collector for Reporting >
+   Insight (`flowd`) already listens on `127.0.0.1:2055`; ONO then reports
+   "Address already in use" (seen on the test firewall).
+3. **Discovery** is off by default in the plugin (unlike `docs/CONFIG.md`). With
+   *Networks* empty, turning it on means "auto-detect attached subnets" (IPv4, and global or
    unique-local IPv6 prefixes). On a firewall that includes the WAN subnet. Enter your internal networks explicitly before
-   enabling the service.
+   enabling it.
 4. **Local NetFlow export**: OPNsense's NetFlow exporter (Reporting > NetFlow;
    System > Reporting > NetFlow on older releases) is based on `ng_netflow`. Add
-   `127.0.0.1:2055` as a destination. ONO decodes NetFlow v5 and v9, IPFIX and
+   `127.0.0.1:2056` as another destination (Insight keeps `127.0.0.1:2055`). ONO decodes NetFlow v5 and v9, IPFIX and
    sFlow v5 (see `docs/PROTOCOLS.md`), so either version the exporter offers
    works; v9 carries more fields. The Exporters page of the ONO dashboard shows
    what arrives and which protocol it is. Do not reuse a port another local
@@ -214,7 +217,7 @@ unverified.
   Dashboard pages, model validation messages, configd actions, template
   generation by the real configd engine, file permissions produced by it,
   service widgets, the log view, HA sync, upgrade and uninstall.
-- What OPNsense's NetFlow exporter sends to `127.0.0.1:2055` and whether ONO
+- What OPNsense's NetFlow exporter sends to `127.0.0.1:2056` and whether ONO
   decodes it (the decoders are tested with synthetic packets only).
 - The real `ono` daemon under the rc script beyond a start, a health request and
   a stop: long runs, restart after a crash, resource use on a firewall.

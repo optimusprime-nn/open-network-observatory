@@ -9,13 +9,13 @@
         <id>ono.netflow.listen_address</id>
         <label>Listen address</label>
         <type>text</type>
-        <help>The default 127.0.0.1 accepts flows exported by this firewall itself: under Reporting &gt; NetFlow, add 127.0.0.1:2055 as a destination and select version 9 (check which versions your OPNsense release offers; ONO decodes NetFlow v9 only). Use a LAN address or 0.0.0.0 to receive from other exporters, together with an allow list and a firewall rule for UDP to this port.</help>
+        <help>The default 127.0.0.1 accepts flows exported by this firewall itself: under Reporting &gt; NetFlow, add 127.0.0.1:2056 as a destination (ONO decodes NetFlow v5 and v9, IPFIX and sFlow; either version works). Insight keeps its own destination, 127.0.0.1:2055. Use a LAN address or 0.0.0.0 to receive from other exporters, together with an allow list and a firewall rule for UDP to this port.</help>
     </field>
     <field>
         <id>ono.netflow.listen_port</id>
         <label>Listen port</label>
         <type>text</type>
-        <help>UDP port (default 2055). Pick a port no other local collector uses.</help>
+        <help>UDP port (default 2056). Not 2055 on 127.0.0.1: OPNsense's own collector for Reporting &gt; Insight (flowd) listens there.</help>
     </field>
     <field>
         <id>ono.netflow.allow</id>
