@@ -73,7 +73,14 @@ jobs:
           chown -R "$owner" "$RUNNER_TEMP" 2>/dev/null || true
 
   freebsd:
-    name: FreeBSD 14.3 build, test and package
+    name: FreeBSD ${{ matrix.release }} build, test and package
+    # 14.3 for FreeBSD 14 and OPNsense releases on it; 15.1 for FreeBSD 15
+    # and OPNsense releases on 15. Packages of one major release do not install
+    # on the other.
+    strategy:
+      fail-fast: false
+      matrix:
+        release: ["14.3", "15.1"]
     # The runner account has no sudo, so the FreeBSD VM (QEMU) runs in a
     # privileged container where the action can install what it needs as
     # root; /dev/kvm is used when the host has it.
@@ -97,9 +104,9 @@ jobs:
           if [ "$HOME" != /root ]; then rm -rf /root/.ssh; ln -s "$HOME/.ssh" /root/.ssh; fi
       - uses: actions/checkout@v4
       - name: Start a FreeBSD VM
-        uses: vmactions/freebsd-vm@v1.5.9
+        uses: vmactions/freebsd-vm@v1.6.0
         with:
-          release: "14.3"
+          release: ${{ matrix.release }}
           # No image cache in the runner's shared actions folder.
           disable-cache: true
           # The action's file sync assumes GitHub's hosted folder layout
@@ -119,8 +126,16 @@ jobs:
         run: |
           mkdir -p dist
           ssh freebsd 'cd /root/src && [ -d dist ] && tar -cf - dist || true' | tar -xf - || true
+          # Name the packages after the FreeBSD major release they are for, so
+          # a release can carry both builds.
+          major="${{ matrix.release }}"; major="${major%%.*}"
+          for f in dist/*.pkg; do
+            [ -e "$f" ] && mv "$f" "${f%.pkg}-freebsd$major.pkg"
+          done
           ls -l dist
       - name: Plugin source tarball
+        # The same for both builds: made once.
+        if: matrix.release == '14.3'
         run: |
           mkdir -p dist
           tar -czf dist/os-ono-src.tar.gz -C opnsense net-mgmt/ono
@@ -128,7 +143,7 @@ jobs:
       - name: Upload packages
         uses: actions/upload-artifact@v4
         with:
-          name: freebsd-packages
+          name: freebsd-packages-${{ matrix.release }}
           path: |
             dist/*.pkg
             dist/os-ono-src.tar.gz
