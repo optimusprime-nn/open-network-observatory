@@ -70,7 +70,7 @@ max_db_mb = {{ i('storage.max_db_mb', '2048') }}
 
 [netflow]
 enabled = {{ b('netflow.enabled', '1') }}
-listen = {{ q(addr(s('netflow.listen_address', '127.0.0.1'), i('netflow.listen_port', '2055'))) }}
+listen = {{ q(addr(s('netflow.listen_address', '127.0.0.1'), i('netflow.listen_port', '2056'))) }}
 allow = {{ strs('netflow.allow') }}
 queue = {{ i('netflow.queue', '8192') }}
 

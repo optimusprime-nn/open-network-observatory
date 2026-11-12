@@ -44,7 +44,7 @@
                 <ValidationMessage>Please provide a single IPv4 or IPv6 address.</ValidationMessage>
             </listen_address>
             <listen_port type="PortField">
-                <Default>2055</Default>
+                <Default>2056</Default>
                 <Required>Y</Required>
                 <ValidationMessage>Please provide a port number between 1 and 65535.</ValidationMessage>
             </listen_port>

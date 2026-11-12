@@ -27,6 +27,8 @@ Changelog
   IPFIX, sFlow); FreeBSD 14 and 15 builds
 * HTTPS works: the self-signed certificate is created by the service
   script (the daemon could not write it and kept restarting)
+* NetFlow listens on 127.0.0.1:2056 by default: Insight's collector (flowd)
+  holds 127.0.0.1:2055
 
 0.1
 
