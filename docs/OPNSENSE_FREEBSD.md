@@ -43,25 +43,34 @@ service ono start
 
 ### OPNsense, from a release (manual `pkg add`)
 
-Each release has `ono-<version>.pkg` (the daemon), `os-ono-<version>.pkg` (the
-plugin) and `os-ono-src.tar.gz`, with their hashes in `SHA256SUMS`. The repository
-is private, so download them signed in, for example:
+Packages are built for each FreeBSD major release, amd64: on FreeBSD 14.3 (for
+FreeBSD 14 and OPNsense releases based on it) and on FreeBSD 15.1 (for FreeBSD 15
+and OPNsense releases based on it). A package of one major release does not
+install on the other. Find yours on the firewall:
 
 ```sh
-gh release download v0.1.0 --repo optimusprime-nn/open-network-observatory --pattern "*.pkg" --pattern SHA256SUMS
+freebsd-version && uname -m        # e.g. 15.1-RELEASE-p6 and amd64
 ```
 
-The `freebsd-packages` artifact of any FreeBSD workflow run has the same three
-files for that commit. Take a configuration backup (or a snapshot) of the
-appliance first: this has not been tried on one. Copy the two packages to the
-firewall. Both are built on FreeBSD 14.3 amd64; check that
-`opnsense-version` on your appliance is based on a matching FreeBSD major
-release and architecture before installing.
+Each release has, for each major release N, `ono-<version>-freebsdN.pkg` (the
+daemon) and `os-ono-<version>-freebsdN.pkg` (the plugin), plus
+`os-ono-src.tar.gz`, with their hashes in `SHA256SUMS`. (v0.1.0 has FreeBSD 14
+packages only, named without the suffix.) The repository is private, so download
+them signed in, for example for FreeBSD 15:
 
 ```sh
-# on the firewall, as root (console or SSH)
-pkg add ./ono-<version>.pkg
-pkg add ./os-ono-<version>.pkg
+gh release download <tag> --repo optimusprime-nn/open-network-observatory --pattern "*-freebsd15.pkg" --pattern SHA256SUMS
+```
+
+The `freebsd-packages-14.3` and `freebsd-packages-15.1` artifacts of any FreeBSD
+workflow run have the same files for that commit. Take a configuration backup
+(or a snapshot) of the appliance first: this has not been tried on one. Copy the
+two packages to the firewall and compare their `sha256` with `SHA256SUMS`.
+
+```sh
+# on the firewall, as root (console or SSH); N = 14 or 15
+pkg add ./ono-<version>-freebsdN.pkg
+pkg add ./os-ono-<version>-freebsdN.pkg
 ```
 
 Packages added this way are not from a configured repository: OPNsense firmware
@@ -155,7 +164,8 @@ unverified.
   `docs/CONFIG.md` defaults (except the two documented listen addresses), quotes,
   backslashes, control characters and IPv6 addresses round-trip, and every
   rendered key exists in the `docs/CONFIG.md` contract.
-- CI today (`.github/workflows/freebsd.yml`, every push; FreeBSD 14.3 amd64 VM):
+- CI today (`.github/workflows/freebsd.yml`, every push; FreeBSD 14.3 and 15.1
+  amd64 VMs, each):
   the workspace builds and its tests pass on FreeBSD; the real `ono` package is
   built, added with `pkg add`, passes `service ono configtest`, starts under the
   rc script, answers `/api/v1/health` on loopback, and stops; the plugin package
