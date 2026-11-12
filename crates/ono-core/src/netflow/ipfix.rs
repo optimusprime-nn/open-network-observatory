@@ -194,8 +194,10 @@ impl Decoder {
             out.templates_learned += 1;
             p = q;
         }
+        // RFC 7011 section 3.3.1: padding is shorter than any record and
+        // should be zero; its content is not checked, only counted.
         if !all_zero(&body[p..]) {
-            return Err(DecodeError::InvalidPadding { flowset_offset });
+            out.nonzero_padding += 1;
         }
         Ok(())
     }
@@ -239,8 +241,10 @@ impl Decoder {
             }
             p += n;
         }
+        // RFC 7011 section 3.3.1: padding is shorter than any record and
+        // should be zero; its content is not checked, only counted.
         if !all_zero(&body[p..]) {
-            return Err(DecodeError::InvalidPadding { flowset_offset });
+            out.nonzero_padding += 1;
         }
         Ok(())
     }
