@@ -143,8 +143,9 @@ impl Decoder {
             out.templates_learned += 1;
             p += 4 + n;
         }
+        // Shorter than a template header: padding, whatever its content.
         if !all_zero(&body[p..]) {
-            return Err(DecodeError::InvalidPadding { flowset_offset });
+            out.nonzero_padding += 1;
         }
         Ok(())
     }
@@ -197,8 +198,9 @@ impl Decoder {
             out.templates_learned += 1;
             p += 6 + n;
         }
+        // Shorter than a template header: padding, whatever its content.
         if !all_zero(&body[p..]) {
-            return Err(DecodeError::InvalidPadding { flowset_offset });
+            out.nonzero_padding += 1;
         }
         Ok(())
     }
@@ -253,12 +255,13 @@ impl Decoder {
             }
             p += n;
         }
-        // Padding aligns FlowSets to 32 bits: at most three zero bytes. For
-        // records narrower than four bytes, zero records and padding are
-        // indistinguishable and are decoded as records.
-        let rest = &body[p..];
-        if rest.len() > 3 || !all_zero(rest) {
-            return Err(DecodeError::InvalidPadding { flowset_offset });
+        // What is left is shorter than a record: padding. RFC 3954 asks the
+        // exporter to zero it, but some (MikroTik) send leftover bytes, so its
+        // content is not checked, only counted. For records narrower than four
+        // bytes, zero records and padding are indistinguishable and are
+        // decoded as records.
+        if !all_zero(&body[p..]) {
+            out.nonzero_padding += 1;
         }
         Ok(())
     }

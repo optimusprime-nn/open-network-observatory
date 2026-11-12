@@ -527,6 +527,9 @@ pub struct Packet {
     /// The header record count disagreed with what was decoded. Only checked
     /// for NetFlow v9 when every FlowSet was understood. Diagnostic only.
     pub count_mismatch: bool,
+    /// FlowSets ending in non-zero padding (accepted: only the sender is
+    /// asked to zero it; MikroTik does not). Diagnostic only.
+    pub nonzero_padding: u32,
 }
 
 impl Packet {
@@ -544,6 +547,7 @@ impl Packet {
             unknown_template_flowsets: 0,
             sequence: SequenceStatus::First,
             count_mismatch: false,
+            nonzero_padding: 0,
         }
     }
 
@@ -592,6 +596,8 @@ pub struct DecoderStats {
     pub sequence_duplicates: u64,
     pub exporter_restarts: u64,
     pub count_mismatches: u64,
+    /// FlowSets that ended in non-zero padding (accepted).
+    pub nonzero_padding: u64,
     pub templates_cached: u64,
     pub domains_tracked: u64,
     /// Datagrams whose leading bytes matched no supported protocol.
@@ -1007,6 +1013,7 @@ impl Decoder {
         s.reserved_flowsets += u64::from(staged.reserved_flowsets);
         s.unsupported_records += u64::from(staged.unsupported_records);
         s.count_mismatches += u64::from(packet.count_mismatch);
+        s.nonzero_padding += u64::from(packet.nonzero_padding);
         match packet.sequence {
             SequenceStatus::Gap { missing } => {
                 s.sequence_gaps += 1;
