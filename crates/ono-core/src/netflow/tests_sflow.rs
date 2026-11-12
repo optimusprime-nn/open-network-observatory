@@ -411,7 +411,11 @@ fn sequence_per_agent_and_sub_agent() {
         status(&mut d, "192.0.2.1:1", a, 0, 13, 250),
         SequenceStatus::Duplicate
     );
-    // Uptime went backwards and the sequence is not a recent one.
+    assert_eq!(
+        status(&mut d, "192.0.2.1:1", a, 0, 16, 600_000),
+        SequenceStatus::InOrder
+    );
+    // Uptime went far backwards (a reboot): a restart.
     assert_eq!(
         status(&mut d, "192.0.2.1:1", a, 0, 1000, 5),
         SequenceStatus::Restart

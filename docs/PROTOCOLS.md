@@ -89,7 +89,10 @@ short datagram and trailing bytes are all rejected.
   equal to the Set ID (2 or 3) withdraws every data template or every options template of the
   domain. Withdrawals and redefinitions apply in message order, within the message too.
   Withdrawing a reserved ID (1 to 255, other than the Set ID) is rejected.
-- Padding (section 3.3.1): trailing bytes shorter than the minimum record length must be zero.
+- Padding (section 3.3.1, and NetFlow v9 alike): trailing bytes shorter than the minimum record
+  length (or than a template header, in template sets) are padding. Only the exporter is asked
+  to zero them; some (MikroTik RouterOS) send leftover bytes, so the content is not checked,
+  and FlowSets ending in non-zero padding are counted in `DecoderStats::nonzero_padding`.
   When records are shorter than 4 bytes, or contain only variable-length fields, zero padding
   looks like empty records and is decoded as records. This is the same ambiguity v9 has.
 
@@ -191,11 +194,21 @@ the decoder does not do.
   templates legitimately share their sequence number with the next data message.
 - IPFIX data for an unknown template makes that message's record count unknowable. The next
   message is then accepted as `InOrder`, the stream resynchronises, and no gap is invented.
-- Restart: uptime going backwards (v5, v9, sFlow; uptime wraparound is tolerated), or a
-  sequence number far behind outside the late window (every protocol, and the only signal for
-  IPFIX, which has no uptime). A restart drops that domain's templates, sampling tables and
-  IPFIX init time. A reboot that resets the sequence to a value still inside the late window is
-  classified as `Late`, not `Restart`.
+- Several runs per domain (v5, v9, sFlow): some exporters send interleaved runs of sequence
+  numbers under one address and source ID. OPNsense does: one NetFlow v9 export per
+  interface, all through one socket with source ID 0 and one uptime clock, e.g. a LAN run at
+  0x0ffb.. and a WAN run at 0x0623... Up to 8 runs are followed per domain. Each datagram goes
+  to the run it fits best (duplicate, in order, least late, then smallest gap of at most 1024
+  packets or 32,768 records); one that fits none, with the uptime clock not set back, starts
+  another run (`First`, no gap claimed), replacing the least used run when 8 are followed.
+  Runs that begin within that gap limit of each other are taken for one run with a gap, once.
+- Restart: uptime going back more than 10 seconds (v5, v9, sFlow; wraparound is tolerated;
+  smaller steps back happen between interleaved runs), which resets every run; for IPFIX, which
+  has no uptime and keeps one run, a sequence number far behind outside the late window. A
+  restart drops that domain's templates, sampling tables and IPFIX init time. A sequence number
+  far behind with the uptime moving on is another run, not a restart, and keeps the templates.
+  A reboot that resets the sequence to a value still inside the late window is classified as
+  `Late`, not `Restart`.
 - sFlow per-sample sequence numbers (flow and counter samples per data source) are not
   tracked. `InterfaceCounters::sample_sequence` is exposed so consumers can.
 
