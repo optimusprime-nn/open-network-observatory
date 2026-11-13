@@ -143,6 +143,7 @@ def main():
     expected["storage"]["raw_retention_hours"] = 24
     expected["storage"]["max_db_mb"] = 256
     expected["discovery"]["workers"] = 16
+    expected["discovery"]["timeout_ms"] = 1500
     expected["discovery"]["max_hosts"] = 1024
     expected["discovery"]["identify"] = False
     for section, table in doc.items():

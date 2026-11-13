@@ -31,7 +31,9 @@ Changelog
   holds 127.0.0.1:2055
 * Firewall-sized defaults: 256 MB database budget, 24 h of raw flows;
   discovery with 16 parallel probes, at most 1,024 hosts, no multicast
-  fingerprinting
+  fingerprinting, 1.5 s probe timeout
+* Discovery help warns that CrowdSec/Suricata can ban probed LAN hosts
+  unless the LAN is whitelisted
 
 0.1
 
