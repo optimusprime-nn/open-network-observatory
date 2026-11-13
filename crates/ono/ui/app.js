@@ -962,6 +962,8 @@ async function traffic() {
 // ---------- Exporters ----------
 async function exporters() {
   const box = h('div'), stats = h('div'), howTo = h('div');
+  // Senders whose datagrams are dropped never reach the list above.
+  const droppedCard = h('div', { class: 'card', hidden: true });
   // Instructions with the port (and, for a loopback listener, the address)
   // the collector really listens on.
   let shownFor = null;
@@ -985,11 +987,21 @@ async function exporters() {
       h('p', { class: 'muted' }, `Windows: allow inbound UDP ${port} in Windows Defender Firewall for remote exporters. Test locally with: ono generate ${local ? dest : '127.0.0.1:' + port}`));
   };
   view.append(h('div', { class: 'card' }, h('h2', {}, 'Exporters'), box), h('div', { style: { height: '16px' } }),
+    droppedCard,
     h('div', { class: 'card' }, h('h2', {}, 'Collector health'), stats), h('div', { style: { height: '16px' } }),
     h('div', { class: 'card' }, h('h2', {}, 'Sending flows to ONO'), howTo));
   every(10000, async () => {
     const [rows, s] = await Promise.all([api('/exporters'), api('/stats')]);
     renderHowTo(s.netflow?.listen);
+    const dropped = s.netflow?.dropped_senders || [];
+    droppedCard.hidden = !dropped.length;
+    droppedCard.style.marginBottom = '16px';
+    droppedCard.replaceChildren(h('h2', {}, 'Dropped senders'),
+      h('p', { class: 'muted' }, 'Datagrams from these addresses were dropped, so they do not appear as exporters (or only partly). Not allowed: add them to the allowed exporters, or empty that list. Undecodable: the error says why.'),
+      h('table', {}, h('thead', {}, h('tr', {}, ['Sender', 'Last dropped', 'Not allowed', 'Undecodable', 'Last error'].map((t, i) => h('th', { class: i === 2 || i === 3 ? 'num' : '' }, t)))),
+        h('tbody', {}, dropped.map((d) => h('tr', {}, h('td', { class: 'mono' }, d.ip), h('td', {}, ago(d.last_ms)),
+          h('td', { class: 'num' }, num(d.not_allowed)), h('td', { class: 'num' }, num(d.undecodable)),
+          h('td', { class: 'muted', style: { wordBreak: 'break-word' } }, d.last_error || ''))))));
     box.replaceChildren(rows.length ? h('table', {}, h('thead', {}, h('tr', {}, ['Exporter', 'Protocol', 'Source ID', 'Last packet', 'Packets', 'Flows', 'Missing', 'Restarts', 'Rejected', 'No template', 'Sampling'].map((t, i) => h('th', { class: i > 3 ? 'num' : '' }, t)))),
       h('tbody', {}, rows.map((e) => h('tr', {}, h('td', {}, endpoint(e.ip, e.label)), h('td', {}, e.protocol || '–'), h('td', {}, e.source_id), h('td', {}, ago(e.last_seen)),
         h('td', { class: 'num' }, num(e.packets)), h('td', { class: 'num' }, num(e.flows)),
