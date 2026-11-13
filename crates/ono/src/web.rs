@@ -160,6 +160,30 @@ impl App {
     fn collector_stats(&self) -> Option<CollectorStats> {
         self.collector.lock().ok()?.as_ref().map(|c| c.stats())
     }
+
+    /// Senders the collector dropped (not allowed, undecodable), newest first.
+    fn dropped_senders(&self) -> Vec<Value> {
+        let to_ms = |t: std::time::SystemTime| {
+            t.duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as i64)
+        };
+        self.collector
+            .lock()
+            .ok()
+            .and_then(|c| c.as_ref().map(|c| c.dropped_senders()))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|d| {
+                json!({
+                    "ip": d.ip.to_string(),
+                    "not_allowed": d.not_allowed,
+                    "undecodable": d.undecodable,
+                    "last_error": d.last_error,
+                    "last_ms": to_ms(d.last),
+                })
+            })
+            .collect()
+    }
 }
 
 pub(crate) type Shared = Arc<App>;
@@ -438,6 +462,7 @@ async fn stats(State(app): State<Shared>) -> ApiResult {
             "enabled": enabled,
             "listen": listen,
             "running": collector.is_some(),
+            "dropped_senders": app.dropped_senders(),
             "error": app.collector_error,
             "collector": collector.map(|c| json!({
                 "datagrams_received": c.datagrams_received,

@@ -12,7 +12,7 @@ values are Unix milliseconds (UTC). Counters are unsigned; values that were not 
 | Method | Path | Purpose |
 | --- | --- | --- |
 | GET | `/api/v1/health` | `{status, version, uptime_s}` — no auth required |
-| GET | `/api/v1/stats` | collector, decoder, discovery and storage counters |
+| GET | `/api/v1/stats` | collector, decoder, discovery and storage counters; `netflow.dropped_senders`: `[{ip, not_allowed, undecodable, last_error, last_ms}]`, the senders whose datagrams were dropped (at most 64, newest first) |
 | GET | `/api/v1/devices` | inventory list (`?q=` search incl. site and tags, `?site=` exact site or empty for none, `?tag=`, `?limit=`, `?offset=`, `?format=csv` for a spreadsheet download) |
 | POST | `/api/v1/devices/bulk` | `{ids:[...], site?, add_tags?, remove_tags?, kind?, monitored?, mute_minutes?}`; `site: null` or `""` clears; one transaction, all or nothing → `{updated}` |
 | POST | `/api/v1/devices/import` | CSV body with a header row: `ip` (required), any of `label`/`name`, `kind`, `site`, `tags` (space/`;` separated), `notes`, `monitored` (yes/no); matched by address, new addresses create devices; any invalid row rejects the file → `{created, updated}` |
