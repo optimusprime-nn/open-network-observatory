@@ -85,7 +85,11 @@ reverse_dns = {{ b('discovery.reverse_dns', '1') }}
 arp = {{ b('discovery.arp', '1') }}
 # Light on a firewall: few parallel probes, a bounded sweep, and no multicast
 # fingerprinting or banner grabs (they would go out on every interface).
+# A generous probe timeout: answers that arrive after ONO gave up meet no pf
+# state, are blocked and logged, and an IPS reading that log (CrowdSec's
+# pf-scan-multi_ports) can ban the probed host as a scanner.
 workers = 16
+timeout_ms = 1500
 max_hosts = 1024
 identify = false
 

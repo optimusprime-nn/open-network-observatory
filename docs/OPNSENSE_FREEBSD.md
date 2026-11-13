@@ -121,7 +121,16 @@ package still has to be installed separately.
    Storage and discovery are also sized for a firewall rather than a server: a
    256 MB database budget and 24 hours of raw flows (instead of 2048 MB and 48 h),
    and discovery with 16 parallel probes, at most 1,024 hosts per sweep and no
-   multicast fingerprinting or banner grabs (`identify` off). These defaults only
+   multicast fingerprinting or banner grabs (`identify` off), and a 1.5 s probe
+   timeout (instead of 400 ms).
+   **With CrowdSec or Suricata on the firewall, whitelist the LAN in it before
+   enabling discovery.** Answers that arrive after a probe gave up meet no pf
+   state; pf blocks and logs them as packets from the probed host to many
+   firewall ports, and CrowdSec's `pf-scan-multi_ports` scenario bans that host.
+   On the test firewall this banned the NAS at the first sweep, and everything
+   that depended on it stopped working. A CrowdSec whitelist for the private
+   ranges (a postoverflow with `cidr: [192.168.0.0/16, 10.0.0.0/8,
+   172.16.0.0/12]`) prevents it. These defaults only
    apply to a fresh install: a firewall that already saved settings keeps its
    values, so check Storage after upgrading the plugin.
 3. **Discovery** is off by default in the plugin (unlike `docs/CONFIG.md`). With
