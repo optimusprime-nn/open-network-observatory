@@ -186,6 +186,36 @@ when possible, frames) `https://<firewall>:<port>/` directly:
   plain text on every request.
 - Whether the OPNsense GUI's security headers permit framing the ONO UI has not
   been checked; the page always offers a link that opens it in a new tab.
+
+### When exporters or the web UI cannot reach ONO
+
+Found on the test appliance; each step narrows it down.
+
+- **ONO listens where?** `sockstat -46l | grep ono`. A `127.0.0.1` NetFlow
+  address only accepts the firewall's own export; other exporters need a LAN
+  address. When ONO listens on a LAN address, the firewall's own export arrives
+  from that address, so add it to **Allowed exporters**.
+- **Refused by ONO?** The Exporters page (or `/api/v1/stats`,
+  `netflow.dropped_senders`) lists senders that were refused (not allowed) or
+  could not be decoded. A sender missing from both lists never reached ONO.
+- **Arriving at the firewall?** `tcpdump -ni <LAN interface> udp port <port>`
+  (FreeBSD's tcpdump has no `any` interface).
+- **Passed by pf?** `pfctl -vvsr | grep -A2 "port = <port>"` shows each pass
+  rule's packet count. A rule that counts nothing while tcpdump sees packets is
+  being bypassed by **old states**: exporters send every few seconds, so a UDP
+  state created before the listen address or rules changed never expires and
+  keeps steering their packets. Clear only the exporters' states:
+  `pfctl -k <exporter address>` for each one. Clearing states by network
+  would also drop your own SSH session.
+- **The web UI times out**: no LAN rule passes TCP to the dashboard port on the
+  firewall (a LAN without the default "LAN net to any" rule). **It refuses the
+  name**: add it under Additional host names. **The browser rejects the
+  certificate with no way past it**: the host name sends HSTS (usually from the
+  OPNsense GUI); select a trusted certificate under Certificate.
+- **The firewall stops accepting connections from LAN hosts after a discovery
+  sweep**: CrowdSec or Suricata banned them as scanners; see the CrowdSec note
+  under Configuring on OPNsense.
+
 ### Logs
 
 The daemon logs to syslog with program name `ono`. The plugin installs a local
