@@ -340,3 +340,23 @@ v0.1.0 on the user's OPNsense test firewall (FreeBSD 15.1-RELEASE-p6 amd64), wit
 | Only one of three MikroTiks appeared, with many rejected | MikroTik pads FlowSets with leftover bytes; padding content is no longer checked, only counted (#27) |
 | After ONO was configured with discovery on 192.168.2.0/24, the firewall stopped allowing new connections from much of the LAN | CrowdSec (`pf-scan-multi_ports`) banned the NAS at 22:55:52 UTC, the minute ONO's config was written: late answers to ONO's 400 ms probes from the firewall met no pf state, were blocked and logged, and looked like the NAS scanning the firewall. Later the same scenario banned GitHub's Actions broker and Anthropic after an OPNsense upgrade dropped states (taking the CI runners offline). Plugin discovery now uses a 1.5 s timeout and warns to whitelist the LAN in CrowdSec/Suricata; the guide shows the whitelist (#31) |
 | Not yet verified on the appliance | v0.1.1 itself: HTTPS start, port 2056, all three MikroTiks listed, restarts no longer counted for OPNsense's export |
+
+## Second appliance round, v0.1.1 on OPNsense (November 13, 2026)
+
+v0.1.1 from the release (FreeBSD 15 packages, checksums verified on the firewall), installed with `pkg add -f` and registered. The user's observations, collected over SSH:
+
+| Checked | Result |
+| --- | --- |
+| HTTPS start | Service running; `sockstat` shows the dashboard on the LAN address with `tls = true`; health answered over HTTPS |
+| NetFlow port | ONO on the configured port (2057), no "Address already in use" |
+| All three MikroTiks listed | Yes, after clearing their old pf states (below) |
+| CrowdSec | `cscli decisions list`: no active decisions with the LAN whitelisted |
+
+| Found | Fix |
+| --- | --- |
+| The UI could not be opened by the firewall's name: the self-signed certificate, and the OPNsense GUI sends HSTS for that host name (all ports), so Chrome gives no way past the warning | Plugin 0.1_2: **Certificate** setting, default the web GUI's certificate, exported with its chain before every start/restart (#32) |
+| Other names for the UI were refused by the Host check and could not be added from the plugin | Plugin 0.1_2: **Additional host names** (#32) |
+| The UI timed out from the LAN | The LAN had no rule passing TCP to the firewall on 8787; documented |
+| MikroTik flows arrived at the firewall (tcpdump) but never at ONO, neither accepted nor refused; the new pass rules counted 0 packets | UDP states created before the listen address and rules changed never expired (the exporters send every few seconds) and kept steering the packets. `pfctl -k <exporter>` fixed it; documented in the guide's troubleshooting section |
+| With NetFlow on the LAN address, the firewall's own export arrives from that address and was refused (shown under dropped senders) | Documented: add the firewall's address to Allowed exporters |
+| Not yet verified on the appliance | Plugin 0.1_2 (certificate export, extra host names); sequence/restart counters for the MikroTiks over time |
