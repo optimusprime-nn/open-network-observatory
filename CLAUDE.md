@@ -16,11 +16,12 @@ fixtures. Do not deploy to an appliance.
   switch jobs back to GitHub-hosted runners.
 - Crates: `ono-core` (std only), `ono-snmp`, `ono-store` (rusqlite bundled), `ono` (binary).
 - Contracts: docs/CONFIG.md (ono.toml; the OPNsense plugin generates it) and docs/API.md.
-- Releases: v0.1.0, v0.1.1 (the original archive was v0.2.0-labelled; that label was never
+- Releases: v0.1.0, v0.1.1, v0.1.2 (the original archive was v0.2.0-labelled; that label was never
   used). Tag only when the user asks, after raising [workspace.package] version in Cargo.toml:
   `.github/workflows/release.yml` requires the tag to match it.
 - `src/main.rs` at the root is the preserved original prototype and is not built.
-- Windows is exercised locally; Linux in CI; FreeBSD builds in CI; OPNsense untested on hardware.
+- Windows is exercised locally; Linux in CI; FreeBSD builds in CI; OPNsense field-tested on the
+  user's firewall (docs/VERIFICATION.md appliance rounds).
   SNMP is tested only against the in-process fake agent.
 
 ## Engineering discipline
