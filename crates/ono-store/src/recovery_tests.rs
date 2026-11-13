@@ -395,6 +395,7 @@ fn a_migration_killed_part_way_is_rolled_back() {
         )
         .unwrap();
     }
+    let schema_before = schema_of(&path);
     let mut wal = path.clone().into_os_string();
     wal.push("-wal");
     let child = std::process::Command::new(std::env::current_exe().unwrap())
@@ -441,13 +442,13 @@ fn a_migration_killed_part_way_is_rolled_back() {
         "the migration finished"
     );
 
-    // Nothing of the interrupted migration is left: still the old version,
-    // without its columns or the filler table.
+    // Nothing of the interrupted migration is left: still the old version
+    // and the old schema, without the filler table.
     assert_eq!(integrity(&path), "ok");
     assert_eq!(schema_version(&path), before);
     let names: Vec<String> = schema_of(&path).into_iter().map(|s| s.1).collect();
     assert!(!names.iter().any(|n| n == "crash_filler"), "{names:?}");
-    assert!(!names.iter().any(|n| n == "collector_traffic"), "{names:?}");
+    assert_eq!(schema_of(&path), schema_before);
 
     // The normal upgrade then succeeds and keeps the data.
     let s = Store::open(&path, StoreConfig::default()).unwrap();
