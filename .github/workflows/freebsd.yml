@@ -151,6 +151,9 @@ jobs:
             dist/*.pkg
             dist/os-ono-src.tar.gz
           if-no-files-found: warn
+          # Kept briefly: releases publish their own copies, and the private
+          # repository's artifact storage quota is small.
+          retention-days: 3
       # The container runs as root. The VM action keeps its downloaded images
       # in the runner's shared actions folder, which the runner deletes before
       # every job (of any repository): root-owned files there make every later

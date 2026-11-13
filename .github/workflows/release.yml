@@ -36,6 +36,7 @@ jobs:
         with:
           name: windows-notices
           path: notices/THIRD-PARTY-NOTICES.txt
+          retention-days: 1
       # The container runs as root and writes into the runner's work folder.
       - name: Give the workspace back to the runner user
         if: always()
@@ -86,6 +87,7 @@ jobs:
         with:
           name: windows
           path: dist/*.*
+          retention-days: 1
 
   linux:
     runs-on: [self-hosted, Linux, X64, big]
@@ -106,6 +108,7 @@ jobs:
         with:
           name: linux
           path: dist/*
+          retention-days: 1
       # The container runs as root and writes into the runner's work folder.
       - name: Give the workspace back to the runner user
         if: always()
