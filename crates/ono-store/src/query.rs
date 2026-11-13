@@ -236,6 +236,9 @@ pub struct Overview {
 /// Virtual node standing for addresses outside the inventory.
 pub const EXTERNAL_NODE: i64 = -1;
 
+/// Most devices drawn with a traffic line to [`EXTERNAL_NODE`] (the busiest).
+pub const MAX_EXTERNAL_EDGES: usize = 30;
+
 const DEVICE_COLUMNS: &str =
     "d.id, d.label, d.kind, d.vendor, d.primary_ip, d.primary_mac, d.hostname,
     d.sys_name, d.snmp, d.first_seen, d.last_seen,
@@ -907,7 +910,7 @@ impl Store {
                     site: None,
                     tags: Vec::new(),
                 });
-                for (dev, bytes) in external.into_iter().take(15) {
+                for (dev, bytes) in external.into_iter().take(MAX_EXTERNAL_EDGES) {
                     edges.push(TopoEdge {
                         from: dev,
                         to: EXTERNAL_NODE,
