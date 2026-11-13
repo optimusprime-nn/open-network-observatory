@@ -5,7 +5,10 @@ name: Rust CI
 # [self-hosted, Windows, X64, msvc].
 
 on:
+  # Pushes to branches other than main are checked through their pull
+  # request only, so the self-hosted runners do not build every commit twice.
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
