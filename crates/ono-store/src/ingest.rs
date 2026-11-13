@@ -354,6 +354,28 @@ fn names_one_host(ip: IpAddr) -> bool {
     }
 }
 
+/// A name a device reports, or `None` when it is a placeholder that means
+/// "no name": Linux's `(none)`, `localhost`, `unknown` and the like, also
+/// with a domain appended. Dropping them lets the device show its address,
+/// and stops unrelated devices that share a placeholder sysName from being
+/// merged by name. Migration 12 applies the same rule to stored names.
+pub(crate) fn real_name(name: Option<&str>) -> Option<&str> {
+    let n = name?.trim();
+    let first = n.split('.').next().unwrap_or(n);
+    let placeholder = [
+        "",
+        "(none)",
+        "none",
+        "localhost",
+        "unknown",
+        "(unknown)",
+        "-",
+    ]
+    .iter()
+    .any(|p| first.eq_ignore_ascii_case(p));
+    (!placeholder).then_some(n)
+}
+
 fn source_name(s: ObservationSource) -> &'static str {
     match s {
         ObservationSource::Probe => "probe",
@@ -567,18 +589,11 @@ fn discovery(
     let mut found = HashSet::new();
     for o in obs {
         let now = o.observed_ms as i64;
-        let sys_name = o.snmp.as_ref().and_then(|s| s.sys_name.as_deref());
+        let sys_name = real_name(o.snmp.as_ref().and_then(|s| s.sys_name.as_deref()));
+        let hostname = real_name(o.hostname.as_deref());
         let device = resolve(tx, Some(o.ip), o.mac, sys_name, now)?;
         found.insert(device);
-        attach_address(
-            tx,
-            device,
-            o.ip,
-            o.mac,
-            o.hostname.as_deref(),
-            o.source,
-            now,
-        )?;
+        attach_address(tx, device, o.ip, o.mac, hostname, o.source, now)?;
         if let Some(m) = o.mac {
             attach_mac(tx, device, m, now)?;
         }
@@ -590,7 +605,7 @@ fn discovery(
                     OR (instr(primary_ip, ':') > 0 AND instr(?5, ':') = 0)
                     THEN ?5 ELSE primary_ip END
              WHERE id = ?1",
-            params![device, now, o.hostname, o.vendor, o.ip.to_string()],
+            params![device, now, hostname, o.vendor, o.ip.to_string()],
         )?;
         set_kind(
             tx,
@@ -654,7 +669,7 @@ fn snmp(
          WHERE id = ?1",
         params![
             device,
-            s.sys_name,
+            real_name(s.sys_name.as_deref()),
             s.sys_descr,
             s.sys_object_id,
             s.sys_location,
@@ -720,7 +735,7 @@ fn snmp(
                 .optional()?;
         }
         if remote.is_none()
-            && let Some(name) = &n.remote_name
+            && let Some(name) = real_name(n.remote_name.as_deref())
         {
             remote = device_by_name(tx, name)?;
         }
@@ -731,7 +746,7 @@ fn snmp(
                     "INSERT INTO devices(label, sys_name, sys_descr, primary_ip, first_seen, last_seen)
                      VALUES (?1, ?1, ?2, ?3, ?4, ?4)",
                     params![
-                        n.remote_name,
+                        real_name(n.remote_name.as_deref()),
                         n.remote_descr,
                         n.remote_mgmt_ip.map(|a| a.to_string()),
                         now
