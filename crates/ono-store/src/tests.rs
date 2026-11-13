@@ -291,6 +291,45 @@ fn traffic_appears_on_nodes_edges_and_external() {
 }
 
 #[test]
+fn external_traffic_lines_are_capped_at_the_busiest() {
+    let (_d, s) = open();
+    let n = MAX_EXTERNAL_EDGES + 5;
+    let hosts: Vec<_> = (1..=n)
+        .map(|i| {
+            obs(
+                &format!("10.0.1.{i}"),
+                Some(&format!("00:00:00:00:01:{i:02x}")),
+            )
+        })
+        .collect();
+    s.record_discovery(hosts, None);
+    for i in 1..=n {
+        // Host i sends i KB, so hosts 6..=35 are the busiest 30.
+        s.submit_packet(
+            SystemTime::now(),
+            packet([10, 0, 1, i as u8], [8, 8, 8, 8], 1_000 * i as u64),
+        );
+    }
+    s.flush();
+    let topo = s.topology(3_600_000, 1).unwrap();
+    let ip_of: std::collections::HashMap<i64, String> = topo
+        .nodes
+        .iter()
+        .filter_map(|n| n.ip.clone().map(|ip| (n.id, ip)))
+        .collect();
+    let drawn: Vec<&str> = topo
+        .edges
+        .iter()
+        .filter(|e| e.kind == "flow" && e.to == EXTERNAL_NODE)
+        .map(|e| ip_of[&e.from].as_str())
+        .collect();
+    assert_eq!(drawn.len(), MAX_EXTERNAL_EDGES);
+    for quiet in 1..=5 {
+        assert!(!drawn.contains(&format!("10.0.1.{quiet}").as_str()));
+    }
+}
+
+#[test]
 fn user_edits_lock_kind() {
     let (_d, s) = open();
     s.record_discovery(vec![obs("10.0.0.9", None)], None);
