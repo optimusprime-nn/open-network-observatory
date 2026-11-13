@@ -331,6 +331,117 @@ pub fn parse_ipv6_neighbors(text: &str) -> Vec<(IpAddr, Mac)> {
     out
 }
 
+/// Addresses the network map may treat as the way out, best first: this
+/// host's IPv4 default gateways, then, when this host forwards packets (ONO
+/// on the router or firewall), its own non-loopback addresses. Cached for a
+/// minute; the map asks every 15 s per open browser.
+pub fn gateway_hints() -> Vec<String> {
+    use std::sync::Mutex;
+    use std::time::Instant;
+    static CACHE: Mutex<Option<(Instant, Vec<String>)>> = Mutex::new(None);
+    if let Ok(c) = CACHE.lock()
+        && let Some((at, v)) = c.as_ref()
+        && at.elapsed() < Duration::from_secs(60)
+    {
+        return v.clone();
+    }
+    let mut out: Vec<String> = default_gateways().iter().map(IpAddr::to_string).collect();
+    if ip_forwarding() {
+        out.extend(
+            local_addresses()
+                .into_iter()
+                .filter(|a| !a.is_loopback())
+                .map(|a| a.to_string()),
+        );
+    }
+    if let Ok(mut c) = CACHE.lock() {
+        *c = Some((Instant::now(), out.clone()));
+    }
+    out
+}
+
+/// IPv4 default gateways of this host (empty when they cannot be read).
+pub fn default_gateways() -> Vec<IpAddr> {
+    #[cfg(target_os = "linux")]
+    if let Ok(text) = std::fs::read_to_string("/proc/net/route") {
+        return parse_proc_route(&text);
+    }
+    let output = if cfg!(windows) {
+        std::process::Command::new("route")
+            .args(["print", "-4", "0.0.0.0"])
+            .output()
+    } else {
+        std::process::Command::new("route")
+            .args(["-n", "get", "default"])
+            .output()
+    };
+    match output {
+        Ok(o) if o.status.success() => {
+            let text = String::from_utf8_lossy(&o.stdout);
+            if cfg!(windows) {
+                parse_route_print(&text)
+            } else {
+                parse_route_get(&text)
+            }
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Whether this host routes IPv4 packets between interfaces.
+pub fn ip_forwarding() -> bool {
+    if cfg!(target_os = "linux") {
+        return std::fs::read_to_string("/proc/sys/net/ipv4/ip_forward")
+            .is_ok_and(|s| s.trim() == "1");
+    }
+    if cfg!(windows) {
+        return false;
+    }
+    std::process::Command::new("sysctl")
+        .args(["-n", "net.inet.ip.forwarding"])
+        .output()
+        .is_ok_and(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == "1")
+}
+
+/// Linux `/proc/net/route`: gateways of the 0.0.0.0/0 routes (hex,
+/// host byte order on little-endian machines).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn parse_proc_route(text: &str) -> Vec<IpAddr> {
+    text.lines()
+        .skip(1)
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            let (dest, gw, mask) = (f.get(1)?, f.get(2)?, f.get(7)?);
+            if *dest != "00000000" || *mask != "00000000" {
+                return None;
+            }
+            let n = u32::from_str_radix(gw, 16).ok()?;
+            (n != 0).then(|| IpAddr::V4(Ipv4Addr::from(n.to_le_bytes())))
+        })
+        .collect()
+}
+
+/// BSD/macOS `route -n get default`: the `gateway:` line.
+fn parse_route_get(text: &str) -> Vec<IpAddr> {
+    text.lines()
+        .filter_map(|l| l.trim().strip_prefix("gateway:"))
+        .filter_map(|g| g.trim().parse().ok())
+        .collect()
+}
+
+/// Windows `route print -4`: rows `0.0.0.0  0.0.0.0  <gateway>  <interface>  <metric>`.
+fn parse_route_print(text: &str) -> Vec<IpAddr> {
+    text.lines()
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            if f.len() < 4 || f[0] != "0.0.0.0" || f[1] != "0.0.0.0" {
+                return None;
+            }
+            f[2].parse::<Ipv4Addr>().ok().map(IpAddr::V4)
+        })
+        .collect()
+}
+
 pub fn reverse_dns(ip: IpAddr) -> Option<String> {
     let name = dns_lookup::lookup_addr(&ip).ok()?;
     (name != ip.to_string()).then_some(name)
@@ -585,6 +696,22 @@ mod imp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_gateway_parsers() {
+        let proc = "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n\
+                    eth0\t00000000\t0102A8C0\t0003\t0\t0\t100\t00000000\t0\t0\t0\n\
+                    eth0\t0002A8C0\t00000000\t0001\t0\t0\t100\t00FFFFFF\t0\t0\t0\n";
+        assert_eq!(parse_proc_route(proc), vec![IpAddr::from([192, 168, 2, 1])]);
+        let bsd = "   route to: default\ndestination: default\n       mask: default\n    gateway: 203.0.113.1\n  interface: vtnet1\n";
+        assert_eq!(parse_route_get(bsd), vec![IpAddr::from([203, 0, 113, 1])]);
+        let win = "IPv4 Route Table\n===\nActive Routes:\nNetwork Destination        Netmask          Gateway       Interface  Metric\n          0.0.0.0          0.0.0.0    192.168.2.254      192.168.2.2     25\n        127.0.0.0        255.0.0.0         On-link         127.0.0.1    331\n";
+        assert_eq!(
+            parse_route_print(win),
+            vec![IpAddr::from([192, 168, 2, 254])]
+        );
+        assert!(parse_route_print("0.0.0.0 0.0.0.0 On-link 10.0.0.1 5").is_empty());
+    }
 
     #[test]
     fn targets() {

@@ -330,6 +330,66 @@ fn external_traffic_lines_are_capped_at_the_busiest() {
 }
 
 #[test]
+fn unlinked_devices_and_outside_traffic_go_through_the_gateway() {
+    let (_d, s) = open();
+    s.record_discovery(
+        vec![
+            obs("10.0.2.1", Some("00:00:00:00:02:01")),
+            obs("10.0.2.2", Some("00:00:00:00:02:02")),
+            obs("10.0.2.3", Some("00:00:00:00:02:03")),
+        ],
+        None,
+    );
+    s.submit_packet(
+        SystemTime::now(),
+        packet([10, 0, 2, 2], [8, 8, 8, 8], 60_000),
+    );
+    s.submit_packet(
+        SystemTime::now(),
+        packet([10, 0, 2, 3], [10, 0, 2, 1], 6_000),
+    );
+    s.flush();
+    let id = |t: &Topology, ip: &str| {
+        t.nodes
+            .iter()
+            .find(|n| n.ip.as_deref() == Some(ip))
+            .unwrap()
+            .id
+    };
+
+    // No hint and no router: the old drawing, busiest devices to External.
+    let plain = s.topology(3_600_000, 1).unwrap();
+    assert_eq!(plain.gateway, None);
+    assert!(plain.edges.iter().all(|e| e.kind != "gateway"));
+    assert!(
+        plain
+            .edges
+            .iter()
+            .any(|e| e.kind == "flow" && e.from == id(&plain, "10.0.2.2") && e.to == EXTERNAL_NODE)
+    );
+
+    // The first hint an inventory device owns is the gateway.
+    let t = s
+        .topology_via(3_600_000, 1, &["192.0.2.99".into(), "10.0.2.1".into()])
+        .unwrap();
+    let (g, a, b) = (id(&t, "10.0.2.1"), id(&t, "10.0.2.2"), id(&t, "10.0.2.3"));
+    assert_eq!(t.gateway, Some(g));
+    let line = |to: i64| {
+        t.edges
+            .iter()
+            .find(|e| e.kind == "gateway" && e.from == g && e.to == to)
+            .unwrap_or_else(|| panic!("no gateway line to {to}"))
+    };
+    // 60 kB to the outside over one minute: 1,000 B/s on its gateway line.
+    assert_eq!(line(a).bytes_per_s, 1_000);
+    assert_eq!(line(b).bytes_per_s, 100);
+    let flows: Vec<_> = t.edges.iter().filter(|e| e.kind == "flow").collect();
+    assert_eq!(flows.len(), 1, "one line out, from the gateway");
+    assert_eq!((flows[0].from, flows[0].to), (g, EXTERNAL_NODE));
+    assert_eq!(flows[0].bytes_per_s, 1_000);
+}
+
+#[test]
 fn user_edits_lock_kind() {
     let (_d, s) = open();
     s.record_discovery(vec![obs("10.0.0.9", None)], None);

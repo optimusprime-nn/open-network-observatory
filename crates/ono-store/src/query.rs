@@ -208,6 +208,10 @@ pub struct TopoEdge {
 pub struct Topology {
     pub nodes: Vec<TopoNode>,
     pub edges: Vec<TopoEdge>,
+    /// The device the map treats as the way out (see [`Store::topology_via`]):
+    /// devices without a link hang off it and traffic to addresses outside the
+    /// inventory is drawn from it. `None`: no gateway could be told apart.
+    pub gateway: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -800,6 +804,27 @@ impl Store {
     /// are averaged over `traffic_minutes`. Addresses outside the inventory
     /// are folded into one [`EXTERNAL_NODE`].
     pub fn topology(&self, online_window_ms: i64, traffic_minutes: i64) -> Result<Topology> {
+        self.topology_via(online_window_ms, traffic_minutes, &[])
+    }
+
+    /// [`Store::topology`] with hints for the gateway: addresses (in order of
+    /// preference) of the way out of this network, such as the host's default
+    /// gateway, or its own addresses when ONO runs on the router. The first
+    /// hint owned by an inventory device wins; without one, the only router
+    /// or firewall in the inventory (if there is exactly one).
+    ///
+    /// With a gateway, every device that has no link and shares its site is
+    /// drawn hanging off it (kind `gateway`, low confidence: inferred, not
+    /// wiring), and traffic to addresses outside the inventory is one line
+    /// from the gateway to [`EXTERNAL_NODE`]; a device's own outside traffic
+    /// is added to its gateway line. Without a gateway the
+    /// [`MAX_EXTERNAL_EDGES`] busiest devices get their own line to it.
+    pub fn topology_via(
+        &self,
+        online_window_ms: i64,
+        traffic_minutes: i64,
+        gateway_hints: &[String],
+    ) -> Result<Topology> {
         let online_after = now_ms() - online_window_ms;
         let since = now_ms() - traffic_minutes.clamp(1, 1440) * 60_000;
         let secs = (traffic_minutes.clamp(1, 1440) * 60) as f64;
@@ -889,7 +914,44 @@ impl Store {
             for e in &mut edges {
                 e.bytes_per_s = (*per_pair.get(&(e.from.min(e.to), e.from.max(e.to))).unwrap_or(&0) as f64 / secs) as i64;
             }
-            // External traffic: the busiest inventory devices talking to unknown addresses.
+            // The way out: the first hint an inventory device owns, else the
+            // only router/firewall.
+            let gateway = gateway_hints
+                .iter()
+                .filter_map(|ip| owner.get(ip).copied())
+                .find(|g| nodes.iter().any(|n| n.id == *g))
+                .or_else(|| {
+                    let mut routers = nodes
+                        .iter()
+                        .filter(|n| n.kind == "router" || n.kind == "firewall");
+                    match (routers.next(), routers.next()) {
+                        (Some(only), None) => Some(only.id),
+                        _ => None,
+                    }
+                });
+            let pair_bytes =
+                |a: i64, b: i64| per_pair.get(&(a.min(b), a.max(b))).copied().unwrap_or(0);
+            if let Some(g) = gateway {
+                let g_site = nodes.iter().find(|n| n.id == g).and_then(|n| n.site.clone());
+                let linked: HashSet<i64> = edges.iter().flat_map(|e| [e.from, e.to]).collect();
+                for n in &nodes {
+                    if n.id == g || linked.contains(&n.id) || n.site != g_site {
+                        continue;
+                    }
+                    let bytes = pair_bytes(n.id, g) + pair_bytes(n.id, EXTERNAL_NODE);
+                    edges.push(TopoEdge {
+                        from: g,
+                        to: n.id,
+                        kind: "gateway".into(),
+                        from_port: String::new(),
+                        to_port: String::new(),
+                        confidence: "low".into(),
+                        bytes_per_s: (bytes as f64 / secs) as i64,
+                    });
+                }
+            }
+            // External traffic: one line from the gateway, or lines from the
+            // busiest inventory devices talking to unknown addresses.
             let mut external: Vec<(i64, i64)> = per_pair
                 .iter()
                 .filter(|((a, b), _)| (*a == EXTERNAL_NODE) != (*b == EXTERNAL_NODE))
@@ -910,7 +972,11 @@ impl Store {
                     site: None,
                     tags: Vec::new(),
                 });
-                for (dev, bytes) in external.into_iter().take(MAX_EXTERNAL_EDGES) {
+                let lines: Vec<(i64, i64)> = match gateway {
+                    Some(g) => vec![(g, total)],
+                    None => external.into_iter().take(MAX_EXTERNAL_EDGES).collect(),
+                };
+                for (dev, bytes) in lines {
                     edges.push(TopoEdge {
                         from: dev,
                         to: EXTERNAL_NODE,
@@ -922,7 +988,11 @@ impl Store {
                     });
                 }
             }
-            Ok(Topology { nodes, edges })
+            Ok(Topology {
+                nodes,
+                edges,
+                gateway,
+            })
         })
     }
 }
