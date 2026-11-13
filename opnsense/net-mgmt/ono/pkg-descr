@@ -21,6 +21,11 @@ WWW: https://github.com/optimusprime-nn/open-network-observatory
 Changelog
 ---------
 
+0.1_3
+
+* Dashboard shows the plugin version next to the ONO daemon version (they
+  are separate packages and are upgraded separately)
+
 0.1_2
 
 * Certificate setting: the ONO web UI uses a certificate from System: Trust,

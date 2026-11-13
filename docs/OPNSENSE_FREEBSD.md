@@ -146,7 +146,9 @@ package still has to be installed separately.
    collector already listens on. To send the flows to an ONO on another machine
    instead, add `<that-host>:2055` as the destination there.
 5. **Dashboard page** (Services > Network Observatory > Dashboard) shows the
-   service status (`configctl ono status`), the daemon's `/api/v1/health` and
+   service status (`configctl ono status`), the ONO and plugin versions (they
+   are separate packages, upgraded separately; `configctl ono version`), the
+   daemon's `/api/v1/health` and
    `/api/v1/stats` (fetched by the firewall from the configured listen address,
    with the token added server-side), and a "Check configuration" button
    (`configctl ono check`, i.e. `ono check-config`).

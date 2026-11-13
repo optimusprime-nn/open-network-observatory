@@ -14,6 +14,9 @@
         }
 
         function refreshStatus() {
+            ajaxGet('/api/ono/service/version', {}, function(data) {
+                setRow('ono_plugin_version', data && data.plugin ? data.plugin : '-');
+            });
             ajaxGet('/api/ono/service/status', {}, function(data) {
                 setRow('ono_service', data && data.status ? data.status : 'unknown', data && data.status === 'running');
             });
@@ -94,7 +97,8 @@
             <tbody>
                 <tr><td style="width: 22%">{{ lang._('Service') }}</td><td id="ono_service">...</td></tr>
                 <tr><td>{{ lang._('Health (GET /api/v1/health)') }}</td><td id="ono_health">...</td></tr>
-                <tr><td>{{ lang._('Version') }}</td><td id="ono_version">...</td></tr>
+                <tr><td>{{ lang._('ONO version') }}</td><td id="ono_version">...</td></tr>
+                <tr><td>{{ lang._('Plugin version') }}</td><td id="ono_plugin_version">...</td></tr>
                 <tr><td>{{ lang._('Uptime') }}</td><td id="ono_uptime">...</td></tr>
                 <tr>
                     <td>{{ lang._('Statistics (GET /api/v1/stats)') }}</td>
