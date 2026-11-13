@@ -358,7 +358,8 @@ fn names_one_host(ip: IpAddr) -> bool {
 /// "no name": Linux's `(none)`, `localhost`, `unknown` and the like, also
 /// with a domain appended. Dropping them lets the device show its address,
 /// and stops unrelated devices that share a placeholder sysName from being
-/// merged by name. Migration 12 applies the same rule to stored names.
+/// merged by name. Some LLDP agents send the literal `null`. Migrations 12
+/// and 13 apply the same rule to stored names.
 pub(crate) fn real_name(name: Option<&str>) -> Option<&str> {
     let n = name?.trim();
     let first = n.split('.').next().unwrap_or(n);
@@ -366,6 +367,8 @@ pub(crate) fn real_name(name: Option<&str>) -> Option<&str> {
         "",
         "(none)",
         "none",
+        "null",
+        "(null)",
         "localhost",
         "unknown",
         "(unknown)",
