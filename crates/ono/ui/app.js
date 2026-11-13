@@ -375,7 +375,7 @@ async function map() {
   const legend = h('div', { class: 'legend' },
     [...KINDS, 'external'].map((k) => h('label', {}, h('input', { type: 'checkbox', checked: !hidden.has(k), onchange: (e) => { e.target.checked ? hidden.delete(k) : hidden.add(k); store.set('ono.map.hidden', JSON.stringify([...hidden])); } }),
       h('span', { class: 'dot', style: { background: kindColor(k) } }), KIND_LABEL[k])),
-    h('span', { class: 'muted' }, h('span', { class: 'edge-key' }), ' LLDP/CDP ', h('span', { class: 'edge-key medium' }), ' switch port ', h('span', { class: 'edge-key low' }), ' ARP/flow'));
+    h('span', { class: 'muted' }, h('span', { class: 'edge-key' }), ' LLDP/CDP ', h('span', { class: 'edge-key medium' }), ' switch port ', h('span', { class: 'edge-key low' }), ' ARP/via gateway/flow'));
   wrap.append(canvas,
     h('div', { class: 'map-tools' }, search, window_, siteF,
       h('label', { class: 'pill', title: 'Pull devices of the same site together' }, bySite, 'Group by site'), remoteLabel,
@@ -391,7 +391,7 @@ async function map() {
   view.append(wrap);
 
   const ctx = canvas.getContext('2d');
-  let nodes = [], edges = [], byId = new Map();
+  let nodes = [], edges = [], byId = new Map(), gatewayId = null;
   let cam = { x: 0, y: 0, k: 1 }, hover = null, dragNode = null, panning = null, selected = null, tick = 0, userCam = false;
   const saved = JSON.parse(store.get('ono.map.pos') || '{}');
   const infra = new Set(['router', 'firewall', 'switch', 'access_point', 'external']);
@@ -413,7 +413,7 @@ async function map() {
   async function load() {
     const t = await api('/topology?minutes=' + window_.value + (remote.checked && collectorsCache?.length ? '&remote=true' : ''));
     const old = byId;
-    byId = new Map();
+    byId = new Map(); gatewayId = t.gateway ?? null;
     nodes = t.nodes.map((n) => {
       const prev = old.get(n.id) || {};
       const p = saved[n.id];
@@ -474,7 +474,7 @@ async function map() {
     }
     for (const e of es) {
       const ext = e.kind === 'flow';
-      const want = ext ? 320 : e.confidence === 'high' ? 190 : e.confidence === 'medium' ? 55 : 90;
+      const want = ext ? 320 : e.kind === 'gateway' ? 150 : e.confidence === 'high' ? 190 : e.confidence === 'medium' ? 55 : 90;
       const dx = e.b.x - e.a.x, dy = e.b.y - e.a.y, d = Math.sqrt(dx * dx + dy * dy) || 1;
       const f = (d - want) * (ext ? .002 : e.confidence === 'medium' ? .05 : .02);
       const fx = dx / d * f, fy = dy / d * f;
@@ -620,7 +620,14 @@ async function map() {
   function select(n) {
     selected = n;
     if (n.collector) { remoteDevice({ ...n, name: n.label }); return; }
-    if (n.id < 0) { openDrawer(h('div', {}, h('h2', {}, 'External / unknown'), h('p', { class: 'muted' }, 'Traffic to addresses that are not in the inventory (internet, other sites, or hosts not yet discovered).'), h('a', { href: '#/traffic' }, 'See conversations →'))); return; }
+    if (n.id < 0) {
+      const gw = gatewayId != null && byId.get(gatewayId);
+      openDrawer(h('div', {}, h('h2', {}, 'External / unknown'),
+        h('p', { class: 'muted' }, 'Traffic to addresses that are not in the inventory (internet, other sites, or hosts not yet discovered).'),
+        gw ? h('p', { class: 'muted' }, `Drawn from ${gw.label}, the way out of this network. Devices without a known link hang off it, and their outside traffic is shown on that line.`) : null,
+        h('a', { href: '#/traffic' }, 'See conversations →')));
+      return;
+    }
     showDevice(n.id);
   }
   window_.addEventListener('change', load);
