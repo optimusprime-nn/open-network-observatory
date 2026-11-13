@@ -19,6 +19,7 @@ use OPNsense\Core\Backend;
  *   GET  /api/ono/service/health    daemon GET /api/v1/health, fetched by the firewall
  *   GET  /api/ono/service/stats     daemon GET /api/v1/stats (token sent server-side)
  *   GET  /api/ono/service/endpoint  where a browser can reach the ONO web UI
+ *   GET  /api/ono/service/version   configd "ono version" (installed plugin version)
  */
 class ServiceController extends ApiMutableServiceControllerBase
 {
@@ -41,6 +42,15 @@ class ServiceController extends ApiMutableServiceControllerBase
             'status' => trim($lines[0]) === 'OK' ? 'ok' : 'failed',
             'output' => $output,
         ];
+    }
+
+    /**
+     * The installed os-ono package version; null when pkg does not know it.
+     */
+    public function versionAction()
+    {
+        $version = trim((new Backend())->configdRun('ono version'));
+        return ['plugin' => $version !== '' ? $version : null];
     }
 
     public function healthAction()
