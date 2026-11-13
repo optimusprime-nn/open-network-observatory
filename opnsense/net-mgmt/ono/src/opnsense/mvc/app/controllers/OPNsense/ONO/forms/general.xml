@@ -17,7 +17,7 @@
         <id>ono.general.listen_address</id>
         <label>Listen address</label>
         <type>text</type>
-        <help>Address the ONO web UI and HTTP API listen on. The default 127.0.0.1 is only reachable from the firewall itself (use an SSH tunnel, or the status panel on the Dashboard page). To open the UI from a LAN browser, enter the firewall's LAN address (or 0.0.0.0 for all interfaces) and set a token. Traffic is plain HTTP: the token is visible to anyone who can capture traffic between the browser and the firewall.</help>
+        <help>Address the ONO web UI and HTTP API listen on. The default 127.0.0.1 is only reachable from the firewall itself (use an SSH tunnel, or the status panel on the Dashboard page). To open the UI from a LAN browser, enter the firewall's LAN address (or 0.0.0.0 for all interfaces), set a token, and make sure a LAN firewall rule passes TCP to this port on the firewall. With HTTPS off the token travels in plain text.</help>
     </field>
     <field>
         <id>ono.general.listen_port</id>
@@ -29,7 +29,21 @@
         <id>ono.general.tls</id>
         <label>HTTPS</label>
         <type>checkbox</type>
-        <help>Serve the ONO web UI over HTTPS with a self-signed certificate that the service creates (as root) in /usr/local/etc/ono at its first start (replace ono-tls-cert.pem / ono-tls-key.pem with your own if you like). Needed to embed the UI in this HTTPS web GUI and to keep the token private on the network.</help>
+        <help>Serve the ONO web UI over HTTPS with the certificate selected below. Needed to embed the UI in this HTTPS web GUI and to keep the token private on the network.</help>
+    </field>
+    <field>
+        <id>ono.general.certificate</id>
+        <label>Certificate</label>
+        <type>dropdown</type>
+        <help>Certificate (with its private key) from System: Trust: Certificates for the ONO web UI. "Same as the web GUI" follows System: Settings: Administration, so a browser that trusts the firewall's GUI (and a host that sends HSTS) trusts ONO too. It is copied to /usr/local/etc/ono at every start or restart of the service: after an ACME renewal, restart ONO (an ACME automation can run "Restart Open Network Observatory"). If the certificate cannot be found, ONO keeps the copy it has, or creates a self-signed one.</help>
+    </field>
+    <field>
+        <id>ono.general.allowed_hosts</id>
+        <label>Additional host names</label>
+        <type>select_multiple</type>
+        <style>tokenize</style>
+        <allownew>true</allownew>
+        <help>Other DNS names the ONO web UI is opened by, for example a name pointing at this firewall or used by a reverse proxy. The firewall's own host name and its full name, its addresses and localhost are always accepted; requests for any other name are refused (DNS rebinding protection).</help>
     </field>
     <field>
         <id>ono.general.token</id>

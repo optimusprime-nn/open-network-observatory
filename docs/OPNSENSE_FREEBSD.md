@@ -151,27 +151,41 @@ package still has to be installed separately.
    with the token added server-side), and a "Check configuration" button
    (`configctl ono check`, i.e. `ono check-config`).
 
-### The ONO web UI and the token
+### The ONO web UI, its name, certificate and token
 
 The plugin does not reverse-proxy the ONO UI. The Dashboard page links to (and,
-when possible, frames) `http://<firewall>:<port>/` directly:
+when possible, frames) `https://<firewall>:<port>/` directly:
 
 - With the default `127.0.0.1` listen address no browser can reach it except
   through an SSH tunnel: `ssh -L 8787:127.0.0.1:8787 root@<firewall>`, then
-  `http://127.0.0.1:8787/`.
+  `https://127.0.0.1:8787/`.
 - To reach it from the LAN, set the listen address to the firewall's LAN address
   (or `0.0.0.0`) **and a token**; the plugin refuses a non-loopback address
-  without one. The default LAN rule usually allows LAN clients to reach the
-  firewall; WAN access would need an explicit rule and is not recommended.
+  without one. LAN clients also need a firewall rule that passes TCP to that
+  port on the firewall (the default "LAN net to any" rule does; a LAN without it
+  times out). WAN access would need an explicit rule and is not recommended.
+- **Names.** ONO refuses requests for host names it does not know (DNS
+  rebinding protection). The firewall's host name and full name (System:
+  Settings: General), its addresses and `localhost` are always accepted; add
+  any other name (a DNS alias, a reverse proxy's name) under **Additional host
+  names**.
+- **Certificate.** With HTTPS on (the default), ONO uses the certificate chosen
+  under **Certificate**, by default the web GUI's (System: Settings:
+  Administration). `scripts/OPNsense/ONO/export_cert.php` copies it with its CA
+  chain to `/usr/local/etc/ono/ono-tls-cert.pem` and its key to
+  `ono-tls-key.pem` (root:ono, 0640) before every start or restart of the
+  service. Using the GUI's certificate matters when the GUI sends HSTS: HSTS
+  applies to the host name on every port, so a browser will not let anyone
+  click past a self-signed certificate on `https://<firewall name>:8787`.
+  After an ACME renewal restart ONO (an ACME automation can run "Restart Open
+  Network Observatory"); at boot the last exported copy is used. If the
+  certificate cannot be found, the existing copy is kept, or the rc.d script
+  creates a self-signed pair.
 - The ONO UI asks for the token once and stores it in the browser for the ONO
-  origin. It is sent over **plain HTTP** on every request, so anyone able to
-  capture LAN traffic can read it. Treat it as a shared secret for a trusted
-  network only.
-- The OPNsense GUI is normally served over HTTPS; browsers block an `http://`
-  iframe inside an `https://` page (mixed content), so the page then offers a
-  link that opens in a new tab instead. Whether the ONO daemon or the OPNsense
-  GUI's security headers permit framing at all has not been checked.
-
+  origin. With HTTPS it is encrypted on the wire; with HTTPS off it is sent in
+  plain text on every request.
+- Whether the OPNsense GUI's security headers permit framing the ONO UI has not
+  been checked; the page always offers a link that opens it in a new tab.
 ### Logs
 
 The daemon logs to syslog with program name `ono`. The plugin installs a local
