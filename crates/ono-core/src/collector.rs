@@ -370,7 +370,7 @@ impl Collector {
             .lock()
             .map(|m| m.values().cloned().collect())
             .unwrap_or_default();
-        list.sort_by(|a, b| b.last.cmp(&a.last));
+        list.sort_by_key(|d| std::cmp::Reverse(d.last));
         list
     }
 
