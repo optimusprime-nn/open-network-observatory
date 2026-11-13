@@ -189,6 +189,17 @@ def main():
                "priv_protocol": "aes", "priv_password": "privpassé"}]:
         errors.append(f"awkward: snmp.v3 = {v3!r}")
 
+    # 2b. Host names: the firewall's names plus extra ones, lower-cased, no duplicates.
+    d = copy.deepcopy(data)
+    d["system"] = {"hostname": "OPN1", "domain": "example.net"}
+    d["OPNsense"]["ONO"]["general"]["allowed_hosts"] = "ono.example.net, opn1.EXAMPLE.net,proxy.example.org"
+    doc = tomllib.loads(render("OPNsense/ONO/ono.toml", d))
+    hosts = doc["server"]["allowed_hosts"]
+    if hosts != ["opn1", "opn1.example.net", "ono.example.net", "proxy.example.org"]:
+        errors.append(f"host names: allowed_hosts = {hosts!r}")
+    if doc["server"].get("cert", "") != "" or doc["server"].get("key", "") != "":
+        errors.append("host names: cert/key must stay empty (export_cert.php writes the default files)")
+
     # 3. Section missing entirely (plugin installed, never saved).
     doc = tomllib.loads(render("OPNsense/ONO/ono.toml", {"OPNsense": {}}))
     errors += check_keys(doc, ref, "empty")
