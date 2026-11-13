@@ -28,6 +28,15 @@ if [ ! -x "${RC}" ]; then
 fi
 
 case "$1" in
+start|restart)
+	# The dashboard certificate comes from System: Trust; ONO reads it at
+	# start, so refresh the copy first (e.g. after an ACME renewal). A failed
+	# export is reported but does not keep ONO from starting.
+	/usr/local/opnsense/scripts/OPNsense/ONO/export_cert.php
+	;;
+esac
+
+case "$1" in
 start)
 	exec "${RC}" start
 	;;
