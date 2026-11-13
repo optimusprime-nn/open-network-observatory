@@ -6,7 +6,14 @@ name: Release
 on:
   push:
     tags: ['v*']
+  # Installer and archive builds are checked on pull requests that touch
+  # packaging, dependencies or workflows; Rust CI builds every change.
   pull_request:
+    paths:
+      - 'packaging/**'
+      - '.github/**'
+      - '**/Cargo.toml'
+      - 'Cargo.lock'
   workflow_dispatch:
 
 permissions:
