@@ -3,7 +3,7 @@
         <id>ono.discovery.enabled</id>
         <label>Enable discovery</label>
         <type>checkbox</type>
-        <help>Off by default on a firewall. Actively probe hosts on the networks below; set Networks to your LAN subnets first, because leaving it empty auto-detects every attached subnet including WAN. Probing is visible traffic; only scan networks you are responsible for.</help>
+        <help>Off by default on a firewall. Actively probe hosts on the networks below; set Networks to your LAN subnets first, because leaving it empty auto-detects every attached subnet including WAN. Probing is visible traffic; only scan networks you are responsible for. With CrowdSec or Suricata on this firewall, whitelist your LAN in it first: late answers to probes are blocked and logged by pf, and CrowdSec's pf-scan-multi_ports scenario can then ban the probed host (seen: a NAS banned at the first sweep).</help>
     </field>
     <field>
         <id>ono.discovery.networks</id>
