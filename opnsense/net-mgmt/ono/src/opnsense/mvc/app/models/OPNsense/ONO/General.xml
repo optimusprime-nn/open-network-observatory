@@ -29,6 +29,16 @@
                 <Default>1</Default>
                 <Required>Y</Required>
             </tls>
+            <!-- Empty: the web GUI's certificate (system.webgui.ssl-certref). -->
+            <certificate type="CertificateField">
+                <BlankDesc>Same as the web GUI</BlankDesc>
+                <ValidationMessage>Please select a certificate from System: Trust: Certificates.</ValidationMessage>
+            </certificate>
+            <allowed_hosts type="HostnameField">
+                <AsList>Y</AsList>
+                <IpAllowed>N</IpAllowed>
+                <ValidationMessage>Please provide host names, for example ono.example.com.</ValidationMessage>
+            </allowed_hosts>
         </general>
         <!-- [netflow] -->
         <netflow>

@@ -21,6 +21,14 @@ WWW: https://github.com/optimusprime-nn/open-network-observatory
 Changelog
 ---------
 
+0.1_2
+
+* Certificate setting: the ONO web UI uses a certificate from System: Trust,
+  by default the web GUI's, so it is trusted wherever the GUI is (and works
+  on a host name that sends HSTS); copied at every service start/restart
+* Additional host names: other DNS names the ONO web UI may be opened by
+  (the firewall's own names are always accepted)
+
 0.1_1
 
 * Package description lists the protocols ONO decodes (NetFlow v5/v9,
