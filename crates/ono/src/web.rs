@@ -973,12 +973,17 @@ async fn topology(
     let w = app.online_window_ms();
     let scope = crate::scope::scope(&app, &who).await?;
     let v = blocking(&app, move |a| {
-        let mut t = a.store.topology(w, q.minutes.unwrap_or(5)).map_err(s)?;
+        let hints = crate::net::gateway_hints();
+        let mut t = a
+            .store
+            .topology_via(w, q.minutes.unwrap_or(5), &hints)
+            .map_err(s)?;
         if let Some(scope) = scope {
             // Their devices and the links between them; no outside node.
             t.nodes.retain(|n| scope.devices.contains(&n.id));
             t.edges
                 .retain(|e| scope.devices.contains(&e.from) && scope.devices.contains(&e.to));
+            t.gateway = t.gateway.filter(|g| scope.devices.contains(g));
             return Ok(json!(t));
         }
         let mut v = json!(t);
