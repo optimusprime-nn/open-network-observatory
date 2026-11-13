@@ -2080,3 +2080,70 @@ fn ipv4_becomes_the_primary_address_of_a_dual_stack_device() {
     let d = s.devices("00:50:56:00:00:40", 10, 0, 600_000).unwrap();
     assert_eq!(d[0].ip.as_deref(), Some("2001:db8::40"));
 }
+
+#[test]
+fn placeholder_names_are_treated_as_missing() {
+    use crate::ingest::real_name;
+    for p in [
+        "(none)",
+        "(NONE)",
+        " localhost ",
+        "localhost.localdomain",
+        "unknown",
+        "-",
+        "",
+    ] {
+        assert_eq!(real_name(Some(p)), None, "{p:?}");
+    }
+    assert_eq!(
+        real_name(Some(" nas1.example.net ")),
+        Some("nas1.example.net")
+    );
+    assert_eq!(real_name(Some("nonetheless")), Some("nonetheless"));
+    assert_eq!(real_name(None), None);
+
+    let (_d, s) = open();
+    let mut a = switch_obs("10.0.0.2", "(none)", true);
+    a.mac = Some(mac("00:11:22:33:44:01"));
+    a.hostname = Some("(none)".into());
+    let mut b = switch_obs("10.0.0.3", "(none)", true);
+    b.mac = Some(mac("00:11:22:33:44:02"));
+    s.record_discovery(vec![a, b], None);
+    s.flush();
+    let devices = s.devices("", 100, 0, 3_600_000).unwrap();
+    assert_eq!(
+        devices.len(),
+        2,
+        "a shared placeholder sysName must not merge devices: {devices:?}"
+    );
+    let mut names: Vec<_> = devices.iter().map(|d| d.name.as_str()).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["10.0.0.2", "10.0.0.3"]);
+}
+
+#[test]
+fn migration_clears_stored_placeholder_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.db");
+    let s = Store::open(&path, StoreConfig::default()).unwrap();
+    s.record_discovery(vec![obs("10.0.0.9", None)], None);
+    s.flush();
+    s.close();
+    let c = Connection::open(&path).unwrap();
+    c.execute_batch(
+        "UPDATE devices SET hostname = '(none)', sys_name = 'localhost.localdomain';
+         UPDATE addresses SET hostname = '(none)';
+         DELETE FROM schema_migrations WHERE version = 12;",
+    )
+    .unwrap();
+    drop(c);
+    let s = Store::open(&path, StoreConfig::default()).unwrap();
+    let devices = s.devices("", 100, 0, 3_600_000).unwrap();
+    assert_eq!(devices[0].name, "10.0.0.9");
+    let detail = s.device(devices[0].id, 3_600_000).unwrap().unwrap();
+    assert!(
+        detail.addresses.iter().all(|a| a.hostname.is_none()),
+        "{:?}",
+        detail.addresses
+    );
+}

@@ -468,6 +468,25 @@ ALTER TABLE collectors ADD COLUMN traffic_top_ms INTEGER;
 ALTER TABLE collectors ADD COLUMN dashboard_url TEXT;
 "#,
     ),
+    (
+        12,
+        r#"
+-- Placeholder names such as "(none)" and "localhost" mean no name: clear
+-- them so devices show their address (same rule as ingest::real_name).
+UPDATE devices SET hostname = NULL WHERE lower(CASE WHEN instr(trim(hostname), '.') > 0
+    THEN substr(trim(hostname), 1, instr(trim(hostname), '.') - 1) ELSE trim(hostname) END)
+    IN ('', '(none)', 'none', 'localhost', 'unknown', '(unknown)', '-');
+UPDATE devices SET sys_name = NULL WHERE lower(CASE WHEN instr(trim(sys_name), '.') > 0
+    THEN substr(trim(sys_name), 1, instr(trim(sys_name), '.') - 1) ELSE trim(sys_name) END)
+    IN ('', '(none)', 'none', 'localhost', 'unknown', '(unknown)', '-');
+UPDATE devices SET label = NULL WHERE lower(CASE WHEN instr(trim(label), '.') > 0
+    THEN substr(trim(label), 1, instr(trim(label), '.') - 1) ELSE trim(label) END)
+    IN ('', '(none)', 'none', 'localhost', 'unknown', '(unknown)', '-');
+UPDATE addresses SET hostname = NULL WHERE lower(CASE WHEN instr(trim(hostname), '.') > 0
+    THEN substr(trim(hostname), 1, instr(trim(hostname), '.') - 1) ELSE trim(hostname) END)
+    IN ('', '(none)', 'none', 'localhost', 'unknown', '(unknown)', '-');
+"#,
+    ),
 ];
 
 /// FNV-1a: stable across Rust versions, enough to detect edits.
