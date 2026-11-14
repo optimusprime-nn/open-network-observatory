@@ -2242,3 +2242,88 @@ fn migration_clears_stored_placeholder_names() {
         detail.addresses
     );
 }
+
+#[test]
+fn access_point_radio_ports_place_every_client() {
+    use crate::ingest::is_wireless_ap_port;
+    for yes in [
+        "phy0-ap0", "phy1-ap1", "wlan0", "WLAN1", "wlan0-1", "ath0", "wl1", "ra0", "rai0",
+    ] {
+        assert!(is_wireless_ap_port(yes), "{yes}");
+    }
+    for no in [
+        "phy0-sta0",
+        "phy0-mesh0",
+        "mesh0",
+        "apcli0",
+        "lan",
+        "eth0",
+        "br-lan",
+        "rack1",
+        "wan",
+        "Gi1/0/5",
+    ] {
+        assert!(!is_wireless_ap_port(no), "{no}");
+    }
+
+    let (_d, s) = open();
+    let now = now_ms() as u64;
+    let mut ap = HostObservation::new(ip("10.0.5.2"), ObservationSource::Snmp, now);
+    let entry = |m: String, port: &str| FdbFacts {
+        mac: mac(&m),
+        port: port.into(),
+        vlan: None,
+    };
+    let mut fdb: Vec<FdbFacts> = (1..=5)
+        .map(|i| entry(format!("00:50:56:00:05:{i:02x}"), "phy0-ap0"))
+        .collect();
+    // The wired uplink sees the rest of the LAN: still not used.
+    fdb.extend((1..=5).map(|i| entry(format!("00:50:56:00:06:{i:02x}"), "lan")));
+    ap.snmp = Some(SnmpFacts {
+        sys_name: Some("upstairs-ap".into()),
+        kind: DeviceKind::AccessPoint,
+        fdb,
+        ..Default::default()
+    });
+    s.record_discovery(vec![ap], None);
+    s.flush();
+    let t = s.topology(3_600_000, 5).unwrap();
+    let ap_id = t
+        .nodes
+        .iter()
+        .find(|n| n.label == "upstairs-ap")
+        .unwrap()
+        .id;
+    let radio: Vec<_> = t
+        .edges
+        .iter()
+        .filter(|e| e.kind == "fdb" && e.from == ap_id)
+        .collect();
+    assert_eq!(radio.len(), 5, "{radio:?}");
+    assert!(
+        radio
+            .iter()
+            .all(|e| e.from_port == "phy0-ap0" && e.confidence == "medium")
+    );
+
+    // The switch port towards the AP sees one client alone: it stays on
+    // the radio.
+    let mut sw = HostObservation::new(ip("10.0.5.1"), ObservationSource::Snmp, now);
+    sw.snmp = Some(SnmpFacts {
+        sys_name: Some("core".into()),
+        kind: DeviceKind::Switch,
+        fdb: vec![entry("00:50:56:00:05:01".into(), "Gi1/0/9")],
+        ..Default::default()
+    });
+    s.record_discovery(vec![sw], None);
+    s.flush();
+    let t = s.topology(3_600_000, 5).unwrap();
+    assert_eq!(
+        t.edges
+            .iter()
+            .filter(|e| e.kind == "fdb" && e.from == ap_id)
+            .count(),
+        5
+    );
+    assert!(t.edges.iter().all(|e| e.from_port != "Gi1/0/9"));
+}
