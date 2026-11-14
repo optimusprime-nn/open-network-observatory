@@ -761,7 +761,17 @@ fn snmp(
         if let Some(a) = n.remote_mgmt_ip {
             attach_address(tx, remote, a, None, None, ObservationSource::Snmp, now)?;
         }
-        set_kind(tx, remote, n.remote_kind, false)?;
+        // A neighbour's advertised capabilities are a guess (an OpenWrt
+        // access point advertises Router because it forwards IP); a device
+        // that answers SNMP itself keeps its own classification.
+        let self_described: bool = tx.query_row(
+            "SELECT snmp = 1 FROM devices WHERE id = ?1",
+            [remote],
+            |r| r.get(0),
+        )?;
+        if !self_described {
+            set_kind(tx, remote, n.remote_kind, false)?;
+        }
         touch(tx, remote, now)?;
         let kind = match n.protocol {
             NeighborProtocol::Lldp => "lldp",
