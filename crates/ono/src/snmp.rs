@@ -91,17 +91,33 @@ fn kind_from_caps(caps: &[&str]) -> DeviceKind {
     }
 }
 
+/// IANAifType ieee80211: a Wi-Fi radio.
+const IF_TYPE_IEEE80211: u32 = 71;
+
 fn interfaces(client: &Client) -> Vec<InterfaceFacts> {
-    mib::interfaces(client)
-        .unwrap_or_default()
-        .into_iter()
+    interface_facts(mib::interfaces(client).unwrap_or_default())
+}
+
+fn if_name(i: &mib::Interface) -> String {
+    i.name
+        .clone()
+        .or_else(|| i.descr.clone())
+        .unwrap_or_else(|| format!("if{}", i.index))
+}
+
+/// Names of the interfaces whose ifType says they are Wi-Fi radios.
+fn radio_ports(raw: &[mib::Interface]) -> Vec<String> {
+    raw.iter()
+        .filter(|i| i.kind == Some(IF_TYPE_IEEE80211))
+        .map(if_name)
+        .collect()
+}
+
+fn interface_facts(raw: Vec<mib::Interface>) -> Vec<InterfaceFacts> {
+    raw.into_iter()
         .map(|i| InterfaceFacts {
             index: i.index,
-            name: i
-                .name
-                .clone()
-                .or_else(|| i.descr.clone())
-                .unwrap_or_else(|| format!("if{}", i.index)),
+            name: if_name(&i),
             descr: i.descr.unwrap_or_default(),
             alias: i.alias.unwrap_or_default(),
             mac: i.mac.map(|m| Mac(m.0)).filter(Mac::is_unicast),
@@ -124,7 +140,9 @@ pub fn probe_at(agent: SocketAddr, cfg: &Snmp) -> Option<SnmpFacts> {
         return None;
     }
     let (client, sys) = ono_snmp::probe(agent, &creds, client_config(cfg))?;
-    let ifaces = interfaces(&client);
+    let raw_ifaces = mib::interfaces(&client).unwrap_or_default();
+    let radio_ports = radio_ports(&raw_ifaces);
+    let ifaces = interface_facts(raw_ifaces);
     let if_name: HashMap<u32, String> = ifaces.iter().map(|i| (i.index, i.name.clone())).collect();
     let port_name = |idx: Option<u32>, fallback: String| {
         idx.and_then(|i| if_name.get(&i).cloned())
@@ -197,6 +215,7 @@ pub fn probe_at(agent: SocketAddr, cfg: &Snmp) -> Option<SnmpFacts> {
         fdb,
         arp,
         addresses,
+        radio_ports,
     })
 }
 
