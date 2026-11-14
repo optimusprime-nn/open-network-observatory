@@ -2087,6 +2087,8 @@ fn placeholder_names_are_treated_as_missing() {
     for p in [
         "(none)",
         "(NONE)",
+        "null",
+        "(null)",
         " localhost ",
         "localhost.localdomain",
         "unknown",
@@ -2131,9 +2133,9 @@ fn migration_clears_stored_placeholder_names() {
     s.close();
     let c = Connection::open(&path).unwrap();
     c.execute_batch(
-        "UPDATE devices SET hostname = '(none)', sys_name = 'localhost.localdomain';
+        "UPDATE devices SET hostname = '(none)', sys_name = 'localhost.localdomain', label = 'null';
          UPDATE addresses SET hostname = '(none)';
-         DELETE FROM schema_migrations WHERE version = 12;",
+         DELETE FROM schema_migrations WHERE version IN (12, 13);",
     )
     .unwrap();
     drop(c);
