@@ -487,6 +487,16 @@ UPDATE addresses SET hostname = NULL WHERE lower(CASE WHEN instr(trim(hostname),
     IN ('', '(none)', 'none', 'localhost', 'unknown', '(unknown)', '-');
 "#,
     ),
+    (
+        13,
+        r#"
+-- The literal "null" (sent by some LLDP agents) is a placeholder too.
+UPDATE devices SET hostname = NULL WHERE lower(trim(hostname)) IN ('null', '(null)');
+UPDATE devices SET sys_name = NULL WHERE lower(trim(sys_name)) IN ('null', '(null)');
+UPDATE devices SET label = NULL WHERE lower(trim(label)) IN ('null', '(null)');
+UPDATE addresses SET hostname = NULL WHERE lower(trim(hostname)) IN ('null', '(null)');
+"#,
+    ),
 ];
 
 /// FNV-1a: stable across Rust versions, enough to detect edits.
