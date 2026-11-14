@@ -4,7 +4,7 @@ use crate::{Result, Store, now_ms};
 use ono_core::inventory::DeviceKind;
 use rusqlite::{OptionalExtension, Row, params};
 use serde::Serialize;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct DeviceFilter<'a> {
@@ -242,6 +242,10 @@ pub const EXTERNAL_NODE: i64 = -1;
 
 /// Most devices drawn with a traffic line to [`EXTERNAL_NODE`] (the busiest).
 pub const MAX_EXTERNAL_EDGES: usize = 30;
+
+/// A host's place behind an unmanaged switch (low-confidence FDB) is drawn
+/// while a discovery run has confirmed it within this long.
+const SHARED_PORT_FRESH_MS: i64 = 3 * 3_600_000;
 
 const DEVICE_COLUMNS: &str =
     "d.id, d.label, d.kind, d.vendor, d.primary_ip, d.primary_mac, d.hostname,
@@ -868,7 +872,11 @@ impl Store {
             let mut physical: HashSet<i64> = HashSet::new();
             let mut seen: HashSet<(i64, i64, String)> = HashSet::new();
             let mut edges = Vec::new();
-            for e in raw.iter().filter(|e| e.kind != "arp") {
+            // A host behind an unmanaged switch (low-confidence FDB) is
+            // drawn there only if nothing more specific places it: the AP
+            // whose export carries its traffic, below, comes first.
+            let shared_port = |e: &TopoEdge| e.kind == "fdb" && e.confidence == "low";
+            for e in raw.iter().filter(|e| e.kind != "arp" && !shared_port(e)) {
                 physical.insert(e.from);
                 physical.insert(e.to);
                 let key = (e.from.min(e.to), e.from.max(e.to), e.kind.clone());
@@ -961,6 +969,46 @@ impl Store {
                     to: host,
                     to_port: String::new(),
                     kind: "exporter".into(),
+                    confidence: "low".into(),
+                    bytes_per_s: 0,
+                });
+            }
+            // A host several shared ports see (the unmanaged switch's port,
+            // and an AP's or a switch's port towards the rest of the LAN) is
+            // on the one with the fewest hosts: the closest to it. Placements
+            // not refreshed by the last few discovery runs are left out.
+            let fresh_after = now_ms() - SHARED_PORT_FRESH_MS;
+            let shared: Vec<(i64, String, i64)> = c
+                .prepare_cached(
+                    "SELECT a_device, a_port, b_device FROM links
+                     WHERE kind = 'fdb' AND confidence = 'low' AND last_seen >= ?1",
+                )?
+                .query_map([fresh_after], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect::<rusqlite::Result<_>>()?;
+            let mut port_hosts: HashMap<(i64, &str), usize> = HashMap::new();
+            for (dev, port, _) in &shared {
+                *port_hosts.entry((*dev, port.as_str())).or_default() += 1;
+            }
+            let mut closest: BTreeMap<i64, (usize, i64, &str)> = BTreeMap::new();
+            for (dev, port, host) in &shared {
+                if physical.contains(host) {
+                    continue;
+                }
+                let candidate = (port_hosts[&(*dev, port.as_str())], *dev, port.as_str());
+                closest
+                    .entry(*host)
+                    .and_modify(|best| *best = (*best).min(candidate))
+                    .or_insert(candidate);
+            }
+            for (host, (_, dev, port)) in closest {
+                physical.insert(host);
+                seen.insert((dev.min(host), dev.max(host), "fdb".into()));
+                edges.push(TopoEdge {
+                    from: dev,
+                    from_port: port.to_string(),
+                    to: host,
+                    to_port: String::new(),
+                    kind: "fdb".into(),
                     confidence: "low".into(),
                     bytes_per_s: 0,
                 });
