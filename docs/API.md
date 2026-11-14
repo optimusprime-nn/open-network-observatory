@@ -136,7 +136,8 @@ apply. Prometheus: `ono_service_up`, `ono_service_response_milliseconds`,
 switch port or AP radio: `medium` on an edge port with at most 2 MACs or a radio (ifType ieee80211, or an OpenWrt-style name such as `phy0-ap0` or `wlan0`); `low` on a
 port with 3 to 64 MACs, no LLDP/CDP neighbour and no router, firewall or switch MAC on it, such as one leading to an unmanaged switch, drawn
 on the one such port that sees the fewest hosts and only when no edge port, radio or exporter places
-the device), `arp` (layer-3 adjacency via a router/gateway), `exporter` (a device placed behind
+the device), `arp` (layer-3 adjacency: the host is in a router's or firewall's ARP table; ARP
+tables of switches, access points and other devices are not drawn), `exporter` (a device placed behind
 the NetFlow exporter, such as an access point running softflowd, that carried most of its traffic
 to addresses outside the inventory in the traffic window; never the gateway's own export, never a
 device with an LLDP/CDP link or a medium-confidence FDB link), `flow` (traffic seen only), with
