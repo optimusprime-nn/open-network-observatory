@@ -133,5 +133,8 @@ apply. Prometheus: `ono_service_up`, `ono_service_response_milliseconds`,
 
 `kind` for nodes: `router`, `switch`, `firewall`, `access_point`, `server`, `workstation`,
 `printer`, `phone`, `iot`, `unknown`. Edge `kind`: `lldp`, `cdp`, `fdb` (MAC learned on a
-switch port), `arp` (layer-3 adjacency via a router/gateway), `flow` (traffic seen only), with
-`confidence` `high` (LLDP/CDP), `medium` (FDB), `low` (ARP/flow inference).
+switch port), `arp` (layer-3 adjacency via a router/gateway), `exporter` (a device placed behind
+the NetFlow exporter, such as an access point running softflowd, that carried most of its traffic
+to addresses outside the inventory in the traffic window; never the gateway's own export, never a
+device with an LLDP/CDP/FDB link), `flow` (traffic seen only), with
+`confidence` `high` (LLDP/CDP), `medium` (FDB), `low` (ARP/exporter/flow inference).
