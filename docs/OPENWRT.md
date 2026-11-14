@@ -10,7 +10,9 @@ the AP can provide. Each part is optional.
 | NetFlow | Clients that send traffic to the internet, placed behind the AP that carries it (dotted, low confidence); traffic per client | `softflowd` |
 
 A client the AP has on a radio stays there even when a switch also sees it on
-the port towards the AP. A client placed by neither FDB nor NetFlow hangs off
+the port towards the AP. Without the bridge table or NetFlow, clients hang off
+the switch port towards the AP (dotted, low confidence), as hosts behind an
+unmanaged switch do. A client placed by neither FDB nor NetFlow hangs off
 the gateway. ARP tables of APs and switches are not used to place hosts
 (only routers' and firewalls' are), because they list hosts from all over the
 LAN.

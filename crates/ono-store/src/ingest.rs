@@ -16,14 +16,21 @@ use std::{
     time::SystemTime,
 };
 
-/// A switch port with more learned MACs than this is treated as an uplink
-/// (or an unmanaged switch/AP behind it) and not used to place hosts.
+/// A switch port with at most this many learned MACs is an edge port: the
+/// hosts are on it (medium confidence). A port with more, and no LLDP/CDP
+/// neighbour, leads to an unmanaged switch: its hosts are placed on it with
+/// low confidence, unless they are on an edge port or an AP radio elsewhere.
 const EDGE_PORT_MAX_MACS: usize = 2;
 
-/// How long a client an access point saw on its radio is kept there against
-/// a switch that sees it on a port (the one towards the AP): a few discovery
-/// runs, after which a client that moved to a wired port follows the switch.
-const RADIO_PLACEMENT_FRESH_MS: i64 = 3 * 3_600_000;
+/// A port with more MACs than this is a trunk towards a network ONO does not
+/// see (no LLDP/CDP), not a small unmanaged switch: not used to place hosts.
+const SHARED_PORT_MAX_MACS: usize = 64;
+
+/// How long a host placed on an AP radio or an edge port is kept there
+/// against a less specific port that also sees it (the one towards that AP
+/// or switch): a few discovery runs, after which a host that moved follows
+/// the new port.
+const FDB_PLACEMENT_FRESH_MS: i64 = 3 * 3_600_000;
 
 /// An access point's own radio interface (Linux/OpenWrt names such as
 /// `phy0-ap0`, `wlan1`, `wlan0-1`, `ath0`, `wl0`, `ra0`, `rai0`): every MAC on
@@ -593,7 +600,8 @@ fn link(
     tx.execute(
         "INSERT INTO links(a_device, a_port, b_device, b_port, kind, confidence, first_seen, last_seen)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)
-         ON CONFLICT(a_device, a_port, b_device, b_port, kind) DO UPDATE SET last_seen = excluded.last_seen",
+         ON CONFLICT(a_device, a_port, b_device, b_port, kind)
+         DO UPDATE SET last_seen = excluded.last_seen, confidence = excluded.confidence",
         params![a, a_port, b, b_port, kind, confidence, now],
     )?;
     Ok(())
@@ -811,8 +819,16 @@ fn snmp(
         }
     }
     for (port, macs) in by_port {
+        if uplinks.contains(port) {
+            continue;
+        }
         let radio = is_wireless_ap_port(port);
-        if uplinks.contains(port) || (macs.len() > EDGE_PORT_MAX_MACS && !radio) {
+        // An edge port has the host itself (and maybe a VM or a phone behind
+        // it); an AP radio has its clients. A busier port without an LLDP/CDP
+        // neighbour leads to an unmanaged switch or a hub: the hosts are
+        // behind it, but a more specific place found anywhere wins.
+        let edge = radio || macs.len() <= EDGE_PORT_MAX_MACS;
+        if !edge && macs.len() > SHARED_PORT_MAX_MACS {
             continue;
         }
         for mac in macs {
@@ -822,28 +838,38 @@ fn snmp(
             let host = resolve(tx, None, Some(mac), None, now)?;
             attach_mac(tx, host, mac, now)?;
             touch(tx, host, now)?;
+            let elsewhere: Vec<(String, String)> = tx
+                .prepare_cached(
+                    "SELECT a_port, confidence FROM links
+                     WHERE kind = 'fdb' AND b_device = ?1 AND a_device <> ?2 AND last_seen >= ?3",
+                )?
+                .query_map(params![host, device, now - FDB_PLACEMENT_FRESH_MS], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })?
+                .collect::<rusqlite::Result<_>>()?;
             // A client an access point has on its radio stays there: the
             // switch port it also shows up on is the one towards that AP.
-            if !radio
-                && tx
-                    .prepare_cached(
-                        "SELECT a_port FROM links
-                         WHERE kind = 'fdb' AND b_device = ?1 AND a_device <> ?2 AND last_seen >= ?3",
-                    )?
-                    .query_map(params![host, device, now - RADIO_PLACEMENT_FRESH_MS], |r| {
-                        r.get::<_, String>(0)
-                    })?
-                    .filter_map(Result::ok)
-                    .any(|p| is_wireless_ap_port(&p))
-            {
+            if !radio && elsewhere.iter().any(|(p, _)| is_wireless_ap_port(p)) {
                 continue;
             }
-            // A host sits on one edge port at a time: replace older placements.
-            tx.execute(
-                "DELETE FROM links WHERE kind = 'fdb' AND b_device = ?1 AND NOT (a_device = ?2 AND a_port = ?3)",
-                params![host, device, port],
-            )?;
-            link(tx, device, port, host, "", "fdb", "medium", now)?;
+            // A host on an edge port somewhere is not moved to a shared one
+            // (the port towards that switch).
+            if !edge && elsewhere.iter().any(|(_, c)| c == "medium") {
+                continue;
+            }
+            if edge {
+                // A host sits on one edge port at a time: replace older
+                // placements, shared ports included.
+                tx.execute(
+                    "DELETE FROM links WHERE kind = 'fdb' AND b_device = ?1 AND NOT (a_device = ?2 AND a_port = ?3)",
+                    params![host, device, port],
+                )?;
+                link(tx, device, port, host, "", "fdb", "medium", now)?;
+            } else {
+                // Every shared port that sees the host is kept: the map draws
+                // it on the one with the fewest hosts (the closest).
+                link(tx, device, port, host, "", "fdb", "low", now)?;
+            }
         }
     }
     Ok(())
