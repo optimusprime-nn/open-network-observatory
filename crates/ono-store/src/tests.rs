@@ -29,6 +29,15 @@ fn obs(addr: &str, m: Option<&str>) -> HostObservation {
 }
 
 fn packet(src: [u8; 4], dst: [u8; 4], bytes: u64) -> ono_core::netflow::Packet {
+    packet_from("192.0.2.1:2055", src, dst, bytes)
+}
+
+fn packet_from(
+    exporter: &str,
+    src: [u8; 4],
+    dst: [u8; 4],
+    bytes: u64,
+) -> ono_core::netflow::Packet {
     let t = &[
         (field::IPV4_SRC_ADDR, 4),
         (field::IPV4_DST_ADDR, 4),
@@ -47,7 +56,7 @@ fn packet(src: [u8; 4], dst: [u8; 4], bytes: u64) -> ono_core::netflow::Packet {
         .data(256, &[r])
         .build();
     Decoder::default()
-        .decode("192.0.2.1:2055".parse().unwrap(), &p)
+        .decode(exporter.parse().unwrap(), &p)
         .unwrap()
 }
 
@@ -387,6 +396,92 @@ fn unlinked_devices_and_outside_traffic_go_through_the_gateway() {
     assert_eq!(flows.len(), 1, "one line out, from the gateway");
     assert_eq!((flows[0].from, flows[0].to), (g, EXTERNAL_NODE));
     assert_eq!(flows[0].bytes_per_s, 1_000);
+}
+
+#[test]
+fn clients_go_behind_the_access_point_that_exports_their_traffic() {
+    let (_d, s) = open();
+    s.record_discovery(
+        vec![
+            obs("10.0.3.1", Some("00:00:00:00:03:01")),
+            obs("10.0.3.11", Some("00:00:00:00:03:11")),
+            obs("10.0.3.12", Some("00:00:00:00:03:12")),
+            obs("10.0.3.21", Some("00:00:00:00:03:21")),
+            obs("10.0.3.22", Some("00:00:00:00:03:22")),
+            obs("10.0.3.30", Some("00:00:00:00:03:30")),
+        ],
+        None,
+    );
+    let send = |exporter: &str, src: [u8; 4], dst: [u8; 4], bytes: u64| {
+        s.submit_packet(SystemTime::now(), packet_from(exporter, src, dst, bytes));
+    };
+    // Upstairs AP: the phone's and (less of) the laptop's outside traffic,
+    // and the phone talking to the wired NAS.
+    send("10.0.3.11:9995", [10, 0, 3, 21], [8, 8, 8, 8], 50_000);
+    send("10.0.3.11:9995", [10, 0, 3, 22], [1, 1, 1, 1], 10_000);
+    send("10.0.3.11:9995", [10, 0, 3, 21], [10, 0, 3, 30], 100_000);
+    // Downstairs AP: most of the laptop's outside traffic (it roamed), and
+    // the NAS answering a client there.
+    send("10.0.3.12:9995", [10, 0, 3, 22], [8, 8, 8, 8], 40_000);
+    send("10.0.3.12:9995", [10, 0, 3, 30], [10, 0, 3, 21], 100_000);
+    // The firewall exports too and sees everyone's outside traffic.
+    send("10.0.3.1:2055", [10, 0, 3, 21], [8, 8, 8, 8], 500_000);
+    send("10.0.3.1:2055", [10, 0, 3, 30], [9, 9, 9, 9], 500_000);
+    s.flush();
+
+    let t = s.topology_via(3_600_000, 1, &["10.0.3.1".into()]).unwrap();
+    let id = |ip: &str| {
+        t.nodes
+            .iter()
+            .find(|n| n.ip.as_deref() == Some(ip))
+            .unwrap()
+            .id
+    };
+    let (gw, up, down) = (id("10.0.3.1"), id("10.0.3.11"), id("10.0.3.12"));
+    let (phone, laptop, nas) = (id("10.0.3.21"), id("10.0.3.22"), id("10.0.3.30"));
+    let to = |host: i64| {
+        let lines: Vec<_> = t
+            .edges
+            .iter()
+            .filter(|e| e.to == host && e.kind != "flow")
+            .collect();
+        assert_eq!(lines.len(), 1, "one line to {host}: {lines:?}");
+        (
+            lines[0].from,
+            lines[0].kind.as_str(),
+            lines[0].confidence.as_str(),
+            lines[0].bytes_per_s,
+        )
+    };
+    let (from, kind, confidence, bytes) = to(phone);
+    assert_eq!((from, kind, confidence), (up, "exporter", "low"));
+    assert!(bytes > 0, "the phone's outside traffic is on its AP line");
+    assert_eq!(
+        to(laptop).0,
+        down,
+        "the AP that carried most of its traffic"
+    );
+    assert_eq!(to(laptop).1, "exporter");
+    // Traffic between two inventory devices places neither, and the APs
+    // themselves are not anyone's client.
+    assert_eq!(to(nas).0, gw);
+    assert_eq!(to(nas).1, "gateway");
+    assert_eq!(to(up).1, "gateway");
+    assert_eq!(to(down).1, "gateway");
+
+    // Without a gateway every exporter counts: the firewall's own export,
+    // with the most outside traffic, then claims the phone and the NAS.
+    let plain = s.topology(3_600_000, 1).unwrap();
+    let from = |host: i64| {
+        plain
+            .edges
+            .iter()
+            .find(|e| e.to == host && e.kind == "exporter")
+            .map(|e| e.from)
+    };
+    assert_eq!(from(phone), Some(gw));
+    assert_eq!(from(nas), Some(gw));
+    assert_eq!(from(laptop), Some(down));
 }
 
 #[test]
@@ -2087,6 +2182,8 @@ fn placeholder_names_are_treated_as_missing() {
     for p in [
         "(none)",
         "(NONE)",
+        "null",
+        "(null)",
         " localhost ",
         "localhost.localdomain",
         "unknown",
@@ -2131,9 +2228,9 @@ fn migration_clears_stored_placeholder_names() {
     s.close();
     let c = Connection::open(&path).unwrap();
     c.execute_batch(
-        "UPDATE devices SET hostname = '(none)', sys_name = 'localhost.localdomain';
+        "UPDATE devices SET hostname = '(none)', sys_name = 'localhost.localdomain', label = 'null';
          UPDATE addresses SET hostname = '(none)';
-         DELETE FROM schema_migrations WHERE version = 12;",
+         DELETE FROM schema_migrations WHERE version IN (12, 13);",
     )
     .unwrap();
     drop(c);
@@ -2231,4 +2328,57 @@ fn access_point_radio_ports_place_every_client() {
         5
     );
     assert!(t.edges.iter().all(|e| e.from_port != "Gi1/0/9"));
+}
+
+#[test]
+fn a_neighbours_advertised_router_capability_does_not_reclassify_an_snmp_device() {
+    let (_d, s) = open();
+    let now = now_ms() as u64;
+    let switch = || {
+        let mut sw = HostObservation::new(ip("10.0.10.1"), ObservationSource::Snmp, now);
+        sw.snmp = Some(SnmpFacts {
+            sys_name: Some("nexus1".into()),
+            kind: DeviceKind::Switch,
+            neighbors: vec![NeighborFacts {
+                protocol: NeighborProtocol::Cdp,
+                local_port: "Ethernet1/19".into(),
+                remote_name: Some("Downstairs-ap".into()),
+                remote_chassis_mac: None,
+                remote_port: Some("br-lan".into()),
+                remote_mgmt_ip: Some(ip("10.0.10.2")),
+                remote_descr: Some("Linux".into()),
+                // OpenWrt forwards IP, so lldpd advertises Router.
+                remote_kind: DeviceKind::Router,
+            }],
+            ..Default::default()
+        });
+        sw
+    };
+    let ap = || {
+        let mut ap = HostObservation::new(ip("10.0.10.2"), ObservationSource::Snmp, now);
+        ap.snmp = Some(SnmpFacts {
+            sys_name: Some("Downstairs-AP".into()),
+            kind: DeviceKind::AccessPoint,
+            ..Default::default()
+        });
+        ap
+    };
+    let kind = |s: &Store| {
+        let t = s.topology(3_600_000, 5).unwrap();
+        let n: Vec<_> = t.nodes.iter().filter(|n| n.label != "nexus1").collect();
+        assert_eq!(n.len(), 1, "{n:?}");
+        n[0].kind.clone()
+    };
+    // Seen first only as a neighbour: the advertised capability is all
+    // there is.
+    s.record_discovery(vec![switch()], None);
+    s.flush();
+    assert_eq!(kind(&s), "router");
+    // Its own SNMP answer wins, and the switch's next poll keeps it.
+    s.record_discovery(vec![ap()], None);
+    s.flush();
+    assert_eq!(kind(&s), "access_point");
+    s.record_discovery(vec![switch()], None);
+    s.flush();
+    assert_eq!(kind(&s), "access_point");
 }
