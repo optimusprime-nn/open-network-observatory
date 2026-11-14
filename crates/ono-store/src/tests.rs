@@ -29,6 +29,15 @@ fn obs(addr: &str, m: Option<&str>) -> HostObservation {
 }
 
 fn packet(src: [u8; 4], dst: [u8; 4], bytes: u64) -> ono_core::netflow::Packet {
+    packet_from("192.0.2.1:2055", src, dst, bytes)
+}
+
+fn packet_from(
+    exporter: &str,
+    src: [u8; 4],
+    dst: [u8; 4],
+    bytes: u64,
+) -> ono_core::netflow::Packet {
     let t = &[
         (field::IPV4_SRC_ADDR, 4),
         (field::IPV4_DST_ADDR, 4),
@@ -47,7 +56,7 @@ fn packet(src: [u8; 4], dst: [u8; 4], bytes: u64) -> ono_core::netflow::Packet {
         .data(256, &[r])
         .build();
     Decoder::default()
-        .decode("192.0.2.1:2055".parse().unwrap(), &p)
+        .decode(exporter.parse().unwrap(), &p)
         .unwrap()
 }
 
@@ -387,6 +396,92 @@ fn unlinked_devices_and_outside_traffic_go_through_the_gateway() {
     assert_eq!(flows.len(), 1, "one line out, from the gateway");
     assert_eq!((flows[0].from, flows[0].to), (g, EXTERNAL_NODE));
     assert_eq!(flows[0].bytes_per_s, 1_000);
+}
+
+#[test]
+fn clients_go_behind_the_access_point_that_exports_their_traffic() {
+    let (_d, s) = open();
+    s.record_discovery(
+        vec![
+            obs("10.0.3.1", Some("00:00:00:00:03:01")),
+            obs("10.0.3.11", Some("00:00:00:00:03:11")),
+            obs("10.0.3.12", Some("00:00:00:00:03:12")),
+            obs("10.0.3.21", Some("00:00:00:00:03:21")),
+            obs("10.0.3.22", Some("00:00:00:00:03:22")),
+            obs("10.0.3.30", Some("00:00:00:00:03:30")),
+        ],
+        None,
+    );
+    let send = |exporter: &str, src: [u8; 4], dst: [u8; 4], bytes: u64| {
+        s.submit_packet(SystemTime::now(), packet_from(exporter, src, dst, bytes));
+    };
+    // Upstairs AP: the phone's and (less of) the laptop's outside traffic,
+    // and the phone talking to the wired NAS.
+    send("10.0.3.11:9995", [10, 0, 3, 21], [8, 8, 8, 8], 50_000);
+    send("10.0.3.11:9995", [10, 0, 3, 22], [1, 1, 1, 1], 10_000);
+    send("10.0.3.11:9995", [10, 0, 3, 21], [10, 0, 3, 30], 100_000);
+    // Downstairs AP: most of the laptop's outside traffic (it roamed), and
+    // the NAS answering a client there.
+    send("10.0.3.12:9995", [10, 0, 3, 22], [8, 8, 8, 8], 40_000);
+    send("10.0.3.12:9995", [10, 0, 3, 30], [10, 0, 3, 21], 100_000);
+    // The firewall exports too and sees everyone's outside traffic.
+    send("10.0.3.1:2055", [10, 0, 3, 21], [8, 8, 8, 8], 500_000);
+    send("10.0.3.1:2055", [10, 0, 3, 30], [9, 9, 9, 9], 500_000);
+    s.flush();
+
+    let t = s.topology_via(3_600_000, 1, &["10.0.3.1".into()]).unwrap();
+    let id = |ip: &str| {
+        t.nodes
+            .iter()
+            .find(|n| n.ip.as_deref() == Some(ip))
+            .unwrap()
+            .id
+    };
+    let (gw, up, down) = (id("10.0.3.1"), id("10.0.3.11"), id("10.0.3.12"));
+    let (phone, laptop, nas) = (id("10.0.3.21"), id("10.0.3.22"), id("10.0.3.30"));
+    let to = |host: i64| {
+        let lines: Vec<_> = t
+            .edges
+            .iter()
+            .filter(|e| e.to == host && e.kind != "flow")
+            .collect();
+        assert_eq!(lines.len(), 1, "one line to {host}: {lines:?}");
+        (
+            lines[0].from,
+            lines[0].kind.as_str(),
+            lines[0].confidence.as_str(),
+            lines[0].bytes_per_s,
+        )
+    };
+    let (from, kind, confidence, bytes) = to(phone);
+    assert_eq!((from, kind, confidence), (up, "exporter", "low"));
+    assert!(bytes > 0, "the phone's outside traffic is on its AP line");
+    assert_eq!(
+        to(laptop).0,
+        down,
+        "the AP that carried most of its traffic"
+    );
+    assert_eq!(to(laptop).1, "exporter");
+    // Traffic between two inventory devices places neither, and the APs
+    // themselves are not anyone's client.
+    assert_eq!(to(nas).0, gw);
+    assert_eq!(to(nas).1, "gateway");
+    assert_eq!(to(up).1, "gateway");
+    assert_eq!(to(down).1, "gateway");
+
+    // Without a gateway every exporter counts: the firewall's own export,
+    // with the most outside traffic, then claims the phone and the NAS.
+    let plain = s.topology(3_600_000, 1).unwrap();
+    let from = |host: i64| {
+        plain
+            .edges
+            .iter()
+            .find(|e| e.to == host && e.kind == "exporter")
+            .map(|e| e.from)
+    };
+    assert_eq!(from(phone), Some(gw));
+    assert_eq!(from(nas), Some(gw));
+    assert_eq!(from(laptop), Some(down));
 }
 
 #[test]
