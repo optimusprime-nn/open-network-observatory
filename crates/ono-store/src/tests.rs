@@ -2504,6 +2504,75 @@ fn hosts_behind_an_unmanaged_switch_hang_off_its_port() {
 }
 
 #[test]
+fn a_port_that_sees_a_switch_is_an_uplink_not_an_unmanaged_switch() {
+    let (_d, s) = open();
+    let now = now_ms() as u64;
+    let entry = |m: &str, port: &str| FdbFacts {
+        mac: mac(m),
+        port: port.into(),
+        vlan: None,
+    };
+    let core = "00:00:0c:00:09:99";
+    let (client, wired) = ("00:50:56:00:09:21", "00:50:56:00:09:30");
+    // A switch known by its own MAC (it answers SNMP on 10.0.9.1).
+    let mut sw = HostObservation::new(ip("10.0.9.1"), ObservationSource::Snmp, now);
+    sw.mac = Some(mac(core));
+    sw.snmp = Some(SnmpFacts {
+        sys_name: Some("nexus1".into()),
+        kind: DeviceKind::Switch,
+        ..Default::default()
+    });
+    s.record_discovery(vec![sw], None);
+    // The AP reports its CDP neighbour on the bridge (br-lan), and its bridge
+    // table per member port: the wired port sees the switch and the LAN.
+    let mut ap = HostObservation::new(ip("10.0.9.2"), ObservationSource::Snmp, now);
+    let mut fdb = vec![
+        entry(client, "phy0-ap0"),
+        entry(core, "lan"),
+        entry(wired, "lan"),
+    ];
+    fdb.extend((1..=4).map(|i| entry(&format!("00:50:56:00:09:4{i}"), "lan")));
+    ap.snmp = Some(SnmpFacts {
+        sys_name: Some("Downstairs-AP".into()),
+        kind: DeviceKind::AccessPoint,
+        neighbors: vec![NeighborFacts {
+            protocol: NeighborProtocol::Cdp,
+            local_port: "br-lan".into(),
+            remote_name: Some("nexus1".into()),
+            remote_chassis_mac: None,
+            remote_port: Some("Ethernet1/19".into()),
+            remote_mgmt_ip: Some(ip("10.0.9.1")),
+            remote_descr: None,
+            remote_kind: DeviceKind::Switch,
+        }],
+        fdb,
+        ..Default::default()
+    });
+    s.record_discovery(vec![ap], None);
+    s.flush();
+
+    let t = s.topology(3_600_000, 5).unwrap();
+    let ap_id = t
+        .nodes
+        .iter()
+        .find(|n| n.label == "Downstairs-AP")
+        .unwrap()
+        .id;
+    let from_ap: Vec<_> = t
+        .edges
+        .iter()
+        .filter(|e| e.kind == "fdb" && e.from == ap_id)
+        .collect();
+    // Only the Wi-Fi client hangs off the AP; nothing off its wired port.
+    assert_eq!(from_ap.len(), 1, "{from_ap:?}");
+    assert_eq!(from_ap[0].from_port, "phy0-ap0");
+    assert!(
+        t.edges.iter().any(|e| e.kind == "cdp" && e.from == ap_id),
+        "the CDP uplink is drawn"
+    );
+}
+
+#[test]
 fn a_neighbours_advertised_router_capability_does_not_reclassify_an_snmp_device() {
     let (_d, s) = open();
     let now = now_ms() as u64;
