@@ -46,8 +46,13 @@ snmpd runs, which answers from the kernel's bridge table (`bridge fdb`, or
 
    ```sh
    opkg update
-   opkg install snmpd
+   opkg install snmpd luci-app-snmpd
    ```
+
+   `luci-app-snmpd` is optional: it adds Services > SNMP to LuCI, where the
+   community and allowed source can be set instead of with the `uci set
+   snmpd.public...` lines below. The script hook (`pass`) still needs the
+   `uci` commands.
 
 2. Copy the script to the AP from a machine with this repository (`-O`:
    OpenWrt's dropbear has no SFTP server):
