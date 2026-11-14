@@ -134,7 +134,7 @@ apply. Prometheus: `ono_service_up`, `ono_service_response_milliseconds`,
 `kind` for nodes: `router`, `switch`, `firewall`, `access_point`, `server`, `workstation`,
 `printer`, `phone`, `iot`, `unknown`. Edge `kind`: `lldp`, `cdp`, `fdb` (MAC learned on a
 switch port or AP radio: `medium` on an edge port with at most 2 MACs or a radio; `low` on a
-port with 3 to 64 MACs and no LLDP/CDP neighbour, such as one leading to an unmanaged switch, drawn
+port with 3 to 64 MACs, no LLDP/CDP neighbour and no router, firewall or switch MAC on it, such as one leading to an unmanaged switch, drawn
 on the one such port that sees the fewest hosts and only when no edge port, radio or exporter places
 the device), `arp` (layer-3 adjacency: the host is in a router's or firewall's ARP table; ARP
 tables of switches, access points and other devices are not drawn), `exporter` (a device placed behind
