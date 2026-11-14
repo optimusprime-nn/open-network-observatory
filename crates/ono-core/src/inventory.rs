@@ -192,6 +192,10 @@ pub struct SnmpFacts {
     pub arp: Vec<(IpAddr, Mac)>,
     /// Addresses configured on the device itself.
     pub addresses: Vec<IpAddr>,
+    /// Interfaces (by the name FDB entries use) whose ifType is ieee80211:
+    /// Wi-Fi radios, whatever they are called (RouterOS lets users rename
+    /// them; Linux reports its radios as Ethernet, so names still count).
+    pub radio_ports: Vec<String>,
 }
 
 /// How an observation was obtained.

@@ -850,7 +850,7 @@ fn snmp(
         if uplinks.contains(port) {
             continue;
         }
-        let radio = is_wireless_ap_port(port);
+        let radio = is_wireless_ap_port(port) || s.radio_ports.iter().any(|r| r == port);
         // An edge port has the host itself (and maybe a VM or a phone behind
         // it); an AP radio has its clients. A busier port without an LLDP/CDP
         // neighbour leads to an unmanaged switch or a hub: the hosts are
