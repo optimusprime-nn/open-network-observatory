@@ -16,7 +16,9 @@ the gateway. ARP tables of APs and switches are not used to place hosts
 LAN.
 
 The commands below are for the AP's shell (`ssh root@<ap>`). Nothing here
-changes the AP's network or Wi-Fi settings.
+changes the AP's network or Wi-Fi settings. OpenWrt 25.12 and later install
+packages with `apk` instead of `opkg`: use `apk update` for `opkg update` and
+`apk add <package>` for `opkg install <package>`.
 
 ## LLDP
 
