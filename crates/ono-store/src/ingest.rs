@@ -425,6 +425,21 @@ fn device_by_mac(tx: &Transaction, mac: Mac) -> rusqlite::Result<Option<i64>> {
     .optional()
 }
 
+/// Whether any of these MACs belongs to a router, firewall or switch other
+/// than `device` itself.
+fn sees_infrastructure(tx: &Transaction, device: i64, macs: &[Mac]) -> rusqlite::Result<bool> {
+    let mut q = tx.prepare_cached(
+        "SELECT 1 FROM macs m JOIN devices d ON d.id = m.device_id
+         WHERE m.mac = ?1 AND d.id <> ?2 AND d.kind IN ('router', 'firewall', 'switch')",
+    )?;
+    for mac in macs {
+        if q.exists(params![mac.to_string(), device])? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn device_by_name(tx: &Transaction, name: &str) -> rusqlite::Result<Option<i64>> {
     if name.is_empty() {
         return Ok(None);
@@ -829,6 +844,17 @@ fn snmp(
         // behind it, but a more specific place found anywhere wins.
         let edge = radio || macs.len() <= EDGE_PORT_MAX_MACS;
         if !edge && macs.len() > SHARED_PORT_MAX_MACS {
+            continue;
+        }
+        // A busy port that sees a router, firewall or switch leads back
+        // towards the core, not to an unmanaged switch: an access point's
+        // wired port (its LLDP/CDP neighbour is reported on the bridge, not
+        // the member port) or a switch's uplink with no neighbour protocol.
+        if !edge && sees_infrastructure(tx, device, &macs)? {
+            tx.execute(
+                "DELETE FROM links WHERE kind = 'fdb' AND a_device = ?1 AND a_port = ?2",
+                params![device, port],
+            )?;
             continue;
         }
         for mac in macs {
