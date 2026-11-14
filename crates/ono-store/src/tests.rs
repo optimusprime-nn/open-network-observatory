@@ -2322,7 +2322,8 @@ fn access_point_radio_ports_place_every_client() {
     let mut fdb: Vec<FdbFacts> = (1..=5)
         .map(|i| entry(format!("00:50:56:00:05:{i:02x}"), "phy0-ap0"))
         .collect();
-    // The wired uplink sees the rest of the LAN: still not used.
+    // The wired uplink sees the rest of the LAN: those hosts are only
+    // placed on it at low confidence (nothing else sees them).
     fdb.extend((1..=5).map(|i| entry(format!("00:50:56:00:06:{i:02x}"), "lan")));
     ap.snmp = Some(SnmpFacts {
         sys_name: Some("upstairs-ap".into()),
@@ -2342,7 +2343,7 @@ fn access_point_radio_ports_place_every_client() {
     let radio: Vec<_> = t
         .edges
         .iter()
-        .filter(|e| e.kind == "fdb" && e.from == ap_id)
+        .filter(|e| e.kind == "fdb" && e.from == ap_id && e.from_port == "phy0-ap0")
         .collect();
     assert_eq!(radio.len(), 5, "{radio:?}");
     assert!(
@@ -2366,11 +2367,140 @@ fn access_point_radio_ports_place_every_client() {
     assert_eq!(
         t.edges
             .iter()
-            .filter(|e| e.kind == "fdb" && e.from == ap_id)
+            .filter(|e| e.kind == "fdb" && e.from == ap_id && e.from_port == "phy0-ap0")
             .count(),
         5
     );
     assert!(t.edges.iter().all(|e| e.from_port != "Gi1/0/9"));
+}
+
+#[test]
+fn hosts_behind_an_unmanaged_switch_hang_off_its_port() {
+    let (_d, s) = open();
+    let now = now_ms() as u64;
+    let entry = |m: &str, port: &str| FdbFacts {
+        mac: mac(m),
+        port: port.into(),
+        vlan: Some(1),
+    };
+    // Four servers behind an unmanaged switch on Eth1/5, a NAS alone on
+    // Eth1/7, Wi-Fi clients behind Eth1/9 (the AP, no LLDP), the core switch
+    // on Eth1/49 (LLDP).
+    let servers = [
+        "00:50:56:00:07:01",
+        "00:50:56:00:07:02",
+        "00:50:56:00:07:03",
+        "00:50:56:00:07:04",
+    ];
+    let (nas, phone, tablet, laptop) = (
+        "00:50:56:00:07:10",
+        "00:50:56:00:07:21",
+        "00:50:56:00:07:22",
+        "00:50:56:00:07:23",
+    );
+    let mut fdb: Vec<FdbFacts> = servers.iter().map(|m| entry(m, "Eth1/5")).collect();
+    fdb.push(entry(nas, "Eth1/7"));
+    fdb.extend([phone, tablet, laptop].iter().map(|m| entry(m, "Eth1/9")));
+    fdb.extend((1..=5).map(|i| entry(&format!("00:50:56:00:08:{i:02x}"), "Eth1/49")));
+    let mut sw = HostObservation::new(ip("10.0.7.2"), ObservationSource::Snmp, now);
+    sw.snmp = Some(SnmpFacts {
+        sys_name: Some("CORE2".into()),
+        kind: DeviceKind::Switch,
+        neighbors: vec![NeighborFacts {
+            protocol: NeighborProtocol::Lldp,
+            local_port: "Eth1/49".into(),
+            remote_name: Some("core".into()),
+            remote_chassis_mac: Some(mac("00:00:0c:00:07:99")),
+            remote_port: Some("Eth1/1".into()),
+            remote_mgmt_ip: None,
+            remote_descr: None,
+            remote_kind: DeviceKind::Switch,
+        }],
+        fdb,
+        ..Default::default()
+    });
+    // An access point whose wired port sees everyone (more hosts than the
+    // unmanaged switch's port), with no bridge table for its radio.
+    let mut ap = HostObservation::new(ip("10.0.7.3"), ObservationSource::Snmp, now);
+    let mut ap_fdb: Vec<FdbFacts> = servers.iter().map(|m| entry(m, "lan")).collect();
+    ap_fdb.extend(
+        [nas, "00:50:56:00:07:30", "00:50:56:00:07:31"]
+            .iter()
+            .map(|m| entry(m, "lan")),
+    );
+    ap.snmp = Some(SnmpFacts {
+        sys_name: Some("upstairs-ap".into()),
+        kind: DeviceKind::AccessPoint,
+        fdb: ap_fdb,
+        ..Default::default()
+    });
+    s.record_discovery(
+        vec![
+            sw,
+            ap,
+            obs("10.0.7.21", Some(phone)),
+            obs("10.0.7.1", Some("00:50:56:00:07:01")),
+        ],
+        None,
+    );
+    // The AP exports the phone's internet traffic.
+    s.submit_packet(
+        SystemTime::now(),
+        packet_from("10.0.7.3:9995", [10, 0, 7, 21], [8, 8, 8, 8], 10_000),
+    );
+    s.flush();
+
+    let t = s.topology(3_600_000, 5).unwrap();
+    let node = |name: &str| {
+        t.nodes
+            .iter()
+            .find(|n| n.label == name)
+            .unwrap_or_else(|| panic!("{name}"))
+            .id
+    };
+    let by_mac = |m: &str| {
+        let d = s.devices(m, 10, 0, 3_600_000).unwrap();
+        assert_eq!(d.len(), 1, "{m}: {d:?}");
+        d[0].id
+    };
+    let (nexus, ap) = (node("CORE2"), node("upstairs-ap"));
+    let line = |host: i64| {
+        let l: Vec<_> = t
+            .edges
+            .iter()
+            .filter(|e| e.to == host && e.kind != "flow")
+            .collect();
+        assert_eq!(l.len(), 1, "one line to {host}: {l:?}");
+        (
+            l[0].from,
+            l[0].from_port.clone(),
+            l[0].kind.clone(),
+            l[0].confidence.clone(),
+        )
+    };
+    for m in servers {
+        assert_eq!(
+            line(by_mac(m)),
+            (nexus, "Eth1/5".into(), "fdb".into(), "low".into()),
+            "{m}: the unmanaged switch's port, not the AP's wired port"
+        );
+    }
+    assert_eq!(
+        line(by_mac(nas)),
+        (nexus, "Eth1/7".into(), "fdb".into(), "medium".into())
+    );
+    // Behind the AP's port on the switch, but the AP's export places it.
+    assert_eq!(line(by_mac(phone)).0, ap);
+    assert_eq!(line(by_mac(phone)).2, "exporter");
+    assert_eq!(
+        line(by_mac(tablet)),
+        (nexus, "Eth1/9".into(), "fdb".into(), "low".into())
+    );
+    // Seen only on the AP's wired port.
+    assert_eq!(
+        line(by_mac("00:50:56:00:07:30")),
+        (ap, "lan".into(), "fdb".into(), "low".into())
+    );
 }
 
 #[test]
