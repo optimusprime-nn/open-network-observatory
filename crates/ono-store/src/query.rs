@@ -876,7 +876,16 @@ impl Store {
                     edges.push(e.clone());
                 }
             }
-            for e in raw.iter().filter(|e| e.kind == "arp") {
+            // An ARP entry says where a host is only when it is in a router's
+            // table (the host's way out): switches, access points and servers
+            // with a management address pick up ARP entries from all over the
+            // LAN, so a host would hang off whichever of them listed it.
+            let routers: HashSet<i64> = nodes
+                .iter()
+                .filter(|n| n.kind == "router" || n.kind == "firewall")
+                .map(|n| n.id)
+                .collect();
+            for e in raw.iter().filter(|e| e.kind == "arp" && routers.contains(&e.from)) {
                 if physical.contains(&e.to) {
                     continue;
                 }

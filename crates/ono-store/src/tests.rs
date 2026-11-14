@@ -215,7 +215,7 @@ fn snmp_lldp_fdb_and_arp_build_topology() {
         (fdb.kind.as_str(), fdb.from_port.as_str()),
         ("fdb", "Gi1/0/5")
     );
-    // Host placed by FDB is not also drawn via ARP; the ARP-only host is.
+    // Host placed by FDB is not also drawn via ARP.
     assert_eq!(
         topo.edges
             .iter()
@@ -223,7 +223,10 @@ fn snmp_lldp_fdb_and_arp_build_topology() {
             .count(),
         1
     );
-    assert_eq!(edge(sw.id, arp_only.id).unwrap().kind, "arp");
+    // A switch's ARP table does not say where a host is: the ARP-only host
+    // hangs off the gateway (the only router) instead of the switch.
+    assert!(edge(sw.id, arp_only.id).is_none());
+    assert_eq!(edge(rtr.id, arp_only.id).unwrap().kind, "gateway");
 
     let detail = s.device(sw.id, 3_600_000).unwrap().unwrap();
     assert_eq!(detail.interfaces.len(), 1);
@@ -246,6 +249,46 @@ fn snmp_lldp_fdb_and_arp_build_topology() {
         }],
     );
     s.flush();
+}
+
+#[test]
+fn arp_lines_come_from_routers_only() {
+    let (_d, s) = open();
+    let now = now_ms() as u64;
+    let agent = |addr: &str, name: &str, kind: DeviceKind, arp: Vec<(std::net::IpAddr, Mac)>| {
+        let mut o = HostObservation::new(ip(addr), ObservationSource::Snmp, now);
+        o.snmp = Some(SnmpFacts {
+            sys_name: Some(name.into()),
+            kind,
+            arp,
+            ..Default::default()
+        });
+        o
+    };
+    let nas = (ip("10.0.4.10"), mac("00:50:56:00:04:10"));
+    s.record_discovery(
+        vec![
+            agent("10.0.4.1", "fw", DeviceKind::Firewall, vec![nas]),
+            agent("10.0.4.2", "sw", DeviceKind::Switch, vec![nas]),
+            agent("10.0.4.3", "ap", DeviceKind::AccessPoint, vec![nas]),
+        ],
+        None,
+    );
+    s.flush();
+    let t = s.topology(3_600_000, 5).unwrap();
+    let id = |ip: &str| {
+        t.nodes
+            .iter()
+            .find(|n| n.ip.as_deref() == Some(ip))
+            .unwrap()
+            .id
+    };
+    let lines: Vec<_> = t.edges.iter().filter(|e| e.to == id("10.0.4.10")).collect();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(
+        (lines[0].from, lines[0].kind.as_str()),
+        (id("10.0.4.1"), "arp")
+    );
 }
 
 #[test]
