@@ -104,18 +104,34 @@ fn tcp_open_and_closed() {
     assert!(r.ok, "{r:?}");
     drop(l);
     // A port that stays closed: bound but not listening, so no test running
-    // in parallel can take it (a just-freed port is reused at once).
-    let closed = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap();
-    closed
-        .bind(
+    // in parallel can take it (a just-freed port is reused at once). FreeBSD
+    // can still report such a port open now and then (seen twice in CI): the
+    // check's own socket can be given the same local port, since only the
+    // full address pair has to be unique, and a TCP connect to itself
+    // completes. A few fresh ports make that chance negligible.
+    let closed_port = || {
+        let s = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap();
+        s.bind(
             &"127.0.0.1:0"
                 .parse::<std::net::SocketAddr>()
                 .unwrap()
                 .into(),
         )
         .unwrap();
-    let port = closed.local_addr().unwrap().as_socket().unwrap().port();
-    let r = run("tcp", &format!("127.0.0.1:{port}"), &Options::default(), T);
+        let port = s.local_addr().unwrap().as_socket().unwrap().port();
+        (s, port)
+    };
+    let mut r = None;
+    for _ in 0..5 {
+        let (_held, port) = closed_port();
+        let attempt = run("tcp", &format!("127.0.0.1:{port}"), &Options::default(), T);
+        let done = !attempt.ok;
+        r = Some(attempt);
+        if done {
+            break;
+        }
+    }
+    let r = r.unwrap();
     assert!(!r.ok, "{r:?}");
     assert!(
         r.detail.contains("refused") || r.detail.contains("timed out"),
