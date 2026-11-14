@@ -2573,6 +2573,50 @@ fn a_port_that_sees_a_switch_is_an_uplink_not_an_unmanaged_switch() {
 }
 
 #[test]
+fn a_radio_found_by_its_interface_type_places_every_client() {
+    let (_d, s) = open();
+    let now = now_ms() as u64;
+    let entry = |m: String, port: &str| FdbFacts {
+        mac: mac(&m),
+        port: port.into(),
+        vlan: None,
+    };
+    // A MikroTik with renamed RouterOS 7 wifi interfaces (ifType ieee80211)
+    // and five cameras on one of them.
+    let mut fdb: Vec<FdbFacts> = (1..=5)
+        .map(|i| entry(format!("00:50:56:00:0b:{i:02x}"), "nwirelessc5g"))
+        .collect();
+    fdb.push(entry("00:50:56:00:0b:20".into(), "nwirelessc2g"));
+    let mut mt = HostObservation::new(ip("10.0.11.2"), ObservationSource::Snmp, now);
+    mt.snmp = Some(SnmpFacts {
+        sys_name: Some("Camera-Wifi".into()),
+        kind: DeviceKind::Switch,
+        fdb,
+        radio_ports: vec!["nwirelessc5g".into(), "nwirelessc2g".into()],
+        ..Default::default()
+    });
+    s.record_discovery(vec![mt], None);
+    s.flush();
+    let t = s.topology(3_600_000, 5).unwrap();
+    let id = t
+        .nodes
+        .iter()
+        .find(|n| n.label == "Camera-Wifi")
+        .unwrap()
+        .id;
+    let on = |port: &str| {
+        t.edges
+            .iter()
+            .filter(|e| {
+                e.kind == "fdb" && e.from == id && e.from_port == port && e.confidence == "medium"
+            })
+            .count()
+    };
+    assert_eq!(on("nwirelessc5g"), 5);
+    assert_eq!(on("nwirelessc2g"), 1);
+}
+
+#[test]
 fn a_neighbours_advertised_router_capability_does_not_reclassify_an_snmp_device() {
     let (_d, s) = open();
     let now = now_ms() as u64;
