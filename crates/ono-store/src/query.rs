@@ -876,6 +876,95 @@ impl Store {
                     edges.push(e.clone());
                 }
             }
+            // Traffic: map addresses to devices, then sum per node and per edge.
+            let owner: HashMap<String, i64> = c
+                .prepare_cached("SELECT ip, device_id FROM addresses WHERE device_id IS NOT NULL")?
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()?;
+            let pairs: Vec<(i64, String, String, i64)> = c
+                .prepare_cached(
+                    "SELECT exporter_id, src, dst, SUM(bytes) FROM traffic_minutes WHERE bucket_ms >= ?1
+                     GROUP BY exporter_id, src, dst",
+                )?
+                .query_map([since], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+                .collect::<rusqlite::Result<_>>()?;
+            // The way out: the first hint an inventory device owns, else the
+            // only router/firewall.
+            let gateway = gateway_hints
+                .iter()
+                .filter_map(|ip| owner.get(ip).copied())
+                .find(|g| nodes.iter().any(|n| n.id == *g))
+                .or_else(|| {
+                    let mut routers = nodes
+                        .iter()
+                        .filter(|n| n.kind == "router" || n.kind == "firewall");
+                    match (routers.next(), routers.next()) {
+                        (Some(only), None) => Some(only.id),
+                        _ => None,
+                    }
+                });
+
+            // Exporters in the inventory, such as access points running
+            // softflowd: a device whose traffic to the outside an exporter
+            // sees sits behind that exporter (a Wi-Fi client of that AP).
+            // Traffic between two inventory devices says nothing about where
+            // either one is, and the gateway sees everyone's outside traffic.
+            let exporter_device: HashMap<i64, i64> = c
+                .prepare_cached(
+                    "SELECT e.id, a.device_id FROM exporters e JOIN addresses a ON a.ip = e.ip
+                     WHERE a.device_id IS NOT NULL",
+                )?
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()?;
+            let exporter_devices: HashSet<i64> = exporter_device.values().copied().collect();
+            let mut behind: HashMap<i64, HashMap<i64, i64>> = HashMap::new();
+            let mut per_node: HashMap<i64, i64> = HashMap::new();
+            let mut per_pair: HashMap<(i64, i64), i64> = HashMap::new();
+            for (exporter, src, dst, bytes) in &pairs {
+                let a = owner.get(src).copied().unwrap_or(EXTERNAL_NODE);
+                let b = owner.get(dst).copied().unwrap_or(EXTERNAL_NODE);
+                *per_node.entry(a).or_default() += bytes;
+                if b != a {
+                    *per_node.entry(b).or_default() += bytes;
+                }
+                *per_pair.entry((a.min(b), a.max(b))).or_default() += bytes;
+                if let Some(&via) = exporter_device.get(exporter)
+                    && Some(via) != gateway
+                    && (a == EXTERNAL_NODE) != (b == EXTERNAL_NODE)
+                {
+                    let host = if a == EXTERNAL_NODE { b } else { a };
+                    if !exporter_devices.contains(&host) {
+                        *behind.entry(host).or_default().entry(via).or_default() += bytes;
+                    }
+                }
+            }
+            // Each unplaced host goes behind the exporter that carried most
+            // of its outside traffic in the window (a roaming client follows
+            // its current AP); ties go to the lower device id.
+            let mut placed: Vec<(i64, i64)> = behind
+                .into_iter()
+                .filter(|(host, _)| !physical.contains(host))
+                .filter_map(|(host, vias)| {
+                    vias.into_iter()
+                        .filter(|(_, bytes)| *bytes > 0)
+                        .max_by_key(|(via, bytes)| (*bytes, -via))
+                        .map(|(via, _)| (via, host))
+                })
+                .collect();
+            placed.sort_unstable();
+            for (via, host) in placed {
+                physical.insert(host);
+                seen.insert((via.min(host), via.max(host), "exporter".into()));
+                edges.push(TopoEdge {
+                    from: via,
+                    from_port: String::new(),
+                    to: host,
+                    to_port: String::new(),
+                    kind: "exporter".into(),
+                    confidence: "low".into(),
+                    bytes_per_s: 0,
+                });
+            }
             // An ARP entry says where a host is only when it is in a router's
             // table (the host's way out): switches, access points and servers
             // with a management address pick up ARP entries from all over the
@@ -894,55 +983,34 @@ impl Store {
                     edges.push(e.clone());
                 }
             }
-
-            // Traffic: map addresses to devices, then sum per node and per edge.
-            let owner: HashMap<String, i64> = c
-                .prepare_cached("SELECT ip, device_id FROM addresses WHERE device_id IS NOT NULL")?
-                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-                .collect::<rusqlite::Result<_>>()?;
-            let pairs: Vec<(String, String, i64)> = c
-                .prepare_cached(
-                    "SELECT src, dst, SUM(bytes) FROM traffic_minutes WHERE bucket_ms >= ?1 GROUP BY src, dst",
-                )?
-                .query_map([since], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-                .collect::<rusqlite::Result<_>>()?;
-            let mut per_node: HashMap<i64, i64> = HashMap::new();
-            let mut per_pair: HashMap<(i64, i64), i64> = HashMap::new();
-            for (src, dst, bytes) in pairs {
-                let a = owner.get(&src).copied().unwrap_or(EXTERNAL_NODE);
-                let b = owner.get(&dst).copied().unwrap_or(EXTERNAL_NODE);
-                *per_node.entry(a).or_default() += bytes;
-                if b != a {
-                    *per_node.entry(b).or_default() += bytes;
-                }
-                *per_pair.entry((a.min(b), a.max(b))).or_default() += bytes;
-            }
             for n in &mut nodes {
                 n.bytes_per_s = (*per_node.get(&n.id).unwrap_or(&0) as f64 / secs) as i64;
             }
-            for e in &mut edges {
-                e.bytes_per_s = (*per_pair.get(&(e.from.min(e.to), e.from.max(e.to))).unwrap_or(&0) as f64 / secs) as i64;
-            }
-            // The way out: the first hint an inventory device owns, else the
-            // only router/firewall.
-            let gateway = gateway_hints
-                .iter()
-                .filter_map(|ip| owner.get(ip).copied())
-                .find(|g| nodes.iter().any(|n| n.id == *g))
-                .or_else(|| {
-                    let mut routers = nodes
-                        .iter()
-                        .filter(|n| n.kind == "router" || n.kind == "firewall");
-                    match (routers.next(), routers.next()) {
-                        (Some(only), None) => Some(only.id),
-                        _ => None,
-                    }
-                });
             let pair_bytes =
                 |a: i64, b: i64| per_pair.get(&(a.min(b), a.max(b))).copied().unwrap_or(0);
+            for e in &mut edges {
+                // A client's line to its AP carries its outside traffic.
+                let bytes = if e.kind == "exporter" {
+                    pair_bytes(e.to, EXTERNAL_NODE)
+                } else {
+                    pair_bytes(e.from, e.to)
+                };
+                e.bytes_per_s = (bytes as f64 / secs) as i64;
+            }
             if let Some(g) = gateway {
                 let g_site = nodes.iter().find(|n| n.id == g).and_then(|n| n.site.clone());
-                let linked: HashSet<i64> = edges.iter().flat_map(|e| [e.from, e.to]).collect();
+                // An exporting AP's lines to its clients do not connect the
+                // AP itself: without an LLDP/FDB line it hangs off the gateway.
+                let linked: HashSet<i64> = edges
+                    .iter()
+                    .flat_map(|e| {
+                        if e.kind == "exporter" {
+                            vec![e.to]
+                        } else {
+                            vec![e.from, e.to]
+                        }
+                    })
+                    .collect();
                 for n in &nodes {
                     if n.id == g || linked.contains(&n.id) || n.site != g_site {
                         continue;
