@@ -990,7 +990,18 @@ impl Store {
             }
             if let Some(g) = gateway {
                 let g_site = nodes.iter().find(|n| n.id == g).and_then(|n| n.site.clone());
-                let linked: HashSet<i64> = edges.iter().flat_map(|e| [e.from, e.to]).collect();
+                // An exporting AP's lines to its clients do not connect the
+                // AP itself: without an LLDP/FDB line it hangs off the gateway.
+                let linked: HashSet<i64> = edges
+                    .iter()
+                    .flat_map(|e| {
+                        if e.kind == "exporter" {
+                            vec![e.to]
+                        } else {
+                            vec![e.from, e.to]
+                        }
+                    })
+                    .collect();
                 for n in &nodes {
                     if n.id == g || linked.contains(&n.id) || n.site != g_site {
                         continue;
