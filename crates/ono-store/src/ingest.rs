@@ -389,7 +389,8 @@ fn names_one_host(ip: IpAddr) -> bool {
 /// "no name": Linux's `(none)`, `localhost`, `unknown` and the like, also
 /// with a domain appended. Dropping them lets the device show its address,
 /// and stops unrelated devices that share a placeholder sysName from being
-/// merged by name. Migration 12 applies the same rule to stored names.
+/// merged by name. Some LLDP agents send the literal `null`. Migrations 12
+/// and 13 apply the same rule to stored names.
 pub(crate) fn real_name(name: Option<&str>) -> Option<&str> {
     let n = name?.trim();
     let first = n.split('.').next().unwrap_or(n);
@@ -397,6 +398,8 @@ pub(crate) fn real_name(name: Option<&str>) -> Option<&str> {
         "",
         "(none)",
         "none",
+        "null",
+        "(null)",
         "localhost",
         "unknown",
         "(unknown)",
@@ -793,7 +796,17 @@ fn snmp(
         if let Some(a) = n.remote_mgmt_ip {
             attach_address(tx, remote, a, None, None, ObservationSource::Snmp, now)?;
         }
-        set_kind(tx, remote, n.remote_kind, false)?;
+        // A neighbour's advertised capabilities are a guess (an OpenWrt
+        // access point advertises Router because it forwards IP); a device
+        // that answers SNMP itself keeps its own classification.
+        let self_described: bool = tx.query_row(
+            "SELECT snmp = 1 FROM devices WHERE id = ?1",
+            [remote],
+            |r| r.get(0),
+        )?;
+        if !self_described {
+            set_kind(tx, remote, n.remote_kind, false)?;
+        }
         touch(tx, remote, now)?;
         let kind = match n.protocol {
             NeighborProtocol::Lldp => "lldp",
