@@ -47,6 +47,7 @@ Windows 11 x86_64 MSVC, Rust/Cargo 1.99.1, branch `phase1-collector-hardening`
 | Decoder robustness | Deterministic mutation fuzzing (8,000 mutated datagrams) without panics; rejected input leaves state unchanged |
 | SNMP | Byte-exact PDU encodings and RFC 3414 / RFC 2202 / RFC 4231 / NIST / FIPS 81 vectors; walkers against an in-process agent. **Not tested against real devices** |
 | SNMP → storage → map | Loopback test: fake agent → facts → SQLite → topology with an LLDP edge |
+| Access point radios | Store test: every client on an AP radio port (`phy0-ap0`, `wlan0`, ...) placed however many there are, the wired uplink not used, a switch port towards the AP does not take a client off the radio; `packaging/openwrt/test.sh` serves BRIDGE-MIB from a fake sysfs with `bridge fdb` and `brctl showmacs`, under dash and BusyBox (CI). Not yet run on an OpenWrt AP |
 | Loopback end-to-end | `ono serve` + `ono generate` (200 packets, 4,000 flows): all ingested, 0 queue drops; discovery of 127.0.0.1/32; API and UI served |
 | Dashboard | Checked in a browser with `ono demo`: overview, map (layout, click-through), devices, device panel, traffic |
 | OPNsense template | `test/render_ono_toml.py` passes locally (a stand-in for configd, not configd itself) |
