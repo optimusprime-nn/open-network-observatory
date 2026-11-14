@@ -32,7 +32,7 @@ jobs:
       - name: Install linters
         run: |
           apt-get update -qq
-          apt-get install -y -qq php-cli libxml2-utils shellcheck python3 python3-jinja2
+          apt-get install -y -qq php-cli libxml2-utils shellcheck python3 python3-jinja2 busybox
           php --version
           xmllint --version
           shellcheck --version
@@ -64,7 +64,11 @@ jobs:
           shellcheck -s sh --severity=warning -e SC1091,SC2034,SC2154,SC2223 \
             packaging/freebsd/ono packaging/freebsd/build-pkg.sh \
             opnsense/net-mgmt/ono/src/opnsense/scripts/OPNsense/ONO/*.sh \
-            opnsense/net-mgmt/ono/+POST_INSTALL.post
+            opnsense/net-mgmt/ono/+POST_INSTALL.post             packaging/openwrt/ono-bridge-mib packaging/openwrt/test.sh
+      - name: OpenWrt bridge table script (dash, then BusyBox as on OpenWrt)
+        run: |
+          sh packaging/openwrt/test.sh sh
+          sh packaging/openwrt/test.sh "busybox sh"
       - name: Render ono.toml template against the CONFIG.md contract
         run: python3 opnsense/net-mgmt/ono/test/render_ono_toml.py
       # The container runs as root and writes into the runner's work folder.

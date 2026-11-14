@@ -20,6 +20,30 @@ use std::{
 /// (or an unmanaged switch/AP behind it) and not used to place hosts.
 const EDGE_PORT_MAX_MACS: usize = 2;
 
+/// How long a client an access point saw on its radio is kept there against
+/// a switch that sees it on a port (the one towards the AP): a few discovery
+/// runs, after which a client that moved to a wired port follows the switch.
+const RADIO_PLACEMENT_FRESH_MS: i64 = 3 * 3_600_000;
+
+/// An access point's own radio interface (Linux/OpenWrt names such as
+/// `phy0-ap0`, `wlan1`, `wlan0-1`, `ath0`, `wl0`, `ra0`, `rai0`): every MAC on
+/// it is a client associated with that radio, however many there are, so the
+/// uplink rule above does not apply. Station/mesh interfaces (`phy0-sta0`,
+/// `mesh0`, `apcli0`) are uplinks and do not match.
+pub(crate) fn is_wireless_ap_port(name: &str) -> bool {
+    let n = name.trim().to_ascii_lowercase();
+    let digit_after = |prefix: &str| {
+        n.strip_prefix(prefix)
+            .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+    };
+    if let Some(rest) = n.strip_prefix("phy") {
+        return rest.contains("-ap");
+    }
+    ["wlan", "ath", "wl", "ra", "rai"]
+        .iter()
+        .any(|p| digit_after(p))
+}
+
 #[derive(Default)]
 pub(crate) struct Writer {
     exporters: HashMap<(IpAddr, u32), i64>,
@@ -800,7 +824,8 @@ fn snmp(
         }
     }
     for (port, macs) in by_port {
-        if uplinks.contains(port) || macs.len() > EDGE_PORT_MAX_MACS {
+        let radio = is_wireless_ap_port(port);
+        if uplinks.contains(port) || (macs.len() > EDGE_PORT_MAX_MACS && !radio) {
             continue;
         }
         for mac in macs {
@@ -810,6 +835,22 @@ fn snmp(
             let host = resolve(tx, None, Some(mac), None, now)?;
             attach_mac(tx, host, mac, now)?;
             touch(tx, host, now)?;
+            // A client an access point has on its radio stays there: the
+            // switch port it also shows up on is the one towards that AP.
+            if !radio
+                && tx
+                    .prepare_cached(
+                        "SELECT a_port FROM links
+                         WHERE kind = 'fdb' AND b_device = ?1 AND a_device <> ?2 AND last_seen >= ?3",
+                    )?
+                    .query_map(params![host, device, now - RADIO_PLACEMENT_FRESH_MS], |r| {
+                        r.get::<_, String>(0)
+                    })?
+                    .filter_map(Result::ok)
+                    .any(|p| is_wireless_ap_port(&p))
+            {
+                continue;
+            }
             // A host sits on one edge port at a time: replace older placements.
             tx.execute(
                 "DELETE FROM links WHERE kind = 'fdb' AND b_device = ?1 AND NOT (a_device = ?2 AND a_port = ?3)",
