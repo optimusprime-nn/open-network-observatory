@@ -2149,3 +2149,56 @@ fn migration_clears_stored_placeholder_names() {
         detail.addresses
     );
 }
+
+#[test]
+fn a_neighbours_advertised_router_capability_does_not_reclassify_an_snmp_device() {
+    let (_d, s) = open();
+    let now = now_ms() as u64;
+    let switch = || {
+        let mut sw = HostObservation::new(ip("10.0.10.1"), ObservationSource::Snmp, now);
+        sw.snmp = Some(SnmpFacts {
+            sys_name: Some("nexus1".into()),
+            kind: DeviceKind::Switch,
+            neighbors: vec![NeighborFacts {
+                protocol: NeighborProtocol::Cdp,
+                local_port: "Ethernet1/19".into(),
+                remote_name: Some("Downstairs-ap".into()),
+                remote_chassis_mac: None,
+                remote_port: Some("br-lan".into()),
+                remote_mgmt_ip: Some(ip("10.0.10.2")),
+                remote_descr: Some("Linux".into()),
+                // OpenWrt forwards IP, so lldpd advertises Router.
+                remote_kind: DeviceKind::Router,
+            }],
+            ..Default::default()
+        });
+        sw
+    };
+    let ap = || {
+        let mut ap = HostObservation::new(ip("10.0.10.2"), ObservationSource::Snmp, now);
+        ap.snmp = Some(SnmpFacts {
+            sys_name: Some("Downstairs-AP".into()),
+            kind: DeviceKind::AccessPoint,
+            ..Default::default()
+        });
+        ap
+    };
+    let kind = |s: &Store| {
+        let t = s.topology(3_600_000, 5).unwrap();
+        let n: Vec<_> = t.nodes.iter().filter(|n| n.label != "nexus1").collect();
+        assert_eq!(n.len(), 1, "{n:?}");
+        n[0].kind.clone()
+    };
+    // Seen first only as a neighbour: the advertised capability is all
+    // there is.
+    s.record_discovery(vec![switch()], None);
+    s.flush();
+    assert_eq!(kind(&s), "router");
+    // Its own SNMP answer wins, and the switch's next poll keeps it.
+    s.record_discovery(vec![ap()], None);
+    s.flush();
+    assert_eq!(kind(&s), "access_point");
+    s.record_discovery(vec![switch()], None);
+    s.flush();
+    assert_eq!(kind(&s), "access_point");
+}
