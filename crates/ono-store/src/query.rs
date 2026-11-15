@@ -890,7 +890,13 @@ impl Store {
             for e in raw.iter().filter(|e| e.kind != "arp" && !shared_port(e)) {
                 physical.insert(e.from);
                 physical.insert(e.to);
-                let key = (e.from.min(e.to), e.from.max(e.to), e.kind.clone());
+                // LLDP and CDP for the same cable are one line.
+                let kind = if matches!(e.kind.as_str(), "lldp" | "cdp") {
+                    "lldp/cdp".to_string()
+                } else {
+                    e.kind.clone()
+                };
+                let key = (e.from.min(e.to), e.from.max(e.to), kind);
                 if seen.insert(key) {
                     edges.push(e.clone());
                 }
