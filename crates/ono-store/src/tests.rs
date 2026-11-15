@@ -1010,6 +1010,8 @@ fn import_creates_updates_and_is_all_or_nothing() {
         tags: None,
         notes: None,
         monitored: None,
+        mac: None,
+        hostname: Some("imported.test".into()),
     };
     let mut r1 = row("10.0.0.1");
     r1.label = Some("gw".into());
@@ -1023,7 +1025,8 @@ fn import_creates_updates_and_is_all_or_nothing() {
         res,
         ImportResult {
             created: 1,
-            updated: 1
+            updated: 1,
+            skipped: 0
         }
     );
     let devs = s.devices("", 10, 0, 3_600_000).unwrap();
@@ -1046,7 +1049,8 @@ fn import_creates_updates_and_is_all_or_nothing() {
         s.import_devices(&[r2]).unwrap(),
         ImportResult {
             created: 0,
-            updated: 1
+            updated: 1,
+            skipped: 0
         }
     );
     // Discovery later merges into the imported device.
@@ -1255,6 +1259,8 @@ fn service_checks_state_history_and_events() {
         tags: None,
         notes: None,
         monitored: None,
+        mac: None,
+        hostname: Some("imported.test".into()),
     }])
     .unwrap();
     let dev = s.devices("", 10, 0, 3_600_000).unwrap()[0].id;
@@ -1444,6 +1450,8 @@ fn config_backups_versions_events_and_retention() {
         tags: None,
         notes: None,
         monitored: None,
+        mac: None,
+        hostname: Some("imported.test".into()),
     }])
     .unwrap();
     let dev = s.devices("", 10, 0, 3_600_000).unwrap()[0].id;
@@ -1572,6 +1580,8 @@ fn compliance_rules_results_and_events() {
             tags: Some(vec!["core".into()]),
             notes: None,
             monitored: None,
+            mac: None,
+            hostname: Some("imported.test".into()),
         },
         ImportRow {
             ip: ip("10.0.0.3"),
@@ -1581,6 +1591,8 @@ fn compliance_rules_results_and_events() {
             tags: None,
             notes: None,
             monitored: None,
+            mac: None,
+            hostname: Some("imported.test".into()),
         },
     ])
     .unwrap();
@@ -1802,6 +1814,8 @@ fn site_limits_match_sites_case_insensitively_and_exactly() {
         tags: None,
         notes: None,
         monitored: None,
+        mac: None,
+        hostname: Some("imported.test".into()),
     };
     s.import_devices(&[
         row("10.0.0.1", Some("Paris, FR")),
@@ -3145,6 +3159,95 @@ fn a_nameless_neighbour_is_not_a_new_device_every_poll() {
     };
     assert_eq!(on("Ethernet1/45"), 1, "only the CDP line to the AP");
     assert_eq!(on("Ethernet1/7"), 1);
+}
+
+#[test]
+fn an_imported_address_nobody_has_seen_needs_a_mac_or_name() {
+    let (_d, s) = open();
+    s.record_discovery(vec![obs("10.0.19.1", Some("00:11:22:00:19:01"))], None);
+    s.flush();
+    let row = |a: &str, mac: Option<&str>, hostname: Option<&str>| ImportRow {
+        ip: ip(a),
+        label: Some(format!("row {a}")),
+        kind: Some("server".into()),
+        site: None,
+        tags: None,
+        notes: None,
+        monitored: None,
+        mac: mac.map(self::mac),
+        hostname: hostname.map(Into::into),
+    };
+    let res = s
+        .import_devices(&[
+            // Known address: updated.
+            row("10.0.19.1", None, None),
+            // An address plan's unused entry: skipped.
+            row("10.0.19.2", None, None),
+            // New address, MAC of a known device: that device gets it.
+            row("10.0.19.3", Some("00:11:22:00:19:01"), None),
+            // New address with a MAC or a name: a new device.
+            row("10.0.19.4", Some("00:11:22:00:19:04"), None),
+            row("10.0.19.5", None, Some("nas.example.net")),
+        ])
+        .unwrap();
+    assert_eq!(
+        res,
+        ImportResult {
+            created: 2,
+            updated: 2,
+            skipped: 1
+        }
+    );
+    let devs = s.devices("", 10, 0, 3_600_000).unwrap();
+    assert_eq!(devs.len(), 3, "{devs:?}");
+    assert!(devs.iter().all(|d| d.ip.as_deref() != Some("10.0.19.2")));
+    let known = devs
+        .iter()
+        .find(|d| d.mac.as_deref() == Some("00:11:22:00:19:01"))
+        .unwrap();
+    let detail = s.device(known.id, 3_600_000).unwrap().unwrap();
+    let ips: Vec<_> = detail.addresses.iter().map(|a| a.ip.as_str()).collect();
+    assert!(ips.contains(&"10.0.19.3"), "{ips:?}");
+    let named = devs
+        .iter()
+        .find(|d| d.ip.as_deref() == Some("10.0.19.5"))
+        .unwrap();
+    assert_eq!(named.hostname.as_deref(), Some("nas.example.net"));
+}
+
+#[test]
+fn removed_devices_are_discovered_afresh() {
+    let (_d, s) = open();
+    let mut named = obs("10.0.20.5", Some("00:11:22:00:20:05"));
+    named.hostname = Some("old-name.example.net".into());
+    s.record_discovery(
+        vec![named, obs("10.0.20.6", Some("00:11:22:00:20:06"))],
+        None,
+    );
+    s.flush();
+    let ids: Vec<i64> = s
+        .devices("", 10, 0, 3_600_000)
+        .unwrap()
+        .iter()
+        .map(|d| d.id)
+        .collect();
+    assert_eq!(ids.len(), 2);
+    assert_eq!(s.delete_devices(&ids).unwrap(), 2);
+    assert!(s.devices("", 10, 0, 3_600_000).unwrap().is_empty());
+    assert_eq!(s.delete_devices(&ids).unwrap(), 0, "already gone");
+    // Still on the network: found again as a new device, without the old
+    // address's name.
+    s.record_discovery(vec![obs("10.0.20.5", Some("00:11:22:00:20:05"))], None);
+    s.flush();
+    let devs = s.devices("", 10, 0, 3_600_000).unwrap();
+    assert_eq!(devs.len(), 1);
+    assert_eq!(devs[0].hostname, None);
+    let detail = s.device(devs[0].id, 3_600_000).unwrap().unwrap();
+    assert!(
+        detail.addresses.iter().all(|a| a.hostname.is_none()),
+        "{:?}",
+        detail.addresses
+    );
 }
 
 #[test]
