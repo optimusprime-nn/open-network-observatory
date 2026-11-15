@@ -16,6 +16,7 @@ mod federation;
 mod groups;
 mod ingest;
 mod logs;
+mod merge;
 mod monitor;
 mod query;
 mod report;
