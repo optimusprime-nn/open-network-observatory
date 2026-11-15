@@ -4,6 +4,15 @@
 
 const $ = (s, el = document) => el.querySelector(s);
 const view = $('#view');
+// The Import CSV button's help (docs/DEVICE_IMPORT.md has the full guide).
+const IMPORT_HELP = 'Create or update devices from a CSV (UTF-8, comma separated, header row).\n'
+  + 'ip (required): the device\'s address; matched to the device holding it.\n'
+  + 'mac, hostname: identify a device at an address ONO has not seen; without either, such a row is skipped.\n'
+  + 'label: the name to show (up to 128 characters).\n'
+  + 'kind: router, firewall, switch, access_point, server, workstation, printer, phone, iot or unknown; locks the type.\n'
+  + 'site: 1-64 characters. tags: separated by spaces or ;, each 1-32 of a-z 0-9 - _ . : (replaces the tags).\n'
+  + 'notes: up to 2000 characters. monitored: yes or no.\n'
+  + 'Empty cells leave a setting unchanged; other columns are ignored. Use CSV template for an example.';
 const KINDS = ['router', 'firewall', 'switch', 'access_point', 'server', 'workstation', 'printer', 'phone', 'iot', 'unknown'];
 const KIND_LABEL = { router: 'Router', firewall: 'Firewall', switch: 'Switch', access_point: 'Access point', server: 'Server',
   workstation: 'Workstation', printer: 'Printer', phone: 'Phone', iot: 'IoT', unknown: 'Unknown', external: 'External' };
@@ -663,8 +672,15 @@ function deviceBody(d, { full = false } = {}) {
     } catch (e) { toast(e.message); }
   };
   const ifaces = d.interfaces || [];
+  function removeButton() {
+    return h('button', { class: 'danger', title: 'Remove this device from ONO. If it is still on the network, the next discovery run finds it again, from scratch.', onclick: async () => {
+      if (!confirm(`Remove ${d.name}? If it is still on the network, the next discovery run finds it again.`)) return;
+      try { await api('/devices/' + d.id, { method: 'DELETE' }); closeDrawer(); toast(`Removed ${d.name}`); if (full) location.hash = '#/devices'; }
+      catch (e) { toast('Remove failed: ' + e.message); }
+    } }, 'Remove');
+  }
   return h('div', {},
-    h('h2', {}, statusDot(d.status), ' ', d.name),
+    h('div', { class: 'row' }, h('h2', { style: { flex: '1' } }, statusDot(d.status), ' ', d.name), removeButton()),
     h('div', { class: 'row' }, kindPill(d.kind), d.vendor && h('span', { class: 'pill' }, d.vendor), d.snmp && h('span', { class: 'pill' }, 'SNMP'),
       d.site && h('span', { class: 'pill' }, '⌂ ' + d.site), tagPills(d.tags),
       !full && h('a', { href: '#/device/' + d.id }, 'Open full page →')),
@@ -700,7 +716,7 @@ function deviceBody(d, { full = false } = {}) {
     h('div', { class: 'grid', style: { gap: '8px' } }, label, kindSel, siteIn, sites, tagsIn, notes,
       h('div', { class: 'row' }, h('button', { class: 'primary', onclick: save }, 'Save'), h('span', { class: 'muted' }, 'Setting the type stops automatic reclassification.'),
         h('span', { class: 'spacer' }),
-        h('button', { class: 'danger', onclick: async () => { if (confirm('Forget this device? It will reappear if discovered again.')) { await api('/devices/' + d.id, { method: 'DELETE' }); closeDrawer(); toast('Removed'); } } }, 'Forget'))));
+        removeButton())));
 }
 async function showDevice(id) {
   const d = await api('/devices/' + id);
@@ -745,7 +761,8 @@ async function devices() {
   const params = new URLSearchParams(location.hash.split('?')[1] || '');
   const q = h('input', { type: 'search', placeholder: 'Filter by name, IP, MAC, vendor, type, site, tag…', value: params.get('q') || '', style: { width: '320px' } });
   const kindF = h('select', {}, h('option', { value: '' }, 'All types'), KINDS.map((k) => h('option', { value: k }, KIND_LABEL[k])));
-  const statusF = h('select', {}, h('option', { value: '' }, 'Any status'), h('option', { value: 'up' }, 'Up'), h('option', { value: 'down' }, 'Not seen recently'));
+  const statusF = h('select', {}, h('option', { value: '' }, 'Any status'), h('option', { value: 'up' }, 'Up'), h('option', { value: 'down' }, 'Not seen recently'),
+    h('option', { value: 'undiscovered', title: 'No MAC, no name and no SNMP: added by hand or by an import, and never found by discovery' }, 'Not discovered'));
   const siteF = h('select', {}, h('option', { value: '*' }, 'All sites'));
   const tagF = h('select', {}, h('option', { value: '' }, 'Any tag'));
   // Where: this ONO, everywhere, or one remote collector.
@@ -756,7 +773,8 @@ async function devices() {
   let sortKey = 'kind', dir = 1, rows = [];
   view.append(h('div', { class: 'card' }, h('div', { class: 'row', style: { marginBottom: '12px' } }, q, whereF, kindF, statusF, siteF, tagF, h('span', { class: 'spacer' }),
     h('button', { onclick: () => download('/devices?format=csv&' + filterQuery(), 'ono-devices.csv').catch((e) => toast(e.message)), title: 'Download the devices matching the search, site and tag filters' }, 'Export CSV'),
-    h('button', { onclick: () => fileIn.click(), title: 'Create or update devices from a CSV with an "ip" column and any of label, kind, site, tags, notes, monitored' }, 'Import CSV'), fileIn),
+    h('button', { onclick: csvTemplate, title: 'Download a CSV with the columns Import CSV reads and two example rows' }, 'CSV template'),
+    h('button', { onclick: () => fileIn.click(), title: IMPORT_HELP }, 'Import CSV'), fileIn),
     bulkBar, hint, body));
   async function loadSites() {
     const l = await siteList(true);
@@ -766,7 +784,7 @@ async function devices() {
   }
   const filterQuery = () => new URLSearchParams({ q: q.value, ...(siteF.value !== '*' && { site: siteF.value }), ...(tagF.value && { tag: tagF.value }) }).toString();
   const order = (d) => ({ kind: KINDS.indexOf(d.kind), name: d.name.toLowerCase(), ip: ipKey(d.ip), mac: d.mac || '', vendor: d.vendor || '', site: (d.site || '~').toLowerCase(), collector: (d.collector || '').toLowerCase(), last_seen: -d.last_seen }[sortKey]);
-  const shown = () => rows.filter((d) => (!kindF.value || d.kind === kindF.value) && (!statusF.value || d.status === statusF.value));
+  const shown = () => rows.filter((d) => (!kindF.value || d.kind === kindF.value) && (!statusF.value || (statusF.value === 'undiscovered' ? !d.collector && !d.mac && !d.hostname && !d.sys_name && !d.snmp : d.status === statusF.value)));
   function renderBulk() {
     bulkBar.hidden = picked.size === 0;
     if (!picked.size) return;
@@ -792,7 +810,13 @@ async function devices() {
         if (muteSel.value) change.mute_minutes = Number(muteSel.value);
         if (Object.keys(change).length) apply(change, 'Updated'); else toast('Choose a type, monitoring or alert setting first');
       } }, 'Apply'),
-      h('span', { class: 'spacer' }), h('button', { onclick: () => { picked.clear(); render(); } }, 'Clear selection'));
+      h('span', { class: 'spacer' }),
+      h('button', { class: 'danger', title: 'Remove the selected devices from ONO; the ones still on the network come back at the next discovery run', onclick: async () => {
+        if (!confirm(`Remove ${picked.size} devices? The ones still on the network come back, from scratch, at the next discovery run.`)) return;
+        try { const r = await api('/devices/delete', { method: 'POST', body: JSON.stringify({ ids: [...picked] }) }); picked.clear(); toast(`Removed ${r.deleted} devices`); await loadSites(); await load(); }
+        catch (e) { toast('Remove failed: ' + e.message); }
+      } }, 'Remove'),
+      h('button', { onclick: () => { picked.clear(); render(); } }, 'Clear selection'));
   }
   function render() {
     const f = shown();
@@ -814,13 +838,20 @@ async function devices() {
     body.prepend(h('div', { class: 'muted', style: { marginBottom: '6px' } }, `${f.length} of ${rows.length} devices`));
     renderBulk();
   }
+  function csvTemplate() {
+    const text = 'ip,label,kind,site,tags,notes,monitored,mac,hostname\r\n'
+      + '192.168.1.10,NAS,server,,storage backup,"Rack 1, shelf 2",yes,,nas.example.net\r\n'
+      + '192.168.1.20,Lounge camera,iot,,camera,,no,a4:2b:b0:12:34:56,\r\n';
+    const a = h('a', { href: URL.createObjectURL(new Blob([text], { type: 'text/csv' })), download: 'ono-devices-template.csv' });
+    document.body.append(a); a.click(); a.remove();
+  }
   async function importCsv() {
     const file = fileIn.files[0]; fileIn.value = '';
     if (!file) return;
     try {
       const text = await file.text();
       const r = await api('/devices/import', { method: 'POST', headers: { 'Content-Type': 'text/csv' }, body: text });
-      toast(`Imported: ${r.created} new, ${r.updated} updated`); await loadSites(); await load();
+      toast(`Imported: ${r.created} new, ${r.updated} updated` + (r.skipped ? `, ${r.skipped} skipped (address not seen, no MAC or hostname)` : '')); await loadSites(); await load();
     } catch (e) { toast('Import failed: ' + e.message); }
   }
   let t;

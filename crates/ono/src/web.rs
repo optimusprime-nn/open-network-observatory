@@ -222,6 +222,7 @@ pub fn router(app: Shared) -> Router {
         .route("/overview", get(overview))
         .route("/devices", get(crate::web_inventory::devices))
         .route("/devices/bulk", post(crate::web_inventory::bulk))
+        .route("/devices/delete", post(crate::web_inventory::delete_many))
         .route("/devices/import", post(crate::web_inventory::import))
         .route("/sites", get(crate::web_inventory::sites))
         .route("/reports/summary", get(crate::web_inventory::report))

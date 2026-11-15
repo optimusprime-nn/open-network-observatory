@@ -25,6 +25,8 @@ fn site_limited_accounts_see_and_change_only_their_sites() {
         tags: Some(vec![label.into()]),
         notes: None,
         monitored: None,
+        mac: None,
+        hostname: Some("imported.test".into()),
     };
     st.import_devices(&[
         row("10.0.0.2", "hq-sw", Some("HQ")),
