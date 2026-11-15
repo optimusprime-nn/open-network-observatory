@@ -797,9 +797,10 @@ fn snmp(
             || n.remote_mgmt_ip.is_some()
             || real_name(n.remote_name.as_deref()).is_some()
     };
+    let neighbors = one_cable_identities(&s.neighbors);
     let mut ordered: Vec<&ono_core::inventory::NeighborFacts> =
-        s.neighbors.iter().filter(identified).collect();
-    ordered.extend(s.neighbors.iter().filter(|n| !identified(n)));
+        neighbors.iter().filter(identified).collect();
+    ordered.extend(neighbors.iter().filter(|n| !identified(n)));
     let mut on_port: HashMap<&str, i64> = HashMap::new();
     for n in ordered {
         uplinks.insert(n.local_port.as_str());
@@ -877,6 +878,9 @@ fn snmp(
         if let Some(a) = n.remote_mgmt_ip {
             attach_address(tx, remote, a, None, None, ObservationSource::Snmp, now)?;
         }
+        if let Some(name) = real_name(n.remote_name.as_deref()) {
+            name_neighbour(tx, remote, name)?;
+        }
         // A neighbour's advertised capabilities are a guess (an OpenWrt
         // access point advertises Router because it forwards IP); a device
         // that answers SNMP itself keeps its own classification.
@@ -886,7 +890,17 @@ fn snmp(
             |r| r.get(0),
         )?;
         if !self_described {
-            set_kind(tx, remote, n.remote_kind, false)?;
+            // A Linux host with a bridge (a hypervisor's vmbr0, a host
+            // running containers) advertises Bridge: it is a server, also
+            // when that guess made it a switch before.
+            let linux = real_name(n.remote_descr.as_deref())
+                .is_some_and(|d| d.to_ascii_lowercase().contains("linux"));
+            if linux && n.remote_kind == DeviceKind::Switch {
+                let (cur, _) = current_kind(tx, remote)?;
+                set_kind(tx, remote, DeviceKind::Server, cur == DeviceKind::Switch)?;
+            } else {
+                set_kind(tx, remote, n.remote_kind, false)?;
+            }
         }
         touch(tx, remote, now)?;
         let kind = match n.protocol {
@@ -1042,6 +1056,69 @@ fn hypervisor_port(
         link(tx, host, "", vm, "", "vm", "medium", now)?;
     }
     Ok(true)
+}
+
+/// LLDP and CDP entries for the same port, one of each, are one cable to
+/// one device: each entry gets what the other knows (NX-OS reports a
+/// Linux lldpd's LLDP entry with its address but no name, and its CDP entry
+/// with the name but no address). Ports with more entries (several
+/// neighbours behind a hub or a hypervisor) are left as they are.
+fn one_cable_identities(
+    neighbors: &[ono_core::inventory::NeighborFacts],
+) -> Vec<ono_core::inventory::NeighborFacts> {
+    let mut out = neighbors.to_vec();
+    let mut by_port: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (i, n) in neighbors.iter().enumerate() {
+        by_port.entry(n.local_port.as_str()).or_default().push(i);
+    }
+    for idx in by_port.values() {
+        let [a, b] = idx[..] else {
+            continue;
+        };
+        if neighbors[a].protocol == neighbors[b].protocol {
+            continue;
+        }
+        for (to, from) in [(a, b), (b, a)] {
+            let other = &neighbors[from];
+            let n = &mut out[to];
+            n.remote_chassis_mac = n.remote_chassis_mac.or(other.remote_chassis_mac);
+            n.remote_mgmt_ip = n.remote_mgmt_ip.or(other.remote_mgmt_ip);
+            if real_name(n.remote_name.as_deref()).is_none() {
+                n.remote_name = real_name(other.remote_name.as_deref()).map(Into::into);
+            }
+            if real_name(n.remote_descr.as_deref()).is_none() {
+                n.remote_descr = real_name(other.remote_descr.as_deref()).map(Into::into);
+            }
+        }
+    }
+    out
+}
+
+/// Record the name a neighbour advertises on the device it resolved to (when
+/// the device does not name itself over SNMP), and fold in the devices an
+/// earlier poll made from that name alone: no MAC, no address, no user
+/// settings.
+fn name_neighbour(tx: &Transaction, remote: i64, name: &str) -> rusqlite::Result<()> {
+    tx.execute(
+        "UPDATE devices SET sys_name = COALESCE(sys_name, ?2) WHERE id = ?1 AND snmp = 0",
+        params![remote, name],
+    )?;
+    let copies: Vec<i64> = tx
+        .prepare_cached(
+            "SELECT d.id FROM devices d
+             WHERE d.id <> ?1 AND d.snmp = 0 AND d.kind_locked = 0 AND lower(d.sys_name) = lower(?2)
+               AND d.notes IS NULL AND d.site IS NULL AND d.tags IS NULL
+               AND NOT EXISTS (SELECT 1 FROM macs WHERE device_id = d.id)
+               AND NOT EXISTS (SELECT 1 FROM addresses WHERE device_id = d.id)
+               AND NOT EXISTS (SELECT 1 FROM service_checks WHERE device_id = d.id)
+               AND NOT EXISTS (SELECT 1 FROM config_backups WHERE device_id = d.id)",
+        )?
+        .query_map(params![remote, name], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    for copy in copies {
+        crate::merge::merge_into(tx, remote, copy)?;
+    }
+    Ok(())
 }
 
 /// Delete the devices that nameless LLDP/CDP entries left behind on this

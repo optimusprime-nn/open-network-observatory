@@ -55,7 +55,11 @@ address — unless the stored MAC for that address differs (reassignment, record
 administered) and that do not answer SNMP are merged into the oldest of them when they share a DNS
 name, or when one took over an address the other held within the last day (`merge.rs`): phones
 that pick a random MAC per network or now and then stay one device. Factory MACs are never merged
-this way. SNMP facts produce links: LLDP/CDP (high), FDB edge ports with ≤2 MACs
+this way. LLDP and CDP entries for one switch port (one of each) are one cable to one
+device and share what each knows (NX-OS gives a Linux lldpd's LLDP entry an address but no name,
+and its CDP entry the name but no address); a neighbour's name is kept on the device it resolves to
+and devices made earlier from that name alone are folded in. A Linux neighbour advertising Bridge
+(a hypervisor's vmbr0) is a server, not a switch. SNMP facts produce links: LLDP/CDP (high), FDB edge ports with ≤2 MACs
 (medium, uplinks excluded), ARP adjacency (low, drawn only when nothing better exists).
 Retention deletes in bounded batches; a size budget prunes the oldest raw flows.
 
