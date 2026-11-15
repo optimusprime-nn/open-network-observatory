@@ -217,6 +217,15 @@ Found on the test appliance; each step narrows it down.
 - **The firewall stops accepting connections from LAN hosts after a discovery
   sweep**: CrowdSec or Suricata banned them as scanners; see the CrowdSec note
   under Configuring on OPNsense.
+- **ONO does not start after a reboot, with `install: unknown group ono`**:
+  packages up to 0.1.8 let `pw` number the `ono` account 2000. OPNsense owns
+  every account with an id of 2000 or more and rebuilds them from its own
+  configuration at boot or when its users change (for example after enabling
+  another plugin), which deletes the group. From 0.1.9 the account is kept
+  below 1000 and `service ono start` recreates it if it is missing. On 0.1.8
+  or older, repair it by hand, as root:
+  `pw groupadd ono -g 787 && pw usermod ono -u 787 -g ono && chown -R ono:ono /var/db/ono && chgrp -R ono /usr/local/etc/ono && service ono start`
+  (pick another id below 1000 if 787 is taken: `pw groupshow -g 787`).
 
 ### Logs
 

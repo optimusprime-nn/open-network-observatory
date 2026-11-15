@@ -26,8 +26,15 @@ OPNsense appliance.
 | `/var/run/ono.pid` | root | `daemon(8)` supervisor pid (what `service ono status` reports) |
 | `/var/run/ono.child.pid` | root | pid of the `ono` process itself |
 
-The `ono` user and group are created by the package (`pw useradd ... -s
-/usr/sbin/nologin`, no fixed UID) and are kept on deinstall, as is `/var/db/ono`.
+The `ono` user and group are created by the package (`-s /usr/sbin/nologin`)
+and are kept on deinstall, as is `/var/db/ono`. Their ids are below 1000
+(787, or the next id free as both uid and gid): OPNsense owns every account
+with an id of 2000 or more and rebuilds those from its own configuration at
+boot and when its users change, which deleted the `ono` group of packages up
+to 0.1.8 (`install: unknown group ono` at start). The rc.d script runs
+`/usr/local/libexec/ono/account.sh` before every start, recreating or
+renumbering the account and handing `/var/db/ono` and `/usr/local/etc/ono`
+to it; installing the package does the same.
 
 ## Building
 

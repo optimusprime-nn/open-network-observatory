@@ -62,7 +62,7 @@ jobs:
         # only exist on the target (SC1091).
         run: |
           shellcheck -s sh --severity=warning -e SC1091,SC2034,SC2154,SC2223 \
-            packaging/freebsd/ono packaging/freebsd/build-pkg.sh \
+            packaging/freebsd/ono packaging/freebsd/build-pkg.sh packaging/freebsd/ono-account.sh \
             opnsense/net-mgmt/ono/src/opnsense/scripts/OPNsense/ONO/*.sh \
             opnsense/net-mgmt/ono/+POST_INSTALL.post             packaging/openwrt/ono-bridge-mib packaging/openwrt/test.sh
       - name: OpenWrt bridge table script (dash, then BusyBox as on OpenWrt)
