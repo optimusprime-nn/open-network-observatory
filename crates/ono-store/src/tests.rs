@@ -2741,3 +2741,74 @@ fn factory_macs_and_different_phones_stay_apart() {
     s.flush();
     assert_eq!(s.devices("", 100, 0, 3_600_000).unwrap().len(), 4);
 }
+
+#[test]
+fn a_hosts_own_line_carries_all_of_its_traffic() {
+    let (_d, s) = open();
+    let now = now_ms() as u64;
+    let mut fw = HostObservation::new(ip("10.0.11.1"), ObservationSource::Snmp, now);
+    fw.snmp = Some(SnmpFacts {
+        sys_name: Some("fw".into()),
+        kind: DeviceKind::Firewall,
+        arp: vec![(ip("10.0.11.21"), mac("00:50:56:00:11:21"))],
+        ..Default::default()
+    });
+    let mut sw = HostObservation::new(ip("10.0.11.2"), ObservationSource::Snmp, now);
+    sw.snmp = Some(SnmpFacts {
+        sys_name: Some("sw".into()),
+        kind: DeviceKind::Switch,
+        fdb: vec![FdbFacts {
+            mac: mac("00:50:56:00:11:22"),
+            port: "Gi1/0/5".into(),
+            vlan: None,
+        }],
+        ..Default::default()
+    });
+    s.record_discovery(
+        vec![
+            fw,
+            sw,
+            obs("10.0.11.21", Some("00:50:56:00:11:21")),
+            obs("10.0.11.22", Some("00:50:56:00:11:22")),
+        ],
+        None,
+    );
+    // The host on the firewall's ARP line talks to the outside and to the
+    // host on the switch port, which talks to the outside too; none of it
+    // is traffic with the firewall or the switch themselves.
+    s.submit_packet(
+        SystemTime::now(),
+        packet([10, 0, 11, 21], [8, 8, 8, 8], 60_000),
+    );
+    s.submit_packet(
+        SystemTime::now(),
+        packet([10, 0, 11, 21], [10, 0, 11, 22], 30_000),
+    );
+    s.submit_packet(
+        SystemTime::now(),
+        packet([10, 0, 11, 22], [1, 1, 1, 1], 12_000),
+    );
+    s.flush();
+
+    let t = s.topology_via(3_600_000, 1, &["10.0.11.1".into()]).unwrap();
+    let id = |ip: &str| {
+        t.nodes
+            .iter()
+            .find(|n| n.ip.as_deref() == Some(ip))
+            .unwrap()
+            .id
+    };
+    let line = |host: &str| {
+        let host = id(host);
+        let lines: Vec<_> = t
+            .edges
+            .iter()
+            .filter(|e| e.to == host && e.kind != "flow")
+            .collect();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        (lines[0].kind.clone(), lines[0].bytes_per_s)
+    };
+    // Over one minute: 90 kB and 42 kB.
+    assert_eq!(line("10.0.11.21"), ("arp".to_string(), 1_500));
+    assert_eq!(line("10.0.11.22"), ("fdb".to_string(), 700));
+}

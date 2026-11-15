@@ -240,6 +240,12 @@ pub struct Overview {
 /// Virtual node standing for addresses outside the inventory.
 pub const EXTERNAL_NODE: i64 = -1;
 
+/// Edge kinds that join a host to the device it hangs off (its switch port,
+/// radio, exporting AP or router), the host always at the `to` end.
+fn is_host_line(kind: &str) -> bool {
+    matches!(kind, "fdb" | "arp" | "exporter" | "gateway")
+}
+
 /// Most devices drawn with a traffic line to [`EXTERNAL_NODE`] (the busiest).
 pub const MAX_EXTERNAL_EDGES: usize = 30;
 
@@ -1036,10 +1042,14 @@ impl Store {
             }
             let pair_bytes =
                 |a: i64, b: i64| per_pair.get(&(a.min(b), a.max(b))).copied().unwrap_or(0);
+            let host_bytes = |host: i64| per_node.get(&host).copied().unwrap_or(0);
             for e in &mut edges {
-                // A client's line to its AP carries its outside traffic.
-                let bytes = if e.kind == "exporter" {
-                    pair_bytes(e.to, EXTERNAL_NODE)
+                // A host's own line (from its switch port, radio, AP or
+                // router) carries all of the host's traffic, which all crosses
+                // it: to the outside and to other devices alike. Lines between
+                // infrastructure devices carry the traffic between the two.
+                let bytes = if is_host_line(&e.kind) {
+                    host_bytes(e.to)
                 } else {
                     pair_bytes(e.from, e.to)
                 };
@@ -1063,7 +1073,7 @@ impl Store {
                     if n.id == g || linked.contains(&n.id) || n.site != g_site {
                         continue;
                     }
-                    let bytes = pair_bytes(n.id, g) + pair_bytes(n.id, EXTERNAL_NODE);
+                    let bytes = host_bytes(n.id);
                     edges.push(TopoEdge {
                         from: g,
                         to: n.id,
