@@ -2950,6 +2950,10 @@ fn virtual_machines_hang_off_their_host() {
         (switch, "Ethernet1/29", "fdb", "medium"),
         "the host is on the port"
     );
+    assert_eq!(
+        h.bytes_per_s, 2_000,
+        "the host's line carries its VMs' traffic"
+    );
     let v = line(nas);
     assert_eq!(
         (v.from, v.kind.as_str(), v.confidence.as_str()),
@@ -2969,4 +2973,89 @@ fn virtual_machines_hang_off_their_host() {
             .all(|e| !(e.from == switch && e.kind == "fdb" && e.to != host)),
         "no VM on the switch port"
     );
+}
+
+#[test]
+fn links_between_switches_carry_their_ports_measured_rate() {
+    let (_d, s) = open();
+    let now = now_ms() as u64;
+    // nexus1's Ethernet1/49 goes to NEXUS2 (CDP); its other port to a
+    // switch whose counters were never polled.
+    let mut n1 = HostObservation::new(ip("10.0.16.1"), ObservationSource::Snmp, now);
+    n1.snmp = Some(SnmpFacts {
+        sys_name: Some("nexus1".into()),
+        kind: DeviceKind::Switch,
+        neighbors: vec![
+            NeighborFacts {
+                protocol: NeighborProtocol::Cdp,
+                local_port: "Ethernet1/49".into(),
+                remote_name: Some("NEXUS2".into()),
+                remote_chassis_mac: None,
+                remote_port: Some("Ethernet1/49".into()),
+                remote_mgmt_ip: Some(ip("10.0.16.2")),
+                remote_descr: None,
+                remote_kind: DeviceKind::Switch,
+            },
+            NeighborFacts {
+                protocol: NeighborProtocol::Lldp,
+                local_port: "Ethernet1/1".into(),
+                remote_name: Some("tv_switch".into()),
+                remote_chassis_mac: None,
+                remote_port: Some("port 8".into()),
+                remote_mgmt_ip: Some(ip("10.0.16.3")),
+                remote_descr: None,
+                remote_kind: DeviceKind::Switch,
+            },
+        ],
+        ..Default::default()
+    });
+    s.record_discovery(vec![n1], None);
+    s.flush();
+    let id = |t: &Topology, label: &str| t.nodes.iter().find(|n| n.label == label).unwrap().id;
+    let t = s.topology(3_600_000, 5).unwrap();
+    let nexus1 = id(&t, "nexus1");
+    let sample = |in_octets: u64, out_octets: u64| InterfaceFacts {
+        index: 49,
+        name: "Ethernet1/49".into(),
+        descr: "Ethernet1/49".into(),
+        speed_bps: Some(10_000_000_000),
+        oper_up: Some(true),
+        in_octets: Some(in_octets),
+        out_octets: Some(out_octets),
+        ..Default::default()
+    };
+    s.record_interfaces(nexus1, vec![sample(0, 0)]);
+    s.flush();
+    let c = Connection::open(s.path()).unwrap();
+    c.execute("UPDATE interfaces SET updated_ms = updated_ms - 10000", [])
+        .unwrap();
+    drop(c);
+    // 10 s later: 3 MB in and 1 MB out, 400 kB/s across the link.
+    s.record_interfaces(nexus1, vec![sample(3_000_000, 1_000_000)]);
+    s.flush();
+
+    let t = s.topology(3_600_000, 5).unwrap();
+    let edge = |to: &str| {
+        let to = id(&t, to);
+        t.edges
+            .iter()
+            .find(|e| e.from == nexus1 && e.to == to)
+            .unwrap()
+            .bytes_per_s
+    };
+    // The line shows the rate the counters gave (bits in plus out, as
+    // bytes); the elapsed time is 10 s plus however long the write took.
+    let stored: i64 = Connection::open(s.path())
+        .unwrap()
+        .query_row(
+            "SELECT in_bps + out_bps FROM interfaces WHERE device_id = ?1",
+            [nexus1],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let measured = edge("NEXUS2");
+    assert_eq!(measured, stored / 8);
+    assert!((300_000..=400_000).contains(&measured), "{measured}");
+    // No counters for the other port: it keeps the traffic between the two.
+    assert_eq!(edge("tv_switch"), 0);
 }
