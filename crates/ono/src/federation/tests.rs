@@ -42,6 +42,8 @@ fn remote_store(dir: &std::path::Path) -> Store {
             tags: None,
             notes: None,
             monitored: None,
+            mac: None,
+            hostname: Some("imported.test".into()),
         },
         ImportRow {
             ip: "10.9.0.2".parse().unwrap(),
@@ -51,6 +53,8 @@ fn remote_store(dir: &std::path::Path) -> Store {
             tags: None,
             notes: None,
             monitored: None,
+            mac: None,
+            hostname: Some("imported.test".into()),
         },
     ])
     .unwrap();

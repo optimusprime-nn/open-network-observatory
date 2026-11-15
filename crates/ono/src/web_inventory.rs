@@ -270,6 +270,40 @@ pub async fn bulk(
     Ok(Json(json!({ "ok": true, "updated": n })))
 }
 
+#[derive(Deserialize)]
+pub struct DeleteBody {
+    ids: Vec<i64>,
+}
+
+/// Remove many devices at once (Devices page > select > Remove).
+pub async fn delete_many(
+    State(app): State<Shared>,
+    Extension(p): Extension<Principal>,
+    Json(b): Json<DeleteBody>,
+) -> ApiResult {
+    if b.ids.is_empty() {
+        return Err(bad("no devices selected"));
+    }
+    if p.sites.is_some() {
+        let scope = crate::scope::scope(&app, &p).await?;
+        for id in &b.ids {
+            crate::scope::require_device(&scope, Some(*id), "device")?;
+        }
+    }
+    let ids = b.ids;
+    let count = ids.len();
+    let n = blocking(&app, move |a| a.store.delete_devices(&ids).map_err(s))
+        .await
+        .map_err(|e| bad(e.1))?;
+    app.store.audit(
+        &p.name,
+        "devices_deleted",
+        &format!("{n} of {count} devices"),
+        None,
+    );
+    Ok(Json(json!({ "ok": true, "deleted": n })))
+}
+
 fn parse_bool(v: &str) -> Result<Option<bool>, String> {
     match v.trim().to_ascii_lowercase().as_str() {
         "" => Ok(None),
@@ -281,7 +315,8 @@ fn parse_bool(v: &str) -> Result<Option<bool>, String> {
 
 /// Parse an inventory CSV: a header row naming any of `ip` (required),
 /// `label`, `kind`, `site`, `tags` (space or `;` separated), `notes` and
-/// `monitored`, in any order. Unknown columns are ignored, so an export can
+/// `monitored`, and `mac` and `hostname` (or `fqdn`), which let a row for an
+/// address ONO has not seen create a device, in any order. Unknown columns are ignored, so an export can
 /// be edited and imported back (its `label` column wins over `name`).
 /// docs/DEVICE_IMPORT.md describes the format for users.
 pub fn parse_import(text: &str) -> Result<Vec<ImportRow>, String> {
@@ -304,6 +339,7 @@ pub fn parse_import(text: &str) -> Result<Vec<ImportRow>, String> {
         col("notes"),
         col("monitored"),
     );
+    let (mac_col, host_col) = (col("mac"), col("hostname").or_else(|| col("fqdn")));
     let mut out = Vec::new();
     for (i, r) in rows.enumerate() {
         let line = i + 2;
@@ -330,6 +366,13 @@ pub fn parse_import(text: &str) -> Result<Vec<ImportRow>, String> {
             notes: get(notes),
             monitored: parse_bool(&get(mon).unwrap_or_default())
                 .map_err(|e| format!("row {line}: {e}"))?,
+            mac: get(mac_col)
+                .map(|m| {
+                    m.parse()
+                        .map_err(|_| format!("row {line}: {m:?} is not a MAC address"))
+                })
+                .transpose()?,
+            hostname: get(host_col),
         });
     }
     if out.is_empty() {
@@ -350,7 +393,10 @@ pub async fn import(
     app.store.audit(
         &p.name,
         "devices_imported",
-        &format!("{} created, {} updated", res.created, res.updated),
+        &format!(
+            "{} created, {} updated, {} skipped",
+            res.created, res.updated, res.skipped
+        ),
         None,
     );
     Ok(Json(json!(res)))
