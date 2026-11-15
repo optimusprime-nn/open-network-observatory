@@ -2879,3 +2879,94 @@ fn a_switch_that_exports_flows_places_no_hosts() {
         (id("10.0.14.3"), "Ethernet1/29", "fdb")
     );
 }
+
+#[test]
+fn virtual_machines_hang_off_their_host() {
+    let (_d, s) = open();
+    let now = now_ms() as u64;
+    let hypervisor = "0c:c4:7a:00:bd:c8";
+    let vms = [
+        "bc:24:11:94:7d:e5",
+        "bc:24:11:04:82:d7",
+        "bc:24:11:67:9a:bf",
+        "bc:24:11:9c:87:d6",
+    ];
+    // The switch port of a Proxmox host sees the host's NIC and its VMs.
+    let mut sw = HostObservation::new(ip("10.0.15.2"), ObservationSource::Snmp, now);
+    sw.snmp = Some(SnmpFacts {
+        sys_name: Some("CORE2".into()),
+        kind: DeviceKind::Switch,
+        fdb: std::iter::once(hypervisor)
+            .chain(vms)
+            .map(|m| FdbFacts {
+                mac: mac(m),
+                port: "Ethernet1/29".into(),
+                vlan: Some(1),
+            })
+            .collect(),
+        ..Default::default()
+    });
+    s.record_discovery(
+        vec![
+            obs("10.0.15.1", Some("00:00:0c:00:15:01")),
+            sw,
+            obs("10.0.15.10", Some(hypervisor)),
+            obs("10.0.15.70", Some(vms[0])),
+        ],
+        None,
+    );
+    s.submit_packet(
+        SystemTime::now(),
+        packet([10, 0, 15, 70], [8, 8, 8, 8], 120_000),
+    );
+    s.flush();
+
+    let t = s.topology_via(3_600_000, 1, &["10.0.15.1".into()]).unwrap();
+    let id = |ip: &str| {
+        t.nodes
+            .iter()
+            .find(|n| n.ip.as_deref() == Some(ip))
+            .unwrap()
+            .id
+    };
+    let (switch, host, nas) = (id("10.0.15.2"), id("10.0.15.10"), id("10.0.15.70"));
+    let line = |to: i64| {
+        let lines: Vec<_> = t
+            .edges
+            .iter()
+            .filter(|e| e.to == to && e.kind != "flow")
+            .collect();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        lines[0].clone()
+    };
+    let h = line(host);
+    assert_eq!(
+        (
+            h.from,
+            h.from_port.as_str(),
+            h.kind.as_str(),
+            h.confidence.as_str()
+        ),
+        (switch, "Ethernet1/29", "fdb", "medium"),
+        "the host is on the port"
+    );
+    let v = line(nas);
+    assert_eq!(
+        (v.from, v.kind.as_str(), v.confidence.as_str()),
+        (host, "vm", "medium"),
+        "the VM is on its host"
+    );
+    assert_eq!(v.bytes_per_s, 2_000, "its line carries its traffic");
+    let on_host = t
+        .edges
+        .iter()
+        .filter(|e| e.kind == "vm" && e.from == host)
+        .count();
+    assert_eq!(on_host, 4);
+    assert!(
+        t.edges
+            .iter()
+            .all(|e| !(e.from == switch && e.kind == "fdb" && e.to != host)),
+        "no VM on the switch port"
+    );
+}

@@ -241,9 +241,10 @@ pub struct Overview {
 pub const EXTERNAL_NODE: i64 = -1;
 
 /// Edge kinds that join a host to the device it hangs off (its switch port,
-/// radio, exporting AP or router), the host always at the `to` end.
+/// radio, exporting AP, router or virtualisation host), the host always at
+/// the `to` end.
 fn is_host_line(kind: &str) -> bool {
-    matches!(kind, "fdb" | "arp" | "exporter" | "gateway")
+    matches!(kind, "fdb" | "arp" | "exporter" | "gateway" | "vm")
 }
 
 /// Most devices drawn with a traffic line to [`EXTERNAL_NODE`] (the busiest).

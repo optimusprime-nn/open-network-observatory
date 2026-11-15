@@ -32,6 +32,25 @@ const SHARED_PORT_MAX_MACS: usize = 64;
 /// the new port.
 const FDB_PLACEMENT_FRESH_MS: i64 = 3 * 3_600_000;
 
+/// MAC prefixes hypervisors give their virtual machines: Proxmox, QEMU/KVM
+/// (conventional), VMware (three), Hyper-V, VirtualBox, Xen and Parallels.
+const VM_MAC_PREFIXES: [[u8; 3]; 9] = [
+    [0xbc, 0x24, 0x11],
+    [0x52, 0x54, 0x00],
+    [0x00, 0x50, 0x56],
+    [0x00, 0x0c, 0x29],
+    [0x00, 0x05, 0x69],
+    [0x00, 0x15, 0x5d],
+    [0x08, 0x00, 0x27],
+    [0x00, 0x16, 0x3e],
+    [0x00, 0x1c, 0x42],
+];
+
+/// Whether a MAC is one a hypervisor gives a virtual machine.
+pub(crate) fn is_vm_mac(mac: &Mac) -> bool {
+    VM_MAC_PREFIXES.contains(&mac.oui())
+}
+
 /// An access point's own radio interface (Linux/OpenWrt names such as
 /// `phy0-ap0`, `wlan1`, `wlan0-1`, `ath0`, `wl0`, `ra0`, `rai0`): every MAC on
 /// it is a client associated with that radio, however many there are, so the
@@ -861,6 +880,11 @@ fn snmp(
         if !edge && macs.len() > SHARED_PORT_MAX_MACS {
             continue;
         }
+        // A virtualisation host: one factory MAC and the rest virtual
+        // machines. The host is on the port, its VMs hang off the host.
+        if !radio && hypervisor_port(tx, device, port, &macs, now)? {
+            continue;
+        }
         // A busy port that sees a router, firewall or switch leads back
         // towards the core, not to an unmanaged switch: an access point's
         // wired port (its LLDP/CDP neighbour is reported on the bridge, not
@@ -914,6 +938,63 @@ fn snmp(
         }
     }
     Ok(())
+}
+
+/// Place the hosts on a port whose MACs are one factory MAC (the
+/// virtualisation host) and virtual machines: the host on the port, as on an
+/// edge port, and each VM on the host (`vm`, medium). Returns false, placing
+/// nothing, when the port is not like that.
+fn hypervisor_port(
+    tx: &Transaction,
+    device: i64,
+    port: &str,
+    macs: &[Mac],
+    now: i64,
+) -> rusqlite::Result<bool> {
+    let (vms, others): (Vec<Mac>, Vec<Mac>) = macs.iter().partition(|m| is_vm_mac(m));
+    let [host_mac] = others[..] else {
+        return Ok(false);
+    };
+    if vms.is_empty() || device_by_mac(tx, host_mac)? == Some(device) {
+        return Ok(false);
+    }
+    // The one factory MAC being a switch, router, firewall or AP makes this
+    // the way towards it (an uplink), not a virtualisation host.
+    let infrastructure: bool = tx
+        .query_row(
+            "SELECT 1 FROM macs m JOIN devices d ON d.id = m.device_id
+             WHERE m.mac = ?1 AND d.kind IN ('router', 'firewall', 'switch', 'access_point')",
+            [host_mac.to_string()],
+            |_| Ok(true),
+        )
+        .optional()?
+        .unwrap_or(false);
+    if infrastructure {
+        return Ok(false);
+    }
+    let host = resolve(tx, None, Some(host_mac), None, now)?;
+    attach_mac(tx, host, host_mac, now)?;
+    touch(tx, host, now)?;
+    tx.execute(
+        "DELETE FROM links WHERE kind = 'fdb' AND b_device = ?1 AND NOT (a_device = ?2 AND a_port = ?3)",
+        params![host, device, port],
+    )?;
+    link(tx, device, port, host, "", "fdb", "medium", now)?;
+    for mac in vms {
+        let vm = resolve(tx, None, Some(mac), None, now)?;
+        if vm == host || vm == device {
+            continue;
+        }
+        attach_mac(tx, vm, mac, now)?;
+        touch(tx, vm, now)?;
+        // A VM runs on one host at a time, and is no longer on a switch port.
+        tx.execute(
+            "DELETE FROM links WHERE b_device = ?1 AND (kind = 'fdb' OR (kind = 'vm' AND a_device <> ?2))",
+            params![vm, host],
+        )?;
+        link(tx, host, "", vm, "", "vm", "medium", now)?;
+    }
+    Ok(true)
 }
 
 /// One event per newly seen device (capped), or a single summary for the
