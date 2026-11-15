@@ -7,6 +7,7 @@
 # "pkg create" without /usr/ports/Keywords).
 sbin/ono
 etc/rc.d/ono
+libexec/ono/account.sh
 etc/ono/ono.toml.sample
 share/doc/ono/LICENSE
 share/doc/ono/NOTICE

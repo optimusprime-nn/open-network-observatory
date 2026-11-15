@@ -49,8 +49,17 @@ int main(int argc, char **argv) {
 EOF
 cc -O2 -o "$stubdir/ono" "$stubdir/stub.c"
 sh packaging/freebsd/build-pkg.sh -b "$stubdir/ono" -v 0.0.0.stub -o "$stubdir/pkg"
+# An older package numbered the account 2000, which OPNsense deletes at boot:
+# installing must move it below 1000 and hand the state directory over.
+pw groupadd ono -g 2000
+pw useradd ono -u 2000 -g ono -d /var/db/ono -s /usr/sbin/nologin -h -
+install -d -o ono -g ono -m 0750 /var/db/ono
+touch /var/db/ono/ono.db && chown ono:ono /var/db/ono/ono.db
 pkg add "$stubdir/pkg/ono-0.0.0.stub.pkg"
 id ono
+test "$(id -u ono)" -lt 1000
+test "$(id -g ono)" -lt 1000
+test "$(stat -f %Su:%Sg /var/db/ono/ono.db)" = "ono:ono"
 ls -ld /var/db/ono /usr/local/etc/ono
 ls -l /usr/local/etc/ono/
 sysrc ono_enable=YES
@@ -71,6 +80,16 @@ test "$newchild" != "$child"
 ps -o user= -p "$newchild" >/dev/null
 service ono stop
 if service ono status; then echo "still running after stop"; exit 1; fi
+# OPNsense rebuilding its accounts deletes the group: a start must repair it.
+sed -i "" "/^ono:/d" /etc/group
+if pw groupshow ono >/dev/null 2>&1; then echo "group not removed"; exit 1; fi
+service ono start
+sleep 2
+service ono status
+test "$(id -gn ono)" = "ono"
+test "$(id -g ono)" -lt 1000
+test "$(stat -f %Sg /var/db/ono/ono.db)" = "ono"
+service ono stop
 grep -h 'stub serve' /var/log/messages || echo "(no syslog lines found for the stub)"
 pkg delete -y ono
 test -d /var/db/ono

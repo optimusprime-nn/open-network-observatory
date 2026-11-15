@@ -66,10 +66,12 @@ mkdir -p "$stage" "$meta" "$outdir"
 
 # --- staged files -----------------------------------------------------------
 install -d "${stage}${prefix}/sbin" "${stage}${prefix}/etc/rc.d" \
-	"${stage}${prefix}/etc/ono" "${stage}${prefix}/share/doc/ono"
+	"${stage}${prefix}/etc/ono" "${stage}${prefix}/share/doc/ono" \
+	"${stage}${prefix}/libexec/ono"
 install -m 0555 "$binary" "${stage}${prefix}/sbin/ono"
 strip "${stage}${prefix}/sbin/ono" 2>/dev/null || true
 install -m 0555 "${here}/ono" "${stage}${prefix}/etc/rc.d/ono"
+install -m 0444 "${here}/ono-account.sh" "${stage}${prefix}/libexec/ono/account.sh"
 install -m 0640 "${here}/ono.toml.sample" "${stage}${prefix}/etc/ono/ono.toml.sample"
 install -m 0444 "${root}/LICENSE" "${root}/NOTICE" "${stage}${prefix}/share/doc/ono/"
 install -m 0444 "${here}/README.md" "${stage}${prefix}/share/doc/ono/README.FreeBSD.md"
@@ -119,35 +121,22 @@ EOF
 
 # The account is created before extraction (so ownership changes in
 # post-install cannot race it) and re-checked in post-install, which also sets
-# the directory permissions. pw(8) honours PKG_ROOTDIR via -R.
-cat > "${meta}/+PRE_INSTALL" <<'EOF'
-#!/bin/sh
-PW="/usr/sbin/pw"
-[ -n "${PKG_ROOTDIR:-}" ] && [ "${PKG_ROOTDIR}" != "/" ] && PW="${PW} -R ${PKG_ROOTDIR}"
-if ! ${PW} groupshow ono >/dev/null 2>&1; then
-	echo "Creating group 'ono'."
-	${PW} groupadd ono || exit 1
-fi
-if ! ${PW} usershow ono >/dev/null 2>&1; then
-	echo "Creating user 'ono'."
-	${PW} useradd ono -g ono -c "Open Network Observatory" \
-	    -d /var/db/ono -s /usr/sbin/nologin -h - || exit 1
-fi
-exit 0
-EOF
+# the directory permissions. pw(8) honours PKG_ROOTDIR via -R. Both use
+# ono-account.sh, which keeps the ids below 1000 (see there for why) and
+# renumbers an account an older package created at 2000 or above.
+{
+	echo '#!/bin/sh'
+	cat "${here}/ono-account.sh"
+	echo 'ono_account "${PKG_ROOTDIR:-}" || exit 1'
+	echo 'exit 0'
+} > "${meta}/+PRE_INSTALL"
 
-cat > "${meta}/+POST_INSTALL" <<'EOF'
-#!/bin/sh
+{
+	echo '#!/bin/sh'
+	cat "${here}/ono-account.sh"
+	cat <<'EOF'
 R="${PKG_ROOTDIR:-}"
-PW="/usr/sbin/pw"
-[ -n "${R}" ] && [ "${R}" != "/" ] && PW="${PW} -R ${R}"
-if ! ${PW} groupshow ono >/dev/null 2>&1; then
-	${PW} groupadd ono || exit 1
-fi
-if ! ${PW} usershow ono >/dev/null 2>&1; then
-	${PW} useradd ono -g ono -c "Open Network Observatory" \
-	    -d /var/db/ono -s /usr/sbin/nologin -h - || exit 1
-fi
+ono_account "${R}" || exit 1
 # State: owned by ono. Config dir: root-owned, readable by group ono only.
 # Files created in it (including the OPNsense template output) inherit group
 # ono and mode 0640 from the directory.
@@ -176,6 +165,7 @@ Services > Network Observatory instead of editing ono.toml.
 MSG
 exit 0
 EOF
+} > "${meta}/+POST_INSTALL"
 
 cat > "${meta}/+PRE_DEINSTALL" <<'EOF'
 #!/bin/sh
