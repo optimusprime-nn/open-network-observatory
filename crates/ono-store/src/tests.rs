@@ -3059,3 +3059,90 @@ fn links_between_switches_carry_their_ports_measured_rate() {
     // No counters for the other port: it keeps the traffic between the two.
     assert_eq!(edge("media-switch"), 0);
 }
+
+#[test]
+fn a_nameless_neighbour_is_not_a_new_device_every_poll() {
+    let (_d, s) = open();
+    let nexus = |now: u64| {
+        let mut sw = HostObservation::new(ip("10.0.17.2"), ObservationSource::Snmp, now);
+        let nameless = |port: &str| NeighborFacts {
+            protocol: NeighborProtocol::Lldp,
+            local_port: port.into(),
+            remote_name: Some("null".into()),
+            remote_chassis_mac: None,
+            remote_port: Some("0c:42:a1:00:b5:2a".into()),
+            remote_mgmt_ip: None,
+            remote_descr: Some("null".into()),
+            remote_kind: DeviceKind::Unknown,
+        };
+        sw.snmp = Some(SnmpFacts {
+            sys_name: Some("CORE2".into()),
+            kind: DeviceKind::Switch,
+            neighbors: vec![
+                // The AP's lldpd: listed by LLDP with nothing to know it by,
+                // and by CDP with its name and address.
+                nameless("Ethernet1/45"),
+                NeighborFacts {
+                    protocol: NeighborProtocol::Cdp,
+                    local_port: "Ethernet1/45".into(),
+                    remote_name: Some("Upstairs-ap".into()),
+                    remote_chassis_mac: None,
+                    remote_port: Some("br-lan".into()),
+                    remote_mgmt_ip: Some(ip("10.0.17.101")),
+                    remote_descr: Some("Linux".into()),
+                    remote_kind: DeviceKind::AccessPoint,
+                },
+                // Something with no CDP at all on another port.
+                nameless("Ethernet1/7"),
+            ],
+            ..Default::default()
+        });
+        sw
+    };
+    s.record_discovery(vec![nexus(now_ms() as u64)], None);
+    s.flush();
+    // Copies the old code left on Ethernet1/45, one per earlier poll.
+    let switch = s
+        .devices("CORE2", 10, 0, 3_600_000)
+        .unwrap()
+        .iter()
+        .find(|d| d.name == "CORE2")
+        .unwrap()
+        .id;
+    {
+        let c = Connection::open(s.path()).unwrap();
+        let old = now_ms() - 3_600_000;
+        for _ in 0..2 {
+            c.execute(
+                "INSERT INTO devices(sys_descr, first_seen, last_seen) VALUES ('null', ?1, ?1)",
+                [old],
+            )
+            .unwrap();
+            let id = c.last_insert_rowid();
+            c.execute(
+                "INSERT INTO links(a_device, a_port, b_device, b_port, kind, confidence, first_seen, last_seen)
+                 VALUES (?1, 'Ethernet1/45', ?2, '0c:42:a1:00:b5:2a', 'lldp', 'high', ?3, ?3)",
+                rusqlite::params![switch, id, old],
+            )
+            .unwrap();
+        }
+    }
+    for _ in 0..3 {
+        s.record_discovery(vec![nexus(now_ms() as u64)], None);
+        s.flush();
+    }
+
+    let t = s.topology(3_600_000, 5).unwrap();
+    let labels: Vec<&str> = t.nodes.iter().map(|n| n.label.as_str()).collect();
+    // CORE2, the AP, and one device for the nameless neighbour on 1/7.
+    assert_eq!(t.nodes.len(), 3, "{labels:?}");
+    assert!(labels.contains(&"Upstairs-ap"), "{labels:?}");
+    let on = |port: &str| {
+        t.edges
+            .iter()
+            .filter(|e| e.from == switch && e.from_port == port)
+            .count()
+    };
+    assert_eq!(on("Ethernet1/45"), 1, "only the CDP line to the AP");
+    assert_eq!(on("Ethernet1/7"), 1);
+}
