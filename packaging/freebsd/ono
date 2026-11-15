@@ -53,6 +53,7 @@ load_rc_config "$name"
 
 # Not "ono_program": rc.subr treats ${name}_program as an override of $command.
 ono_bin="/usr/local/sbin/ono"
+ono_account_lib="/usr/local/libexec/ono/account.sh"
 
 # pidfile is the daemon(8) supervisor (-P); that is what rc.subr signals and
 # what "status" reports. The child pid (-p) is kept for diagnostics.
@@ -89,6 +90,13 @@ ono_prestart()
 	# rc.subr from also inserting it between daemon(8) and its options.
 	rc_flags=""
 
+	# OPNsense rebuilds accounts with ids of 2000 or more from its own
+	# configuration (at boot, or when its users change) and can delete the
+	# ono group: recreate or renumber the default account before each start.
+	if [ "${ono_runas}" = "ono" ] && [ -r "${ono_account_lib}" ]; then
+		. "${ono_account_lib}"
+		ono_account || return 1
+	fi
 	if ! id "${ono_runas}" >/dev/null 2>&1; then
 		err 1 "account ${ono_runas} does not exist (the ono package creates it)"
 	fi
