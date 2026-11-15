@@ -59,7 +59,7 @@ this way. LLDP and CDP entries for one switch port (one of each) are one cable t
 device and share what each knows (NX-OS gives a Linux lldpd's LLDP entry an address but no name,
 and its CDP entry the name but no address); a neighbour's name is kept on the device it resolves to
 and devices made earlier from that name alone are folded in. A Linux neighbour advertising Bridge
-(a hypervisor's vmbr0) is a server, not a switch. SNMP facts produce links: LLDP/CDP (high), FDB edge ports with ≤2 MACs
+(a hypervisor's vmbr0) is a server, not a switch. A hypervisor API (Proxmox VE, `hypervisor.rs`) is configuration, not evidence: the host's NIC MACs and configured addresses fold every device holding them into one, and each guest gets a `vm` link (high) from its host whose port names the bridge, its NICs and the VLAN; for 6 hours after the last read such a guest is not placed by FDB or the MAC-prefix rule. SNMP facts produce links: LLDP/CDP (high), FDB edge ports with ≤2 MACs
 (medium, uplinks excluded), ARP adjacency (low, drawn only when nothing better exists).
 Retention deletes in bounded batches; a size budget prunes the oldest raw flows.
 

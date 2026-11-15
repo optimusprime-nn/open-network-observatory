@@ -69,6 +69,12 @@ max_repetitions = 20
 communities = ["public"]    # SNMP v1/v2c communities tried in order
 poll_minutes = 5            # interface counter polling of SNMP devices; 0 = off
 
+[proxmox]
+enabled = false             # read hosts, bridges and guests from the Proxmox VE API
+poll_minutes = 10           # 1-1440
+timeout_ms = 10000          # per API request
+servers = []                # [[proxmox.servers]] entries, see "Proxmox VE" below
+
 [monitor]
 enabled = true              # reachability checks of monitored devices
 interval_seconds = 60       # routers, firewalls, switches, APs and servers are
@@ -226,6 +232,16 @@ communities = []            # accepted v1/v2c communities; empty = any
 # auth_password = "..."
 # priv_protocol = "aes"     # des | aes
 # priv_password = "..."
+
+# Proxmox VE servers: one per cluster or standalone host (any node answers for the cluster).
+# [[proxmox.servers]]
+# url = "https://pve1.example.net:8006"
+# token_id = "ono@pve!observatory"   # user@realm!tokenname, PVEAuditor role on /
+# token_secret = "..."
+# token_secret_file = ""    # read the secret from this file instead (config file only)
+# ca_file = ""              # PEM to trust: the cluster's /etc/pve/pve-root-ca.pem; "" = system roots
+# verify_tls = true         # false only for a test: the token goes to whoever answers
+# guest_agent = true        # ask the QEMU guest agent of running VMs for their addresses
 ```
 
 Trap reception (`[traps]`):
@@ -250,10 +266,15 @@ Trap reception (`[traps]`):
   are kept by the receiver (`traps::TrapReceiver::stats`); `/api/status` currently shows only
   the total `traps.received`.
 
+Proxmox VE (`[proxmox]`, see docs/PROXMOX.md): every request is a GET with the API token;
+nothing is changed on the hosts. Over the API, `token_secret_file` cannot be changed, and a
+stored `token_secret` is kept only while the entry's `url` and `token_id` stay the same:
+pointing an entry at another server needs the secret typed again.
+
 Over the API, `storage.path`, `server.cert`, `server.key`, `oidc.client_secret_file`,
 `ldap.url`, `ldap.ca_file`, `ldap.bind_password_file`, `backups.ssh_program`, `backups.known_hosts`, `[[backups.profiles]]` and `federation.central_url`, `federation.token`, `federation.token_file` and `federation.ca_file` cannot be changed (edit the file);
 UNC/network paths are refused. On Windows the service restricts `%ProgramData%\ONO` to SYSTEM and
 Administrators; on Unix the config is written mode 0600.
 
-Secrets (`token`, communities, v3 passwords, webhook and ntfy URLs, SMTP password) are never returned by the API; the Settings page
+Secrets (`token`, communities, v3 passwords, webhook and ntfy URLs, SMTP password, Proxmox token secrets) are never returned by the API; the Settings page
 shows them as set/unset.

@@ -65,6 +65,8 @@ pub fn serve() -> Server {
         oidc: crate::oidc::Flows::default(),
         known_hosts: dir.path().join("kh"),
         federation: crate::federation::SharedStatus::default(),
+        proxmox: Default::default(),
+        proxmox_trigger: crate::proxmox::Trigger::detached(),
         flow_queries: Default::default(),
         negotiate: Default::default(),
     });

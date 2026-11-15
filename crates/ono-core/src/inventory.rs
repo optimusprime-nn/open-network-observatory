@@ -208,6 +208,8 @@ pub enum ObservationSource {
     /// Present in another device's ARP table (learned over SNMP).
     RemoteArp,
     Snmp,
+    /// Reported by a hypervisor's management API (Proxmox VE).
+    Hypervisor,
 }
 
 /// Everything learned about one address in one discovery pass.
@@ -259,6 +261,80 @@ impl HostObservation {
             _ => evidence,
         }
     }
+}
+
+/// What a hypervisor's management API (Proxmox VE) says about one host
+/// ("node"): its own NICs and addresses, its bridges and the guests on it.
+/// Unlike discovery evidence this is authoritative: a guest's MAC is on that
+/// host, attached to that bridge.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HypervisorHost {
+    /// "proxmox".
+    pub platform: String,
+    /// Cluster name, when the host is in one.
+    pub cluster: Option<String>,
+    /// The host's own name (the Proxmox node name).
+    pub name: String,
+    /// Addresses configured on the host (its bridges and NICs).
+    pub addresses: Vec<IpAddr>,
+    /// Factory MACs of the host's physical NICs, where the API shows them.
+    pub macs: Vec<Mac>,
+    pub bridges: Vec<HostBridge>,
+    pub guests: Vec<Guest>,
+    pub observed_ms: u64,
+}
+
+/// A bridge on a hypervisor host (`vmbr0`) and the NICs or bonds it uses.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostBridge {
+    pub name: String,
+    /// Member ports: physical NICs, bonds or VLAN interfaces. Empty for a
+    /// bridge that only connects guests to each other.
+    pub ports: Vec<String>,
+    pub addresses: Vec<IpAddr>,
+    /// Whether the bridge passes VLAN tags (guests may set a tag).
+    pub vlan_aware: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GuestType {
+    /// A full virtual machine (Proxmox "qemu").
+    Vm,
+    /// A container (Proxmox "lxc").
+    Container,
+}
+
+impl GuestType {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            GuestType::Vm => "vm",
+            GuestType::Container => "container",
+        }
+    }
+}
+
+/// A virtual machine or container on a hypervisor host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Guest {
+    /// The hypervisor's id for it (Proxmox VMID).
+    pub id: u32,
+    pub guest_type: GuestType,
+    pub name: Option<String>,
+    pub running: bool,
+    pub nics: Vec<GuestNic>,
+}
+
+/// One virtual NIC of a guest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GuestNic {
+    /// The guest's name for the NIC in its config (`net0`).
+    pub name: String,
+    pub mac: Mac,
+    pub bridge: Option<String>,
+    /// VLAN tag the host puts the NIC's traffic on.
+    pub vlan: Option<u16>,
+    /// Addresses the guest reports (guest agent) or has configured.
+    pub addresses: Vec<IpAddr>,
 }
 
 #[cfg(test)]

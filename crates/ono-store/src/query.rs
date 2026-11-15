@@ -71,6 +71,54 @@ pub struct NeighborRow {
     pub last_seen: i64,
 }
 
+/// A virtual machine or container, as its hypervisor's API reports it.
+#[derive(Debug, Clone, Serialize)]
+pub struct GuestInfo {
+    pub platform: String,
+    pub cluster: Option<String>,
+    pub node: String,
+    pub host_device_id: Option<i64>,
+    pub host_name: Option<String>,
+    pub guest_id: i64,
+    pub guest_type: String,
+    pub name: Option<String>,
+    pub running: bool,
+    pub last_seen: i64,
+    pub nics: Vec<GuestNicRow>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct GuestNicRow {
+    pub nic: String,
+    pub mac: String,
+    pub bridge: Option<String>,
+    /// The host NICs or bonds behind the bridge (empty: guests only).
+    pub uplinks: Vec<String>,
+    pub vlan: Option<i64>,
+}
+
+/// A bridge on a hypervisor host.
+#[derive(Debug, Clone, Serialize)]
+pub struct BridgeRow {
+    pub bridge: String,
+    pub ports: Vec<String>,
+    pub addresses: Vec<String>,
+    pub vlan_aware: bool,
+    pub last_seen: i64,
+}
+
+/// A guest on a hypervisor host, for the host's page.
+#[derive(Debug, Clone, Serialize)]
+pub struct HostedGuest {
+    pub device_id: i64,
+    pub name: String,
+    pub guest_id: i64,
+    pub guest_type: String,
+    pub running: bool,
+    pub bridges: Vec<String>,
+    pub last_seen: i64,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct DeviceDetail {
     #[serde(flatten)]
@@ -90,6 +138,11 @@ pub struct DeviceDetail {
     pub neighbors: Vec<NeighborRow>,
     pub traffic_last_hour: TrafficTotals,
     pub top_peers: Vec<TopRow>,
+    /// Set when the device is a guest of a hypervisor ONO reads (Proxmox VE).
+    pub guest: Option<GuestInfo>,
+    /// A hypervisor host's bridges and guests.
+    pub bridges: Vec<BridgeRow>,
+    pub guests: Vec<HostedGuest>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
@@ -531,7 +584,95 @@ impl Store {
                     })
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
+            let split = |s: String| -> Vec<String> {
+                s.split_whitespace().map(str::to_string).collect()
+            };
+            let guest = c
+                .query_row(
+                    "SELECT g.platform, g.cluster, g.node, g.host_device_id,
+                        COALESCE(h.label, h.sys_name, h.hostname, h.primary_ip), g.guest_id, g.guest_type,
+                        g.name, g.running, g.last_seen
+                     FROM guests g LEFT JOIN devices h ON h.id = g.host_device_id WHERE g.device_id = ?1",
+                    [id],
+                    |r| {
+                        Ok(GuestInfo {
+                            platform: r.get(0)?,
+                            cluster: r.get(1)?,
+                            node: r.get(2)?,
+                            host_device_id: r.get(3)?,
+                            host_name: r.get(4)?,
+                            guest_id: r.get(5)?,
+                            guest_type: r.get(6)?,
+                            name: r.get(7)?,
+                            running: r.get(8)?,
+                            last_seen: r.get(9)?,
+                            nics: Vec::new(),
+                        })
+                    },
+                )
+                .optional()?;
+            let guest = match guest {
+                Some(mut g) => {
+                    g.nics = c
+                        .prepare_cached(
+                            "SELECT nic, mac, bridge, uplinks, vlan FROM guest_nics WHERE device_id = ?1 ORDER BY nic",
+                        )?
+                        .query_map([id], |r| {
+                            Ok(GuestNicRow {
+                                nic: r.get(0)?,
+                                mac: r.get(1)?,
+                                bridge: r.get(2)?,
+                                uplinks: split(r.get(3)?),
+                                vlan: r.get(4)?,
+                            })
+                        })?
+                        .collect::<rusqlite::Result<_>>()?;
+                    Some(g)
+                }
+                None => None,
+            };
+            let bridges = c
+                .prepare_cached(
+                    "SELECT bridge, ports, addresses, vlan_aware, last_seen FROM host_bridges
+                     WHERE device_id = ?1 ORDER BY bridge",
+                )?
+                .query_map([id], |r| {
+                    Ok(BridgeRow {
+                        bridge: r.get(0)?,
+                        ports: split(r.get(1)?),
+                        addresses: split(r.get(2)?),
+                        vlan_aware: r.get(3)?,
+                        last_seen: r.get(4)?,
+                    })
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let guests = c
+                .prepare_cached(
+                    "SELECT g.device_id, COALESCE(d.label, g.name, d.sys_name, d.hostname, d.primary_ip, 'device ' || d.id),
+                        g.guest_id, g.guest_type, g.running, g.last_seen,
+                        (SELECT group_concat(DISTINCT n.bridge) FROM guest_nics n WHERE n.device_id = g.device_id)
+                     FROM guests g JOIN devices d ON d.id = g.device_id
+                     WHERE g.host_device_id = ?1 ORDER BY g.guest_id",
+                )?
+                .query_map([id], |r| {
+                    Ok(HostedGuest {
+                        device_id: r.get(0)?,
+                        name: r.get(1)?,
+                        guest_id: r.get(2)?,
+                        guest_type: r.get(3)?,
+                        running: r.get(4)?,
+                        last_seen: r.get(5)?,
+                        bridges: r
+                            .get::<_, Option<String>>(6)?
+                            .map(|s| s.split(',').map(str::to_string).collect())
+                            .unwrap_or_default(),
+                    })
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
             Ok(Some(DeviceDetail {
+                guest,
+                bridges,
+                guests,
                 os,
                 model,
                 summary,

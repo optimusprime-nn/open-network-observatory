@@ -188,6 +188,7 @@ impl Writer {
                         now_ms(),
                         counters.util_alert_pct.load(Ordering::Relaxed),
                     )?,
+                    Job::Hypervisors(hosts) => crate::hypervisor::ingest(&tx, &hosts)?,
                     Job::Checks(results, threshold) => {
                         crate::monitor::apply_checks(&tx, &results, threshold)?
                     }
@@ -390,7 +391,7 @@ fn sflow_counters(tx: &Transaction, p: &Packet, now: i64, util_pct: u64) -> rusq
 /// Whether an address an SNMP agent reports can identify one host: not
 /// loopback, unspecified, multicast or broadcast, and for IPv6 not
 /// link-local (fe80::/10 repeats on every link).
-fn names_one_host(ip: IpAddr) -> bool {
+pub(crate) fn names_one_host(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
             !v4.is_loopback() && !v4.is_unspecified() && !v4.is_multicast() && !v4.is_broadcast()
@@ -435,10 +436,11 @@ fn source_name(s: ObservationSource) -> &'static str {
         ObservationSource::LocalArp => "arp",
         ObservationSource::RemoteArp => "remote_arp",
         ObservationSource::Snmp => "snmp",
+        ObservationSource::Hypervisor => "hypervisor",
     }
 }
 
-fn device_by_mac(tx: &Transaction, mac: Mac) -> rusqlite::Result<Option<i64>> {
+pub(crate) fn device_by_mac(tx: &Transaction, mac: Mac) -> rusqlite::Result<Option<i64>> {
     tx.query_row(
         "SELECT device_id FROM macs WHERE mac = ?1",
         [mac.to_string()],
@@ -517,7 +519,7 @@ fn resolve(
     Ok(tx.last_insert_rowid())
 }
 
-fn attach_address(
+pub(crate) fn attach_address(
     tx: &Transaction,
     device: i64,
     ip: IpAddr,
@@ -565,7 +567,12 @@ fn attach_address(
     Ok(())
 }
 
-fn attach_mac(tx: &Transaction, device: i64, mac: Mac, now: i64) -> rusqlite::Result<()> {
+pub(crate) fn attach_mac(
+    tx: &Transaction,
+    device: i64,
+    mac: Mac,
+    now: i64,
+) -> rusqlite::Result<()> {
     if !mac.is_unicast() {
         return Ok(());
     }
@@ -593,7 +600,7 @@ fn current_kind(tx: &Transaction, device: i64) -> rusqlite::Result<(DeviceKind, 
     )
 }
 
-fn set_kind(
+pub(crate) fn set_kind(
     tx: &Transaction,
     device: i64,
     kind: DeviceKind,
@@ -612,7 +619,7 @@ fn set_kind(
     Ok(())
 }
 
-fn touch(tx: &Transaction, device: i64, now: i64) -> rusqlite::Result<()> {
+pub(crate) fn touch(tx: &Transaction, device: i64, now: i64) -> rusqlite::Result<()> {
     tx.execute(
         "UPDATE devices SET last_seen = MAX(last_seen, ?2) WHERE id = ?1",
         params![device, now],
@@ -964,6 +971,10 @@ fn snmp(
             let host = resolve(tx, None, Some(mac), None, now)?;
             attach_mac(tx, host, mac, now)?;
             touch(tx, host, now)?;
+            // A guest the hypervisor API placed stays on its host.
+            if crate::hypervisor::placed_by_api(tx, host, now)? {
+                continue;
+            }
             let elsewhere: Vec<(String, String)> = tx
                 .prepare_cached(
                     "SELECT a_port, confidence FROM links
@@ -1048,6 +1059,9 @@ fn hypervisor_port(
         }
         attach_mac(tx, vm, mac, now)?;
         touch(tx, vm, now)?;
+        if crate::hypervisor::placed_by_api(tx, vm, now)? {
+            continue;
+        }
         // A VM runs on one host at a time, and is no longer on a switch port.
         tx.execute(
             "DELETE FROM links WHERE b_device = ?1 AND (kind = 'fdb' OR (kind = 'vm' AND a_device <> ?2))",
@@ -1149,7 +1163,12 @@ fn forget_superseded_neighbours(tx: &Transaction, device: i64) -> rusqlite::Resu
 
 /// One event per newly seen device (capped), or a single summary for the
 /// very first inventory so a fresh install is not flooded.
-fn new_device_events(tx: &Transaction, before: i64, max_id: i64, now: i64) -> rusqlite::Result<()> {
+pub(crate) fn new_device_events(
+    tx: &Transaction,
+    before: i64,
+    max_id: i64,
+    now: i64,
+) -> rusqlite::Result<()> {
     use crate::monitor::{Severity, emit};
     const MAX_INDIVIDUAL: usize = 25;
     // (id, name, ip, vendor, kind)
