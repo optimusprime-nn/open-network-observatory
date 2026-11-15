@@ -13,9 +13,9 @@ values are Unix milliseconds (UTC). Counters are unsigned; values that were not 
 | --- | --- | --- |
 | GET | `/api/v1/health` | `{status, version, uptime_s}` — no auth required |
 | GET | `/api/v1/stats` | collector, decoder, discovery and storage counters; `netflow.dropped_senders`: `[{ip, not_allowed, undecodable, last_error, last_ms}]`, the senders whose datagrams were dropped (at most 64, newest first) |
-| GET | `/api/v1/devices` | inventory list (`?q=` search incl. site and tags, `?site=` exact site or empty for none, `?tag=`, `?limit=`, `?offset=`, `?format=csv` for a spreadsheet download) |
+| GET | `/api/v1/devices` | inventory list (`?q=` search incl. site and tags, `?site=` exact site or empty for none, `?tag=`, `?limit=`, `?offset=`, `?format=csv` for a spreadsheet download: `id, name, label, ip, mac, kind, vendor, hostname, sys_name, site, tags, status, snmp, open_ports, first_seen, last_seen`, where `name` is the name shown and `label` only a name set by hand) |
 | POST | `/api/v1/devices/bulk` | `{ids:[...], site?, add_tags?, remove_tags?, kind?, monitored?, mute_minutes?}`; `site: null` or `""` clears; one transaction, all or nothing → `{updated}` |
-| POST | `/api/v1/devices/import` | CSV body with a header row: `ip` (required), any of `label`/`name`, `kind`, `site`, `tags` (space/`;` separated), `notes`, `monitored` (yes/no); matched by address, new addresses create devices; any invalid row rejects the file → `{created, updated}` |
+| POST | `/api/v1/devices/import` | CSV body with a header row: `ip` (required), any of `label`/`name`, `kind`, `site`, `tags` (space/`;` separated), `notes`, `monitored` (yes/no); matched by address, new addresses create devices; any invalid row rejects the file → `{created, updated}`. Columns, values and examples: [DEVICE_IMPORT.md](DEVICE_IMPORT.md) |
 | GET | `/api/v1/sites` | `{sites:[{site, devices, up, down}], tags:[{tag, devices}]}`; `site: null` is the group without a site |
 | GET | `/api/v1/devices/{id}` | one device: addresses, MACs, services, interfaces, neighbors, traffic summary |
 | PATCH | `/api/v1/devices/{id}` | set `label`, `kind`, `notes`, `site` (`""` clears), `tags` (replaces; 1-32 chars of letters, digits, `-_.:`, at most 16, stored lower-case), `monitored` (`true`, `false` or `"auto"`), `mute_minutes` (0 unmutes) |

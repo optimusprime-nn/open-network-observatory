@@ -91,6 +91,7 @@ pub async fn devices(
         &[
             "id",
             "name",
+            "label",
             "ip",
             "mac",
             "kind",
@@ -109,6 +110,7 @@ pub async fn devices(
             vec![
                 d.id.to_string(),
                 d.name.clone(),
+                d.label.clone().unwrap_or_default(),
                 d.ip.clone().unwrap_or_default(),
                 d.mac.clone().unwrap_or_default(),
                 d.kind.clone(),
@@ -280,7 +282,8 @@ fn parse_bool(v: &str) -> Result<Option<bool>, String> {
 /// Parse an inventory CSV: a header row naming any of `ip` (required),
 /// `label`, `kind`, `site`, `tags` (space or `;` separated), `notes` and
 /// `monitored`, in any order. Unknown columns are ignored, so an export can
-/// be edited and imported back.
+/// be edited and imported back (its `label` column wins over `name`).
+/// docs/DEVICE_IMPORT.md describes the format for users.
 pub fn parse_import(text: &str) -> Result<Vec<ImportRow>, String> {
     let mut rows = csv::parse(text)?.into_iter();
     let header: Vec<String> = rows

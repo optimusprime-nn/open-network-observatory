@@ -4,6 +4,14 @@
 
 const $ = (s, el = document) => el.querySelector(s);
 const view = $('#view');
+// The Import CSV button's help (docs/DEVICE_IMPORT.md has the full guide).
+const IMPORT_HELP = 'Create or update devices from a CSV (UTF-8, comma separated, header row).\n'
+  + 'ip (required): the device\'s address; matched to the device holding it, or a new device.\n'
+  + 'label: the name to show (up to 128 characters).\n'
+  + 'kind: router, firewall, switch, access_point, server, workstation, printer, phone, iot or unknown; locks the type.\n'
+  + 'site: 1-64 characters. tags: separated by spaces or ;, each 1-32 of a-z 0-9 - _ . : (replaces the tags).\n'
+  + 'notes: up to 2000 characters. monitored: yes or no.\n'
+  + 'Empty cells leave a setting unchanged; other columns are ignored. Use CSV template for an example.';
 const KINDS = ['router', 'firewall', 'switch', 'access_point', 'server', 'workstation', 'printer', 'phone', 'iot', 'unknown'];
 const KIND_LABEL = { router: 'Router', firewall: 'Firewall', switch: 'Switch', access_point: 'Access point', server: 'Server',
   workstation: 'Workstation', printer: 'Printer', phone: 'Phone', iot: 'IoT', unknown: 'Unknown', external: 'External' };
@@ -756,7 +764,8 @@ async function devices() {
   let sortKey = 'kind', dir = 1, rows = [];
   view.append(h('div', { class: 'card' }, h('div', { class: 'row', style: { marginBottom: '12px' } }, q, whereF, kindF, statusF, siteF, tagF, h('span', { class: 'spacer' }),
     h('button', { onclick: () => download('/devices?format=csv&' + filterQuery(), 'ono-devices.csv').catch((e) => toast(e.message)), title: 'Download the devices matching the search, site and tag filters' }, 'Export CSV'),
-    h('button', { onclick: () => fileIn.click(), title: 'Create or update devices from a CSV with an "ip" column and any of label, kind, site, tags, notes, monitored' }, 'Import CSV'), fileIn),
+    h('button', { onclick: csvTemplate, title: 'Download a CSV with the columns Import CSV reads and two example rows' }, 'CSV template'),
+    h('button', { onclick: () => fileIn.click(), title: IMPORT_HELP }, 'Import CSV'), fileIn),
     bulkBar, hint, body));
   async function loadSites() {
     const l = await siteList(true);
@@ -813,6 +822,13 @@ async function devices() {
       : empty('No matching devices', rows.length ? 'Try a different filter.' : 'Press Scan now to discover your network, or import a CSV.'));
     body.prepend(h('div', { class: 'muted', style: { marginBottom: '6px' } }, `${f.length} of ${rows.length} devices`));
     renderBulk();
+  }
+  function csvTemplate() {
+    const text = 'ip,label,kind,site,tags,notes,monitored\r\n'
+      + '192.168.1.10,nas.example.net,server,,storage backup,"Rack 1, shelf 2",yes\r\n'
+      + '192.168.1.20,Lounge camera,iot,,camera,,no\r\n';
+    const a = h('a', { href: URL.createObjectURL(new Blob([text], { type: 'text/csv' })), download: 'ono-devices-template.csv' });
+    document.body.append(a); a.click(); a.remove();
   }
   async function importCsv() {
     const file = fileIn.files[0]; fileIn.value = '';

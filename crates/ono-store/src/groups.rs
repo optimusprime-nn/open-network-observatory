@@ -379,7 +379,11 @@ impl Store {
             if let Some(k) = &r.kind
                 && DeviceKind::parse(k).is_none()
             {
-                return Err(bad(format!("unknown device kind {k}")));
+                let kinds: Vec<&str> = DeviceKind::ALL.iter().map(|k| k.as_str()).collect();
+                return Err(bad(format!(
+                    "unknown device kind {k:?} (use one of {})",
+                    kinds.join(", ")
+                )));
             }
             let site = r
                 .site
