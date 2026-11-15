@@ -17,6 +17,7 @@ mod monitor;
 mod negotiate;
 mod net;
 mod oidc;
+mod proxmox;
 mod reports;
 mod scope;
 #[cfg(windows)]
@@ -577,6 +578,8 @@ pub(crate) fn serve(
         shutdown.clone(),
     );
     federation::queries::spawn(config.clone(), store.clone(), shutdown.clone());
+    let (proxmox_status, proxmox_trigger) =
+        proxmox::spawn(config.clone(), store.clone(), shutdown.clone());
     let known_hosts = backups::known_hosts_path(&cfg, config_path);
     backups::spawn(
         config.clone(),
@@ -632,6 +635,8 @@ pub(crate) fn serve(
         oidc: oidc::Flows::default(),
         known_hosts,
         federation: federation_status,
+        proxmox: proxmox_status,
+        proxmox_trigger,
         flow_queries: Default::default(),
         negotiate: Default::default(),
         frame_ancestors: if cfg.server.frame_ancestors.is_empty() {

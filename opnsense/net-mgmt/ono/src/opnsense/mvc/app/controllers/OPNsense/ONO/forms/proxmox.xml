@@ -1,0 +1,49 @@
+<form>
+    <field>
+        <id>ono.proxmox.enabled</id>
+        <label>Read Proxmox VE</label>
+        <type>checkbox</type>
+        <help>Read each host's bridges and NICs and every VM and container from the Proxmox VE API, so guests hang off their host and bridge on the map, a host with several NICs is one device, and VMs get their names. Read-only.</help>
+    </field>
+    <field>
+        <id>ono.proxmox.url</id>
+        <label>API URL</label>
+        <type>text</type>
+        <help>For example https://pve1.example.net:8006. Any node of a cluster: the whole cluster is read.</help>
+    </field>
+    <field>
+        <id>ono.proxmox.token_id</id>
+        <label>Token ID</label>
+        <type>text</type>
+        <help>user@realm!tokenname. On a Proxmox node: pveum user add ono@pve; pveum aclmod / -user ono@pve -role PVEAuditor; pveum user token add ono@pve observatory --privsep 0</help>
+    </field>
+    <field>
+        <id>ono.proxmox.token_secret</id>
+        <label>Token secret</label>
+        <type>password</type>
+        <help>Shown once when the token is created. Stored in /conf/config.xml.</help>
+    </field>
+    <field>
+        <id>ono.proxmox.ca</id>
+        <label>Certificate authority</label>
+        <type>dropdown</type>
+        <help>Import the cluster's /etc/pve/pve-root-ca.pem under System: Trust: Authorities and select it here. Leave on the system trust store when the Proxmox certificate comes from a public authority (ACME).</help>
+    </field>
+    <field>
+        <id>ono.proxmox.verify_tls</id>
+        <label>Check the certificate</label>
+        <type>checkbox</type>
+        <help>Turn off only for a test: the token is then sent to whoever answers at the URL.</help>
+    </field>
+    <field>
+        <id>ono.proxmox.guest_agent</id>
+        <label>Guest agent addresses</label>
+        <type>checkbox</type>
+        <help>Ask the QEMU guest agent of running VMs for their addresses (needs VM.GuestAgent.Audit on Proxmox VE 9, VM.Monitor on 8).</help>
+    </field>
+    <field>
+        <id>ono.proxmox.poll_minutes</id>
+        <label>Read every (minutes)</label>
+        <type>text</type>
+    </field>
+</form>

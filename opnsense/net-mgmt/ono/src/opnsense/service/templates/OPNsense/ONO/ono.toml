@@ -137,3 +137,19 @@ auth_password = {{ q(s('snmp.v3_auth_password')) }}
 priv_protocol = {{ q(s('snmp.v3_priv_protocol', 'aes')) }}
 priv_password = {{ q(s('snmp.v3_priv_password')) }}
 {% endif %}
+
+[proxmox]
+enabled = {{ b('proxmox.enabled', '0') }}
+poll_minutes = {{ i('proxmox.poll_minutes', '10') }}
+{# Only a complete entry: an incomplete one would stop ONO from starting. #}
+{% if s('proxmox.url') != '' and s('proxmox.token_id') != '' and s('proxmox.token_secret') != '' %}
+
+[[proxmox.servers]]
+url = {{ q(s('proxmox.url')) }}
+token_id = {{ q(s('proxmox.token_id')) }}
+token_secret = {{ q(s('proxmox.token_secret')) }}
+{# export_proxmox_ca.php writes the selected authority here #}
+ca_file = {{ q('/usr/local/etc/ono/proxmox-ca.pem' if s('proxmox.ca') != '' else '') }}
+verify_tls = {{ b('proxmox.verify_tls', '1') }}
+guest_agent = {{ b('proxmox.guest_agent', '1') }}
+{% endif %}

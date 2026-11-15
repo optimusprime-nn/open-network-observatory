@@ -15,6 +15,7 @@ pub struct Config {
     pub netflow: Netflow,
     pub discovery: Discovery,
     pub snmp: Snmp,
+    pub proxmox: Proxmox,
     pub monitor: Monitor,
     pub alerts: Alerts,
     pub syslog: Syslog,
@@ -987,6 +988,124 @@ pub struct SnmpV3 {
     pub priv_password: String,
 }
 
+/// Proxmox VE: hosts, bridges and guests read from the API with a read-only
+/// token (the PVEAuditor role). One server entry per cluster or standalone
+/// host; any node of a cluster answers for all of it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Proxmox {
+    pub enabled: bool,
+    /// Minutes between reads.
+    pub poll_minutes: u64,
+    /// Timeout of each API request.
+    pub timeout_ms: u64,
+    pub servers: Vec<ProxmoxServer>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct ProxmoxServer {
+    /// `https://pve1.example.net:8006`.
+    pub url: String,
+    /// API token id: `user@realm!tokenname`.
+    pub token_id: String,
+    pub token_secret: String,
+    /// A file holding only the token secret (preferred over token_secret).
+    pub token_secret_file: String,
+    /// PEM file of the certificate authority to trust: the cluster's
+    /// /etc/pve/pve-root-ca.pem. Empty = the system's trusted authorities.
+    pub ca_file: String,
+    /// Check the server's certificate. Off only for a lab: the token is then
+    /// sent to whoever answers at the URL.
+    pub verify_tls: bool,
+    /// Ask the QEMU guest agent of running VMs for their addresses.
+    pub guest_agent: bool,
+}
+
+impl Default for Proxmox {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            poll_minutes: 10,
+            timeout_ms: 10_000,
+            servers: Vec::new(),
+        }
+    }
+}
+
+impl Default for ProxmoxServer {
+    fn default() -> Self {
+        Self {
+            url: String::new(),
+            token_id: String::new(),
+            token_secret: String::new(),
+            token_secret_file: String::new(),
+            ca_file: String::new(),
+            verify_tls: true,
+            guest_agent: true,
+        }
+    }
+}
+
+impl ProxmoxServer {
+    pub fn token_secret(&self) -> Result<String, String> {
+        if !self.token_secret_file.is_empty() {
+            return read_secret_file(&self.token_secret_file);
+        }
+        Ok(self.token_secret.clone())
+    }
+}
+
+impl Proxmox {
+    fn validate(&self, errors: &mut Vec<String>) {
+        if self.enabled && !(1..=1440).contains(&self.poll_minutes) {
+            errors.push("proxmox.poll_minutes: 1 to 1440".into());
+        }
+        if !(1000..=120_000).contains(&self.timeout_ms) {
+            errors.push("proxmox.timeout_ms: 1000 to 120000".into());
+        }
+        if self.servers.len() > 32 {
+            errors.push("proxmox.servers: at most 32".into());
+        }
+        for s in &self.servers {
+            let url = s.url.trim();
+            let rest = url
+                .strip_prefix("https://")
+                .or_else(|| url.strip_prefix("http://"));
+            match rest {
+                Some(r) if !r.is_empty() && !r.contains(['?', '#', ' ']) => {}
+                _ => errors.push(format!(
+                    "proxmox.servers.url: must be https://host:8006: {url}"
+                )),
+            }
+            let id_ok = s
+                .token_id
+                .split_once('!')
+                .is_some_and(|(user, name)| user.contains('@') && !name.is_empty())
+                && !s.token_id.contains(char::is_whitespace);
+            if !id_ok {
+                errors.push(format!(
+                    "proxmox.servers.token_id: must be user@realm!tokenname: {}",
+                    s.token_id
+                ));
+            }
+            for (key, path) in [
+                ("proxmox.servers.token_secret_file", &s.token_secret_file),
+                ("proxmox.servers.ca_file", &s.ca_file),
+            ] {
+                if path.starts_with("\\\\") || path.starts_with("//") {
+                    errors.push(format!("{key}: network (UNC) paths are not allowed"));
+                }
+            }
+            if s.token_secret.is_empty() && s.token_secret_file.is_empty() {
+                errors.push(format!(
+                    "proxmox.servers: {url}: token_secret or token_secret_file is required"
+                ));
+            }
+        }
+    }
+}
+
 impl Default for Server {
     fn default() -> Self {
         Self {
@@ -1290,6 +1409,7 @@ impl Config {
             }
         }
         self.backups.validate(&mut errors);
+        self.proxmox.validate(&mut errors);
         self.federation.validate(&mut errors);
         if errors.is_empty() {
             Ok(())
@@ -1327,6 +1447,9 @@ impl Config {
             hide(&mut p.enable_password);
         }
         hide(&mut c.federation.token);
+        for s in &mut c.proxmox.servers {
+            hide(&mut s.token_secret);
+        }
         c
     }
 
@@ -1382,6 +1505,30 @@ impl Config {
                 keep(&mut u.auth_password, &old.auth_password);
                 keep(&mut u.priv_password, &old.priv_password);
             }
+        }
+        // A stored token secret stays only with the server and token it was
+        // entered for: pointing an entry at another URL needs the secret
+        // typed again, so the page cannot send it somewhere new.
+        for s in &mut self.proxmox.servers {
+            match current
+                .proxmox
+                .servers
+                .iter()
+                .find(|o| o.url == s.url && o.token_id == s.token_id)
+            {
+                Some(old) => keep(&mut s.token_secret, &old.token_secret),
+                None if s.token_secret == REDACTED => s.token_secret.clear(),
+                None => {}
+            }
+            // The secret file is a config-file setting: the page must not be
+            // able to send any file's contents to a URL it chooses.
+            s.token_secret_file = current
+                .proxmox
+                .servers
+                .iter()
+                .find(|o| o.url == s.url && o.token_id == s.token_id)
+                .map(|o| o.token_secret_file.clone())
+                .unwrap_or_default();
         }
         self
     }
@@ -1495,6 +1642,40 @@ mod tests {
         assert!(Config::parse("[server]\nlisten = '0.0.0.0:8787'\ntoken = 'x'").is_ok());
         assert!(Config::parse("[discovery]\nnetworks = ['10.0.0.0/33']").is_err());
         assert!(Config::parse("[netflow]\nbogus = 1").is_err());
+    }
+
+    #[test]
+    fn proxmox_servers_are_checked_and_their_secrets_kept() {
+        let ok = "[proxmox]\nenabled = true\n[[proxmox.servers]]\nurl = 'https://pve.example:8006'\ntoken_id = 'ono@pve!obs'\ntoken_secret = 's3cret-uuid'\n";
+        let c = Config::parse(ok).unwrap();
+        assert!(c.proxmox.servers[0].verify_tls, "on unless turned off");
+        assert!(c.proxmox.servers[0].guest_agent);
+        for bad in [
+            ok.replace("https://pve.example:8006", "ftp://pve"),
+            ok.replace("ono@pve!obs", "ono@pve"),
+            ok.replace("token_secret = 's3cret-uuid'", ""),
+            format!("{ok}ca_file = '//attacker/share/ca.pem'\n"),
+            ok.replace("enabled = true", "enabled = true\npoll_minutes = 0"),
+        ] {
+            assert!(Config::parse(&bad).is_err(), "{bad}");
+        }
+
+        let shown = c.redacted();
+        assert_eq!(shown.proxmox.servers[0].token_secret, REDACTED);
+        // Unchanged entry: the stored secret stays.
+        let kept = shown.clone().merge_secrets(&c);
+        assert_eq!(kept.proxmox.servers[0].token_secret, "s3cret-uuid");
+        // Pointed elsewhere: the secret is not sent there.
+        let mut moved = shown.clone();
+        moved.proxmox.servers[0].url = "https://evil.example".into();
+        assert_eq!(moved.merge_secrets(&c).proxmox.servers[0].token_secret, "");
+        // The secret file cannot be set over the API.
+        let mut file = shown;
+        file.proxmox.servers[0].token_secret_file = "/etc/master.passwd".into();
+        assert_eq!(
+            file.merge_secrets(&c).proxmox.servers[0].token_secret_file,
+            ""
+        );
     }
 
     #[test]

@@ -166,6 +166,45 @@
                 <ValidationMessage>SNMPv3 passwords must be 8 to 128 printable ASCII characters.</ValidationMessage>
             </v3_priv_password>
         </snmp>
+        <!-- [proxmox] with one [[proxmox.servers]] entry (Proxmox VE API, read-only token) -->
+        <proxmox>
+            <enabled type="BooleanField">
+                <Default>0</Default>
+                <Required>Y</Required>
+            </enabled>
+            <url type="TextField">
+                <Mask>/^https?:\/\/[A-Za-z0-9.:\[\]-]{1,260}\/?$/</Mask>
+                <ValidationMessage>Enter the API address, for example https://pve1.example.net:8006</ValidationMessage>
+            </url>
+            <token_id type="TextField">
+                <Mask>/^[A-Za-z0-9._-]{1,64}@[A-Za-z0-9._-]{1,64}![A-Za-z0-9._-]{1,64}$/</Mask>
+                <ValidationMessage>Enter the token ID as user@realm!tokenname, for example ono@pve!observatory</ValidationMessage>
+            </token_id>
+            <token_secret type="TextField">
+                <Mask>/^[A-Za-z0-9-]{8,128}$/</Mask>
+                <ValidationMessage>Enter the token secret Proxmox showed when the token was created (a UUID).</ValidationMessage>
+            </token_secret>
+            <ca type="CertificateField">
+                <Type>ca</Type>
+                <BlankDesc>System trust store</BlankDesc>
+                <ValidationMessage>Please select an authority from System: Trust: Authorities.</ValidationMessage>
+            </ca>
+            <verify_tls type="BooleanField">
+                <Default>1</Default>
+                <Required>Y</Required>
+            </verify_tls>
+            <guest_agent type="BooleanField">
+                <Default>1</Default>
+                <Required>Y</Required>
+            </guest_agent>
+            <poll_minutes type="IntegerField">
+                <Default>10</Default>
+                <Required>Y</Required>
+                <MinimumValue>1</MinimumValue>
+                <MaximumValue>1440</MaximumValue>
+                <ValidationMessage>Enter 1 to 1440 minutes.</ValidationMessage>
+            </poll_minutes>
+        </proxmox>
         <!-- [storage]; path is fixed to /var/db/ono/ono.db by the template -->
         <storage>
             <raw_retention_hours type="IntegerField">

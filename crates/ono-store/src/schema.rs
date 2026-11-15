@@ -497,6 +497,46 @@ UPDATE devices SET label = NULL WHERE lower(trim(label)) IN ('null', '(null)');
 UPDATE addresses SET hostname = NULL WHERE lower(trim(hostname)) IN ('null', '(null)');
 "#,
     ),
+    (
+        14,
+        r#"
+-- Hypervisor guests (Proxmox VE API): which host a VM or container runs on,
+-- its virtual NICs and the bridges they use, and the host's bridges.
+CREATE TABLE guests(
+    device_id INTEGER PRIMARY KEY REFERENCES devices(id) ON DELETE CASCADE,
+    host_device_id INTEGER REFERENCES devices(id) ON DELETE SET NULL,
+    platform TEXT NOT NULL,
+    cluster TEXT,
+    node TEXT NOT NULL,
+    guest_id INTEGER NOT NULL,
+    guest_type TEXT NOT NULL,
+    name TEXT,
+    running INTEGER NOT NULL,
+    first_seen INTEGER NOT NULL,
+    last_seen INTEGER NOT NULL
+);
+CREATE INDEX guests_host ON guests(host_device_id);
+CREATE TABLE guest_nics(
+    mac TEXT PRIMARY KEY,
+    device_id INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+    nic TEXT NOT NULL,
+    bridge TEXT,
+    uplinks TEXT NOT NULL DEFAULT '',
+    vlan INTEGER,
+    last_seen INTEGER NOT NULL
+);
+CREATE INDEX guest_nics_device ON guest_nics(device_id);
+CREATE TABLE host_bridges(
+    device_id INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+    bridge TEXT NOT NULL,
+    ports TEXT NOT NULL DEFAULT '',
+    addresses TEXT NOT NULL DEFAULT '',
+    vlan_aware INTEGER NOT NULL DEFAULT 0,
+    last_seen INTEGER NOT NULL,
+    PRIMARY KEY(device_id, bridge)
+);
+"#,
+    ),
 ];
 
 /// FNV-1a: stable across Rust versions, enough to detect edits.
