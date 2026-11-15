@@ -924,10 +924,14 @@ impl Store {
             // sees sits behind that exporter (a Wi-Fi client of that AP).
             // Traffic between two inventory devices says nothing about where
             // either one is, and the gateway sees everyone's outside traffic.
+            // So does any switch, router or firewall that exports: it carries
+            // the outside traffic of every host behind it, wherever they are,
+            // so only other exporters (APs, or unknown) place hosts.
             let exporter_device: HashMap<i64, i64> = c
                 .prepare_cached(
                     "SELECT e.id, a.device_id FROM exporters e JOIN addresses a ON a.ip = e.ip
-                     WHERE a.device_id IS NOT NULL",
+                     JOIN devices d ON d.id = a.device_id
+                     WHERE d.kind NOT IN ('switch', 'router', 'firewall')",
                 )?
                 .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
                 .collect::<rusqlite::Result<_>>()?;

@@ -139,7 +139,7 @@ on the one such port that sees the fewest hosts and only when no edge port, radi
 the device), `vm` (a virtual machine on its virtualisation host, `medium`: a switch port whose MACs are one factory MAC, the host, which is drawn on the port, and VM MACs from Proxmox, QEMU/KVM, VMware, Hyper-V, VirtualBox, Xen or Parallels; not when that one MAC is a switch, router, firewall or access point), `arp` (layer-3 adjacency: the host is in a router's or firewall's ARP table; ARP
 tables of switches, access points and other devices are not drawn), `exporter` (a device placed behind
 the NetFlow exporter, such as an access point running softflowd, that carried most of its traffic
-to addresses outside the inventory in the traffic window; never the gateway's own export, never a
+to addresses outside the inventory in the traffic window; never the gateway's own export or that of any switch, router or firewall (they carry the outside traffic of every host behind them), never a
 device with an LLDP/CDP link or a medium-confidence FDB link), `flow` (traffic seen only), with
 `confidence` `high` (LLDP/CDP), `medium` (FDB edge port or radio, VM), `low` (FDB shared port,
 ARP/exporter/flow inference).

@@ -2814,6 +2814,73 @@ fn a_hosts_own_line_carries_all_of_its_traffic() {
 }
 
 #[test]
+fn a_switch_that_exports_flows_places_no_hosts() {
+    let (_d, s) = open();
+    let now = now_ms() as u64;
+    // The NAS is a VM: its host's port on the core switch sees the host and
+    // its VMs (a shared port). A 10G switch on the way to the firewall
+    // exports NetFlow and sees the NAS's outside traffic.
+    let entry = |m: String| FdbFacts {
+        mac: mac(&m),
+        port: "Ethernet1/29".into(),
+        vlan: Some(1),
+    };
+    let mut core = HostObservation::new(ip("10.0.14.3"), ObservationSource::Snmp, now);
+    core.snmp = Some(SnmpFacts {
+        sys_name: Some("core".into()),
+        kind: DeviceKind::Switch,
+        fdb: (0x70..0x75)
+            .map(|i| entry(format!("bc:24:11:00:14:{i:02x}")))
+            .collect(),
+        ..Default::default()
+    });
+    let mut ten_g = HostObservation::new(ip("10.0.14.2"), ObservationSource::Snmp, now);
+    ten_g.snmp = Some(SnmpFacts {
+        sys_name: Some("agg-switch".into()),
+        kind: DeviceKind::Switch,
+        ..Default::default()
+    });
+    s.record_discovery(
+        vec![
+            obs("10.0.14.1", Some("00:50:56:00:14:01")),
+            core,
+            ten_g,
+            obs("10.0.14.70", Some("bc:24:11:00:14:70")),
+        ],
+        None,
+    );
+    s.submit_packet(
+        SystemTime::now(),
+        packet_from("10.0.14.2:2055", [10, 0, 14, 70], [8, 8, 8, 8], 600_000),
+    );
+    s.flush();
+
+    let t = s.topology_via(3_600_000, 1, &["10.0.14.1".into()]).unwrap();
+    let id = |ip: &str| {
+        t.nodes
+            .iter()
+            .find(|n| n.ip.as_deref() == Some(ip))
+            .unwrap()
+            .id
+    };
+    let nas = id("10.0.14.70");
+    let lines: Vec<_> = t
+        .edges
+        .iter()
+        .filter(|e| e.to == nas && e.kind != "flow")
+        .collect();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(
+        (
+            lines[0].from,
+            lines[0].from_port.as_str(),
+            lines[0].kind.as_str()
+        ),
+        (id("10.0.14.3"), "Ethernet1/29", "fdb")
+    );
+}
+
+#[test]
 fn virtual_machines_hang_off_their_host() {
     let (_d, s) = open();
     let now = now_ms() as u64;
