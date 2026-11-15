@@ -685,6 +685,8 @@ fn discovery(
             snmp(tx, device, o.ip, s, now)?;
         }
     }
+    // Before reporting new devices: a phone's new random MAC is not one.
+    crate::merge::merge_randomized_duplicates(tx)?;
     new_device_events(tx, devices_before, max_id_before, now_ms())?;
     if let Some(r) = run {
         tx.execute(

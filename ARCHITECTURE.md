@@ -51,7 +51,11 @@ One writer thread commits batches (size or age bound) in single transactions; fl
 minute rollups happen in the same transaction, so rollups cannot double count on retry. Readers
 use a separate WAL connection. Identity: a MAC match wins, then the SNMP system name, then the
 address — unless the stored MAC for that address differs (reassignment, recorded in
-`address_history`). SNMP facts produce links: LLDP/CDP (high), FDB edge ports with ≤2 MACs
+`address_history`). After each discovery run, devices whose MACs are all randomized (locally
+administered) and that do not answer SNMP are merged into the oldest of them when they share a DNS
+name, or when one took over an address the other held within the last day (`merge.rs`): phones
+that pick a random MAC per network or now and then stay one device. Factory MACs are never merged
+this way. SNMP facts produce links: LLDP/CDP (high), FDB edge ports with ≤2 MACs
 (medium, uplinks excluded), ARP adjacency (low, drawn only when nothing better exists).
 Retention deletes in bounded batches; a size budget prunes the oldest raw flows.
 

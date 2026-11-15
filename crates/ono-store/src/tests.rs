@@ -2669,6 +2669,79 @@ fn a_neighbours_advertised_router_capability_does_not_reclassify_an_snmp_device(
     assert_eq!(kind(&s), "access_point");
 }
 
+fn named(addr: &str, m: &str, hostname: Option<&str>) -> HostObservation {
+    let mut o = obs(addr, Some(m));
+    o.hostname = hostname.map(Into::into);
+    o
+}
+
+#[test]
+fn a_phone_with_randomized_macs_is_one_device() {
+    let (_d, s) = open();
+    // First seen on one network with one random MAC; the user names it.
+    s.record_discovery(
+        vec![named(
+            "10.0.12.50",
+            "02:00:00:00:12:01",
+            Some("penny-s25.lan"),
+        )],
+        None,
+    );
+    s.flush();
+    let first = s.devices("", 100, 0, 3_600_000).unwrap()[0].id;
+    assert!(
+        s.update_device(first, Some("Penny's phone"), None, None)
+            .unwrap()
+    );
+    // The same phone with another random MAC, on another address (another
+    // SSID), then a third MAC on that address before DNS knows the name.
+    s.record_discovery(
+        vec![named(
+            "10.0.12.51",
+            "06:00:00:00:12:02",
+            Some("Penny-S25.lan"),
+        )],
+        None,
+    );
+    s.flush();
+    s.record_discovery(vec![named("10.0.12.51", "0a:00:00:00:12:03", None)], None);
+    s.flush();
+
+    let devices = s.devices("", 100, 0, 3_600_000).unwrap();
+    assert_eq!(devices.len(), 1, "{devices:?}");
+    assert_eq!(devices[0].id, first, "the oldest device is kept");
+    assert_eq!(devices[0].label.as_deref(), Some("Penny's phone"));
+    let detail = s.device(first, 3_600_000).unwrap().unwrap();
+    let mut ips: Vec<_> = detail.addresses.iter().map(|a| a.ip.as_str()).collect();
+    ips.sort_unstable();
+    assert_eq!(ips, ["10.0.12.50", "10.0.12.51"]);
+    assert_eq!(detail.macs.len(), 3, "{:?}", detail.macs);
+    // No "new device" for a phone that only changed its MAC.
+    let (events, _) = s.events_after(0, 100).unwrap();
+    assert!(events.iter().all(|e| e.kind != "new_device"), "{events:?}");
+}
+
+#[test]
+fn factory_macs_and_different_phones_stay_apart() {
+    let (_d, s) = open();
+    s.record_discovery(
+        vec![
+            // Two phones with random MACs and their own names.
+            named("10.0.13.10", "02:00:00:00:13:10", Some("phone-a.lan")),
+            named("10.0.13.11", "02:00:00:00:13:11", Some("phone-b.lan")),
+            // A laptop with a factory MAC.
+            named("10.0.13.20", "00:11:22:00:13:20", Some("laptop.lan")),
+        ],
+        None,
+    );
+    s.flush();
+    // The laptop's address goes to another device with a factory MAC: a
+    // different device.
+    s.record_discovery(vec![named("10.0.13.20", "00:11:22:00:13:21", None)], None);
+    s.flush();
+    assert_eq!(s.devices("", 100, 0, 3_600_000).unwrap().len(), 4);
+}
+
 #[test]
 fn a_hosts_own_line_carries_all_of_its_traffic() {
     let (_d, s) = open();
