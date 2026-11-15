@@ -2,7 +2,7 @@
 //! online backups.
 
 use crate::{Result, Store, now_ms};
-use ono_core::inventory::DeviceKind;
+use ono_core::inventory::{DeviceKind, Mac};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use std::{net::IpAddr, path::Path};
@@ -151,12 +151,19 @@ pub struct ImportRow {
     pub tags: Option<Vec<String>>,
     pub notes: Option<String>,
     pub monitored: Option<bool>,
+    /// Identifies the device when the address is new: a row for an address
+    /// ONO has not seen creates a device only with a MAC or a host name.
+    pub mac: Option<Mac>,
+    pub hostname: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
 pub struct ImportResult {
     pub created: usize,
     pub updated: usize,
+    /// Rows for addresses ONO has not seen, with no MAC or host name to
+    /// create a device from (an address plan's unused or reserved entries).
+    pub skipped: usize,
 }
 
 fn apply_tags(c: &Connection, id: i64, add: &[String], remove: &[String]) -> Result<()> {
@@ -392,7 +399,11 @@ impl Store {
                 .transpose()
                 .map_err(bad)?;
             let tags = r.tags.as_deref().map(check_tags).transpose().map_err(bad)?;
-            for (name, v, max) in [("label", &r.label, 128), ("notes", &r.notes, 2000)] {
+            for (name, v, max) in [
+                ("label", &r.label, 128),
+                ("notes", &r.notes, 2000),
+                ("hostname", &r.hostname, 253),
+            ] {
                 if v.as_ref().is_some_and(|v| v.chars().count() > max) {
                     return Err(bad(format!("{name} is longer than {max} characters")));
                 }
@@ -413,27 +424,60 @@ impl Store {
                             |row| row.get(0),
                         )
                         .optional()?;
-                    let id = match existing {
-                        Some(id) => {
+                    let mac = r.mac.filter(Mac::is_unicast).map(|m| m.to_string());
+                    // A new address: the device that has the row's MAC, else
+                    // a new device when the row says what it is, else nothing.
+                    let by_mac: Option<i64> = match (existing, &mac) {
+                        (None, Some(m)) => c
+                            .query_row("SELECT device_id FROM macs WHERE mac = ?1", [m], |row| row.get(0))
+                            .optional()?,
+                        _ => None,
+                    };
+                    let id = match (existing, by_mac) {
+                        (Some(id), _) => {
                             res.updated += 1;
                             id
                         }
-                        None => {
-                            c.execute(
-                                "INSERT INTO devices(primary_ip, first_seen, last_seen) VALUES (?1, ?2, ?2)",
-                                params![ip, now],
-                            )?;
-                            let id = c.last_insert_rowid();
-                            c.execute(
-                                "INSERT INTO addresses(ip, device_id, family, source, first_seen, last_seen)
-                                 VALUES (?1, ?2, ?3, 'manual', ?4, ?4)
-                                 ON CONFLICT(ip) DO UPDATE SET device_id = excluded.device_id",
-                                params![ip, id, if r.ip.is_ipv4() { 4 } else { 6 }, now],
-                            )?;
-                            res.created += 1;
+                        (None, Some(id)) => {
+                            res.updated += 1;
                             id
                         }
+                        (None, None) if mac.is_none() && r.hostname.is_none() => {
+                            res.skipped += 1;
+                            continue;
+                        }
+                        (None, None) => {
+                            c.execute(
+                                "INSERT INTO devices(primary_ip, primary_mac, first_seen, last_seen)
+                                 VALUES (?1, ?2, ?3, ?3)",
+                                params![ip, mac, now],
+                            )?;
+                            res.created += 1;
+                            c.last_insert_rowid()
+                        }
                     };
+                    if existing.is_none() {
+                        c.execute(
+                            "INSERT INTO addresses(ip, device_id, family, mac, hostname, source, first_seen, last_seen)
+                             VALUES (?1, ?2, ?3, ?4, ?5, 'manual', ?6, ?6)
+                             ON CONFLICT(ip) DO UPDATE SET device_id = excluded.device_id",
+                            params![ip, id, if r.ip.is_ipv4() { 4 } else { 6 }, mac, r.hostname, now],
+                        )?;
+                    }
+                    if let Some(m) = &mac {
+                        // Only a MAC no other device has.
+                        c.execute(
+                            "INSERT OR IGNORE INTO macs(mac, device_id, first_seen, last_seen) VALUES (?1, ?2, ?3, ?3)",
+                            params![m, id, now],
+                        )?;
+                        c.execute(
+                            "UPDATE devices SET primary_mac = COALESCE(primary_mac, ?2) WHERE id = ?1",
+                            params![id, m],
+                        )?;
+                    }
+                    if let Some(h) = &r.hostname {
+                        c.execute("UPDATE devices SET hostname = ?2 WHERE id = ?1", params![id, h])?;
+                    }
                     c.execute(
                         "UPDATE devices SET
                             label = COALESCE(?2, label),

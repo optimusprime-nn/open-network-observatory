@@ -34,16 +34,24 @@ the tags.
 | `tags` | | Free tags | Separated by spaces, `;` or `,`. Each tag 1-32 letters, digits, `-`, `_`, `.` or `:`; stored in lower case; at most 16 per device. **Replaces** the device's tags. |
 | `notes` | | Free text | Up to 2,000 characters. Shown on the device page. |
 | `monitored` | | Whether ONO pings the device and alerts when it goes down | `yes`, `no` (also `true`/`false`, `1`/`0`, `on`/`off`, `y`/`n`). Empty keeps the current setting (automatic by type). |
+| `mac` | | The device's MAC address | `aa:bb:cc:dd:ee:ff`, `aa-bb-cc-dd-ee-ff` or `aabb.ccdd.eeff`. Finds the device when the address is new to ONO, and lets a row for an unseen address create a device. |
+| `hostname` | `fqdn` | The device's DNS name | Up to 253 characters. Shown when there is no label; lets a row for an unseen address create a device. |
 
 ## How rows are matched
 
 Each row is matched by its address to the device that holds that address now.
 
 - **Address known**: that device is updated, whatever its MAC or name.
-- **Address not known**: a new device is created with that address, as if
-  you had added it by hand. Discovery then fills in its MAC, vendor and
-  services when it finds it. Leave out rows for addresses that are only
-  reserved and not in use, or they appear as devices that are never seen.
+- **Address not known, `mac` known**: the device with that MAC is updated and
+  gets the address.
+- **Address not known, row has a `mac` or `hostname`**: a new device is
+  created with that address, as if you had added it by hand. Discovery fills
+  in its vendor and services when it finds it.
+- **Address not known, no `mac` and no `hostname`**: the row is **skipped**.
+  An address plan lists every address of a subnet, most of them unused or
+  reserved; those rows do not become devices that are never seen. The
+  result says how many rows were skipped. To add such an address anyway,
+  give it a `hostname`.
 
 The whole file is checked before anything is written. If any row is wrong
 (no address, an unknown kind, a tag with a space in it), nothing is imported
@@ -52,12 +60,15 @@ and the error names the row, counting the header as row 1.
 ## Example
 
 ```csv
-ip,label,kind,site,tags,notes,monitored
-192.168.2.96,pve1.example.net,server,,hypervisor,"Proxmox host, server room",yes
-192.168.2.100,Downstairs AP,access_point,,wifi,"BPi R4, downstairs",yes
-192.168.2.41,C200 camera (Dining Room),iot,,camera,TP-Link C200,
-192.168.2.110,pvenas IPMI,server,,ipmi,Supermicro BMC,no
+ip,label,kind,site,tags,notes,monitored,mac,hostname
+192.168.2.96,pve1,server,,hypervisor,"Proxmox host, server room",yes,,pve1.example.net
+192.168.2.100,Downstairs AP,access_point,,wifi,"BPi R4, downstairs",yes,,
+192.168.2.41,C200 camera (Dining Room),iot,,camera,TP-Link C200,,a4:2b:b0:12:34:56,
+192.168.2.110,pvenas IPMI,server,,ipmi,Supermicro BMC,no,,
 ```
+
+If ONO has not seen 192.168.2.100 or 192.168.2.110 yet, those two rows are
+skipped (no `mac`, no `hostname`); the other two create devices.
 
 ## Editing an export and importing it back
 
@@ -76,8 +87,23 @@ DNS or SNMP name, or the address). The import reads it only when there is no
 `label` column; exports include `label`, holding only names you set, so an
 exported file imported back does not turn every displayed name into a label.
 
+## Removing devices, and undoing an import
+
+Devices > select devices with the check boxes > **Remove**, or **Remove** at
+the top of a device's panel. Removing takes the device's addresses, MACs,
+links, services and interfaces with it (events, logs, checks and backups
+stay, without the device). A device that is still on the network is found
+again at the next discovery run (or press **Scan now**), from scratch: use
+this to re-discover a device ONO got wrong.
+
+To undo an import that created devices for unused addresses: Devices > set
+the status filter to **Not discovered** (no MAC, no name, no SNMP: added by
+hand or by an import and never found), check the box in the table header to
+select all shown, then **Remove**.
+
 ## From a script
 
 The same import is `POST /api/v1/devices/import` with the CSV as the body and
 `Content-Type: text/csv`, using an administrator's session or API token. The
-answer is `{"created": n, "updated": n}`. See [API.md](API.md).
+answer is `{"created": n, "updated": n, "skipped": n}`. Removing is
+`POST /api/v1/devices/delete` with `{"ids": [...]}`. See [API.md](API.md).

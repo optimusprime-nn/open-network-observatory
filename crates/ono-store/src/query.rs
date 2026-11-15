@@ -581,7 +581,38 @@ impl Store {
     }
 
     pub fn delete_device(&self, id: i64) -> Result<bool> {
-        self.write_now(|c| Ok(c.execute("DELETE FROM devices WHERE id = ?1", [id])? > 0))
+        Ok(self.delete_devices(&[id])? == 1)
+    }
+
+    /// Remove devices with their addresses, MACs, links, services and
+    /// interfaces, in one transaction, so a device still on the network is
+    /// discovered afresh. Events, logs, checks and backups stay, without the
+    /// device. Returns how many of `ids` existed.
+    pub fn delete_devices(&self, ids: &[i64]) -> Result<usize> {
+        if ids.len() > 5000 {
+            return Err(crate::err("at most 5000 devices at once".into()));
+        }
+        self.write_now(|c| {
+            c.execute_batch("BEGIN IMMEDIATE")?;
+            let run = || -> rusqlite::Result<usize> {
+                let mut n = 0;
+                for &id in ids {
+                    c.execute("DELETE FROM addresses WHERE device_id = ?1", [id])?;
+                    n += c.execute("DELETE FROM devices WHERE id = ?1", [id])?;
+                }
+                Ok(n)
+            };
+            match run() {
+                Ok(n) => {
+                    c.execute_batch("COMMIT")?;
+                    Ok(n)
+                }
+                Err(e) => {
+                    let _ = c.execute_batch("ROLLBACK");
+                    Err(e)
+                }
+            }
+        })
     }
 
     pub fn top(&self, by: TopBy, minutes: i64, limit: i64) -> Result<Vec<TopRow>> {
