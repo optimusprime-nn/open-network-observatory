@@ -16,7 +16,7 @@ fixtures. Do not deploy to an appliance.
   switch jobs back to GitHub-hosted runners.
 - Crates: `ono-core` (std only), `ono-snmp`, `ono-store` (rusqlite bundled), `ono` (binary).
 - Contracts: docs/CONFIG.md (ono.toml; the OPNsense plugin generates it) and docs/API.md.
-- Releases: v0.1.0, v0.1.1, v0.1.2, v0.1.3, v0.1.4, v0.1.5 (the original archive was v0.2.0-labelled; that label was never
+- Releases: v0.1.0, v0.1.1, v0.1.2, v0.1.3, v0.1.4, v0.1.5, v0.1.6 (the original archive was v0.2.0-labelled; that label was never
   used). Tag only when the user asks, after raising [workspace.package] version in Cargo.toml:
   `.github/workflows/release.yml` requires the tag to match it.
 - `src/main.rs` at the root is the preserved original prototype and is not built.
