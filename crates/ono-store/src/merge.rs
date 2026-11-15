@@ -124,7 +124,7 @@ pub(crate) fn merge_randomized_duplicates(tx: &Transaction) -> rusqlite::Result<
 }
 
 /// Move everything of `donor` to `keep` and delete `donor`.
-fn merge_into(tx: &Transaction, keep: i64, donor: i64) -> rusqlite::Result<()> {
+pub(crate) fn merge_into(tx: &Transaction, keep: i64, donor: i64) -> rusqlite::Result<()> {
     // Settings the user made on either device survive (the kept device's win),
     // and the most recently seen one's address and state describe it now.
     tx.execute(
