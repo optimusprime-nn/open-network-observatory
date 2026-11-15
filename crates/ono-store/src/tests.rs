@@ -3249,3 +3249,68 @@ fn removed_devices_are_discovered_afresh() {
         detail.addresses
     );
 }
+
+#[test]
+fn a_hosts_lldp_and_cdp_entries_are_one_named_server() {
+    let (_d, s) = open();
+    // pve1 is known by its address (no reverse DNS name).
+    s.record_discovery(vec![obs("10.0.18.96", Some("0c:c4:7a:00:18:96"))], None);
+    s.flush();
+    let cdp = || NeighborFacts {
+        protocol: NeighborProtocol::Cdp,
+        local_port: "Ethernet1/9".into(),
+        remote_name: Some("pve1.example.net".into()),
+        remote_chassis_mac: None,
+        remote_port: Some("enp1s0f0".into()),
+        remote_mgmt_ip: None,
+        remote_descr: Some("Linux".into()),
+        // vmbr0: lldpd advertises Bridge.
+        remote_kind: DeviceKind::Switch,
+    };
+    let lldp = || NeighborFacts {
+        protocol: NeighborProtocol::Lldp,
+        local_port: "Ethernet1/9".into(),
+        remote_name: Some("null".into()),
+        remote_chassis_mac: None,
+        remote_port: Some("enp1s0f0".into()),
+        remote_mgmt_ip: Some(ip("10.0.18.96")),
+        remote_descr: Some("null".into()),
+        remote_kind: DeviceKind::Switch,
+    };
+    let nexus = |neighbors: Vec<NeighborFacts>| {
+        let mut sw =
+            HostObservation::new(ip("10.0.18.2"), ObservationSource::Snmp, now_ms() as u64);
+        sw.snmp = Some(SnmpFacts {
+            sys_name: Some("CORE2".into()),
+            kind: DeviceKind::Switch,
+            neighbors,
+            ..Default::default()
+        });
+        sw
+    };
+    // An earlier poll saw only the CDP entry: a device from the name alone.
+    s.record_discovery(vec![nexus(vec![cdp()])], None);
+    s.flush();
+    assert_eq!(s.topology(3_600_000, 5).unwrap().nodes.len(), 3);
+    // Now both: one cable, one device.
+    s.record_discovery(vec![nexus(vec![lldp(), cdp()])], None);
+    s.flush();
+
+    let t = s.topology(3_600_000, 5).unwrap();
+    let names: Vec<_> = t
+        .nodes
+        .iter()
+        .map(|n| (n.label.as_str(), n.kind.as_str(), n.ip.as_deref()))
+        .collect();
+    assert_eq!(t.nodes.len(), 2, "{names:?}");
+    let pve1 = t.nodes.iter().find(|n| n.label != "CORE2").unwrap();
+    assert_eq!(pve1.label, "pve1.example.net");
+    assert_eq!(pve1.kind, "server", "a Linux bridge is not a switch");
+    assert_eq!(pve1.ip.as_deref(), Some("10.0.18.96"));
+    let lines: Vec<_> = t
+        .edges
+        .iter()
+        .filter(|e| e.to == pve1.id || e.from == pve1.id)
+        .collect();
+    assert_eq!(lines.len(), 1, "LLDP and CDP are one line: {lines:?}");
+}
