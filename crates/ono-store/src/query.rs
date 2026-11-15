@@ -254,6 +254,10 @@ pub const MAX_EXTERNAL_EDGES: usize = 30;
 /// while a discovery run has confirmed it within this long.
 const SHARED_PORT_FRESH_MS: i64 = 3 * 3_600_000;
 
+/// Interface rates older than this (a few default 5-minute counter polls)
+/// are not drawn on links.
+const PORT_RATE_FRESH_MS: i64 = 30 * 60_000;
+
 const DEVICE_COLUMNS: &str =
     "d.id, d.label, d.kind, d.vendor, d.primary_ip, d.primary_mac, d.hostname,
     d.sys_name, d.snmp, d.first_seen, d.last_seen,
@@ -1048,13 +1052,62 @@ impl Store {
             let pair_bytes =
                 |a: i64, b: i64| per_pair.get(&(a.min(b), a.max(b))).copied().unwrap_or(0);
             let host_bytes = |host: i64| per_node.get(&host).copied().unwrap_or(0);
+            // Measured port rates (SNMP interface counters, bytes/s in plus
+            // out), by device and any of the port's names, from recent polls.
+            let mut port_rate: HashMap<(i64, String), i64> = HashMap::new();
+            {
+                let mut q = c.prepare_cached(
+                    "SELECT device_id, name, descr, alias, in_bps, out_bps FROM interfaces
+                     WHERE updated_ms >= ?1 AND (in_bps IS NOT NULL OR out_bps IS NOT NULL)",
+                )?;
+                let rows = q.query_map([now_ms() - PORT_RATE_FRESH_MS], |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        [r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?],
+                        r.get::<_, Option<i64>>(4)?.unwrap_or(0)
+                            + r.get::<_, Option<i64>>(5)?.unwrap_or(0),
+                    ))
+                })?;
+                for row in rows {
+                    let (device, names, bps) = row?;
+                    for name in names.into_iter().filter(|n| !n.is_empty()) {
+                        port_rate.entry((device, name.to_ascii_lowercase())).or_insert(bps / 8);
+                    }
+                }
+            }
+            let rate_at = |device: i64, port: &str| {
+                (!port.is_empty())
+                    .then(|| port_rate.get(&(device, port.to_ascii_lowercase())).copied())
+                    .flatten()
+            };
+            let infrastructure: HashSet<i64> = nodes
+                .iter()
+                .filter(|n| matches!(n.kind.as_str(), "router" | "firewall" | "switch" | "access_point"))
+                .map(|n| n.id)
+                .collect();
+            // A virtualisation host's line also carries its VMs' traffic.
+            let mut vm_bytes: HashMap<i64, i64> = HashMap::new();
+            for e in edges.iter().filter(|e| e.kind == "vm") {
+                *vm_bytes.entry(e.from).or_default() += host_bytes(e.to);
+            }
             for e in &mut edges {
-                // A host's own line (from its switch port, radio, AP or
-                // router) carries all of the host's traffic, which all crosses
-                // it: to the outside and to other devices alike. Lines between
-                // infrastructure devices carry the traffic between the two.
+                // A link between infrastructure devices (LLDP/CDP, or a
+                // switch port towards an AP or switch) carries what its port
+                // measures: all the traffic crossing it, NetFlow or not.
+                let link = matches!(e.kind.as_str(), "lldp" | "cdp")
+                    || (e.kind == "fdb" && infrastructure.contains(&e.to));
+                if link
+                    && let Some(rate) = rate_at(e.from, &e.from_port).or_else(|| rate_at(e.to, &e.to_port))
+                {
+                    e.bytes_per_s = rate;
+                    continue;
+                }
+                // A host's own line (from its switch port, radio, AP, router
+                // or virtualisation host) carries all of the host's traffic,
+                // which all crosses it: to the outside and to other devices
+                // alike. Other lines carry the traffic between their two ends.
                 let bytes = if is_host_line(&e.kind) {
-                    host_bytes(e.to)
+                    host_bytes(e.to) + vm_bytes.get(&e.to).copied().unwrap_or(0)
                 } else {
                     pair_bytes(e.from, e.to)
                 };
