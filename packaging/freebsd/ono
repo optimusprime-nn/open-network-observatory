@@ -94,6 +94,7 @@ ono_prestart()
 	# configuration (at boot, or when its users change) and can delete the
 	# ono group: recreate or renumber the default account before each start.
 	if [ "${ono_runas}" = "ono" ] && [ -r "${ono_account_lib}" ]; then
+		# shellcheck source=/dev/null
 		. "${ono_account_lib}"
 		ono_account || return 1
 	fi
