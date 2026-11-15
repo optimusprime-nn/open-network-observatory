@@ -698,6 +698,21 @@ function deviceBody(d, { full = false } = {}) {
       h('dt', {}, 'Traffic (1h)'), h('dd', {}, d.traffic_last_hour ? `${bytes(d.traffic_last_hour.bytes)} · ${num(d.traffic_last_hour.flows)} flows` : '–'),
       h('dt', {}, 'First seen'), h('dd', {}, when(d.first_seen)),
       h('dt', {}, 'Last seen'), h('dd', {}, when(d.last_seen))),
+    d.guest && [h('h3', {}, d.guest.guest_type === 'container' ? 'Container' : 'Virtual machine'), h('dl', {},
+      h('dt', {}, 'Host'), h('dd', {}, d.guest.host_device_id ? h('a', { href: '#', onclick: (e) => { e.preventDefault(); showDevice(d.guest.host_device_id); } }, d.guest.host_name || d.guest.node) : d.guest.node,
+        d.guest.cluster ? h('span', { class: 'muted' }, ' · cluster ' + d.guest.cluster) : ''),
+      h('dt', {}, 'Proxmox ID'), h('dd', {}, String(d.guest.guest_id), d.guest.name ? h('span', { class: 'muted' }, ' · ' + d.guest.name) : ''),
+      h('dt', {}, 'State'), h('dd', {}, d.guest.running ? 'running' : 'stopped', h('span', { class: 'muted' }, ' · read ' + when(d.guest.last_seen)))),
+      h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'NIC'), h('th', {}, 'MAC'), h('th', {}, 'Bridge'), h('th', {}, 'Host ports'), h('th', {}, 'VLAN'))),
+        h('tbody', {}, d.guest.nics.map((n) => h('tr', {}, h('td', {}, n.nic), h('td', { class: 'mono' }, n.mac), h('td', {}, n.bridge || '–'),
+          h('td', {}, n.uplinks.length ? n.uplinks.join(', ') : h('span', { class: 'muted' }, 'none (guests only)')), h('td', {}, n.vlan ?? '–')))))],
+    d.bridges?.length > 0 && [h('h3', {}, `Bridges (${d.bridges.length})`), h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Bridge'), h('th', {}, 'Ports'), h('th', {}, 'Address'), h('th', { class: 'num' }, 'Guests'))),
+      h('tbody', {}, d.bridges.map((b) => h('tr', {}, h('td', {}, b.bridge, b.vlan_aware ? h('span', { class: 'muted' }, ' · VLAN-aware') : ''),
+        h('td', {}, b.ports.length ? b.ports.join(', ') : h('span', { class: 'muted' }, 'none (guests only)')), h('td', { class: 'mono' }, b.addresses.join(', ') || '–'),
+        h('td', { class: 'num' }, num((d.guests || []).filter((g) => g.bridges.includes(b.bridge)).length))))))],
+    d.guests?.length > 0 && [h('h3', {}, `Guests (${d.guests.length})`), h('table', {}, h('tbody', {}, d.guests.map((g) => h('tr', { class: 'click', onclick: () => showDevice(g.device_id) },
+      h('td', { class: 'num' }, String(g.guest_id)), h('td', {}, g.name), h('td', { class: 'muted' }, g.guest_type === 'container' ? 'container' : 'VM'),
+      h('td', {}, g.running ? statusDot('up') : statusDot('down'), ' ', g.running ? 'running' : 'stopped'), h('td', { class: 'muted' }, g.bridges.join(', '))))))],
     d.neighbors?.length > 0 && [h('h3', {}, 'Connections'), h('table', {}, h('tbody', {}, d.neighbors.map((n) => h('tr', { class: 'click', onclick: () => showDevice(n.device_id) },
       h('td', {}, n.local_port || '–'), h('td', {}, kindPill(n.kind)), h('td', {}, n.name, n.remote_port ? h('span', { class: 'muted' }, ' · ' + n.remote_port) : ''),
       h('td', { class: 'muted' }, n.link)))))],
@@ -1093,6 +1108,7 @@ const FIELDS = {
     ['identify', 'bool', 'Fingerprint devices', 'MAC vendor, NetBIOS, mDNS, UPnP/SSDP, SSH and HTTP banners. For full vendor coverage put the IEEE oui.csv next to the database']],
   snmp: [['enabled', 'bool', 'SNMP discovery'], ['communities', 'secrets', 'Communities (v1/v2c)', 'Tried in order. Read-only communities are enough.'],
     ['timeout_ms', 'num', 'Timeout (ms)'], ['retries', 'num', 'Retries'], ['max_repetitions', 'num', 'GetBulk repetitions'], ['poll_minutes', 'num', 'Interface poll (minutes)']],
+  proxmox: 'custom',
   netflow: [['enabled', 'bool', 'NetFlow collector'], ['listen', 'text', 'Listen address', 'UDP address:port; restart required'], ['allow', 'list', 'Allowed exporters', 'blank = accept any'], ['queue', 'num', 'Receive queue']],
   storage: [['path', 'text', 'Database file', 'blank = next to the config file; restart required'], ['raw_retention_hours', 'num', 'Keep flow records (hours)'],
     ['aggregate_retention_days', 'num', 'Keep traffic history (days)'], ['max_db_mb', 'num', 'Database size limit (MB)']],
@@ -1182,7 +1198,7 @@ async function settings() {
       h('label', { class: 'pill' }, 'Theme ', h('select', { onchange: (e) => { store.set('ono.theme', e.target.value); applyTheme(); } },
         ['auto', 'light', 'dark'].map((t) => h('option', { value: t, selected: (store.get('ono.theme') || 'auto') === t }, t)))))));
   function render() {
-    tabBar.replaceChildren(...Object.keys(FIELDS).map((t) => h('button', { class: t === tab ? 'on' : '', onclick: () => { tab = t; render(); } }, ({ snmp: 'SNMP', netflow: 'NetFlow', 'alerts.email': 'Email', accounts: 'Accounts', oidc: 'Single sign-on', ldap: 'Directory', kerberos: 'Windows sign-in', backups: 'Config backups', backup: 'Backup' })[t] || t[0].toUpperCase() + t.slice(1))));
+    tabBar.replaceChildren(...Object.keys(FIELDS).map((t) => h('button', { class: t === tab ? 'on' : '', onclick: () => { tab = t; render(); } }, ({ snmp: 'SNMP', netflow: 'NetFlow', 'alerts.email': 'Email', accounts: 'Accounts', oidc: 'Single sign-on', ldap: 'Directory', kerberos: 'Windows sign-in', backups: 'Config backups', backup: 'Backup', proxmox: 'Proxmox' })[t] || t[0].toUpperCase() + t.slice(1))));
     if (tab === 'alerts' || tab === 'alerts.email') {
       const out = h('div', { class: 'help', style: { gridColumn: '1 / -1' } });
       queueMicrotask(() => form.append(h('div', { style: { gridColumn: '1 / -1' }, class: 'row' },
@@ -1195,7 +1211,7 @@ async function settings() {
         } }, 'Send test notification'), out)));
     }
     form.style.display = '';
-    if (FIELDS[tab] === 'custom') { form.replaceChildren(); (tab === 'backup' ? backupPanel : accountsPanel)(form); return; }
+    if (FIELDS[tab] === 'custom') { form.replaceChildren(); (({ backup: backupPanel, proxmox: proxmoxPanel })[tab] || accountsPanel)(form); return; }
     if (tab === 'reports') queueMicrotask(() => form.append(h('div', { style: { gridColumn: '1 / -1' }, class: 'row' },
       h('a', { href: '#/reports' }, 'Open the report page →'),
       h('button', { onclick: async () => {
@@ -1241,6 +1257,54 @@ async function settings() {
         } }, 'Test')), out));
     }
     if (tab === 'snmp') form.append(h('div', { class: 'help', style: { gridColumn: '1 / -1' } }, `SNMPv3 users: ${config.snmp.v3.length} configured (edit [[snmp.v3]] in the config file).`));
+  }
+  // Proxmox VE servers: hosts, bridges and guests from the API.
+  function proxmoxPanel(form) {
+    const p = config.proxmox;
+    const wide = { gridColumn: '1 / -1' };
+    const field = (label, input, help) => [h('label', {}, label), input, help && h('div', { class: 'help' }, help)].filter(Boolean);
+    const list = h('div', { style: wide }), status = h('div', { style: wide });
+    function drawServers() {
+      list.replaceChildren(...p.servers.map((s, i) => h('div', { class: 'card', style: { margin: '10px 0' } },
+        h('div', { class: 'form' },
+          ...field('API URL', h('input', { type: 'text', value: s.url, placeholder: 'https://pve1.example.net:8006', oninput: (e) => (s.url = e.target.value.trim()) }), 'Any node of a cluster: the whole cluster is read'),
+          ...field('Token ID', h('input', { type: 'text', value: s.token_id, placeholder: 'ono@pve!observatory', oninput: (e) => (s.token_id = e.target.value.trim()) })),
+          ...field('Token secret', h('input', { type: 'password', value: s.token_secret, autocomplete: 'new-password', placeholder: s.token_secret_file ? 'from ' + s.token_secret_file : '', oninput: (e) => (s.token_secret = e.target.value.trim()) }),
+            'After changing the URL or token ID, type the secret again'),
+          ...field('CA certificate file', h('input', { type: 'text', value: s.ca_file, placeholder: 'blank = this machine\'s trusted authorities', oninput: (e) => (s.ca_file = e.target.value.trim()) }),
+            'The cluster\'s /etc/pve/pve-root-ca.pem, copied to this machine'),
+          ...field('Check the certificate', h('input', { type: 'checkbox', checked: s.verify_tls, onchange: (e) => (s.verify_tls = e.target.checked) }),
+            'Turn off only for a test: the token is then sent to whoever answers at the URL'),
+          ...field('Guest agent addresses', h('input', { type: 'checkbox', checked: s.guest_agent, onchange: (e) => (s.guest_agent = e.target.checked) }),
+            'Ask the QEMU guest agent of running VMs for their addresses')),
+        h('button', { onclick: () => { p.servers.splice(i, 1); drawServers(); } }, 'Remove this server'))),
+      h('button', { onclick: () => { p.servers.push({ url: '', token_id: '', token_secret: '', token_secret_file: '', ca_file: '', verify_tls: true, guest_agent: true }); drawServers(); } }, '+ Add a Proxmox server'));
+    }
+    async function drawStatus() {
+      try {
+        const st = await api('/proxmox');
+        status.replaceChildren(h('h3', {}, 'Last read'),
+          st.servers.length ? h('table', {}, h('tbody', {}, st.servers.map((s) => h('tr', {},
+            h('td', { class: 'mono' }, s.url), h('td', {}, statusDot(s.ok ? 'up' : 'down')),
+            h('td', {}, s.ok ? `${s.cluster ? 'cluster ' + s.cluster + ' · ' : ''}${num(s.nodes)} node(s), ${num(s.guests)} guest(s)` : s.error,
+              (s.warnings || []).map((w) => h('div', { class: 'muted' }, w))),
+            h('td', { class: 'muted' }, when(s.last_poll_ms))))))
+            : h('p', { class: 'muted' }, st.running ? 'Reading…' : st.enabled ? 'Not read yet.' : 'Turned off, or no server added.'),
+          h('div', { class: 'row' }, h('button', { onclick: async () => {
+            try { await api('/proxmox/poll', { method: 'POST', body: '{}' }); toast('Reading the Proxmox servers…'); setTimeout(drawStatus, 8000); } catch (e) { toast(e.message); }
+          } }, 'Read now'), h('span', { class: 'help' }, 'Save settings first.')));
+      } catch (e) { status.textContent = e.message; }
+    }
+    form.append(
+      h('div', { class: 'help', style: wide }, 'Reads each host\'s bridges and NICs and every VM and container from the Proxmox VE API, so guests hang off their host and bridge on the map, a host with several NICs is one device, and VMs get their names. Read-only: create a token with the PVEAuditor role, on a Proxmox node:',
+        h('pre', { class: 'mono', style: { whiteSpace: 'pre-wrap' } }, 'pveum user add ono@pve\npveum aclmod / -user ono@pve -role PVEAuditor\npveum user token add ono@pve observatory --privsep 0'),
+        'Guest agent addresses also need VM.GuestAgent.Audit (Proxmox VE 9) or VM.Monitor (8).'),
+      ...field('Read Proxmox VE', h('input', { type: 'checkbox', checked: p.enabled, onchange: (e) => (p.enabled = e.target.checked) })),
+      ...field('Read every (minutes)', h('input', { type: 'number', min: 1, value: p.poll_minutes, oninput: (e) => (p.poll_minutes = Number(e.target.value)) })),
+      ...field('Request timeout (ms)', h('input', { type: 'number', min: 1000, value: p.timeout_ms, oninput: (e) => (p.timeout_ms = Number(e.target.value)) })),
+      list, status);
+    drawServers();
+    drawStatus();
   }
   async function save() {
     try {

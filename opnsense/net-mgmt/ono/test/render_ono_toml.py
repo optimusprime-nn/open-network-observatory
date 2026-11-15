@@ -38,6 +38,7 @@ CONFIG_MD = REPO / "docs/CONFIG.md"
 SAMPLE = REPO / "packaging/freebsd/ono.toml.sample"
 
 V3_KEYS = {"user", "auth_protocol", "auth_password", "priv_protocol", "priv_password"}
+PROXMOX_KEYS = {"url", "token_id", "token_secret", "token_secret_file", "ca_file", "verify_tls", "guest_agent"}
 
 
 class Helpers:
@@ -108,6 +109,12 @@ def check_keys(doc, ref, where):
             errors.append(f"{where}: unknown table [{section}]")
             continue
         for key, value in table.items():
+            if section == "proxmox" and key == "servers":
+                for server in value:
+                    extra = set(server) - PROXMOX_KEYS
+                    if extra:
+                        errors.append(f"{where}: unknown [[proxmox.servers]] keys {sorted(extra)}")
+                continue
             if section == "snmp" and key == "v3":
                 for user in value:
                     extra = set(user) - V3_KEYS
@@ -152,6 +159,8 @@ def main():
                 errors.append(f"defaults: {section}.{key} = {value!r}, expected {expected[section][key]!r}")
     if "v3" in doc["snmp"]:
         errors.append("defaults: [[snmp.v3]] rendered without a user")
+    if "servers" in doc["proxmox"]:
+        errors.append("defaults: [[proxmox.servers]] rendered without a server")
 
     # 2. Awkward values.
     d = copy.deepcopy(data)
@@ -199,6 +208,29 @@ def main():
         errors.append(f"host names: allowed_hosts = {hosts!r}")
     if doc["server"].get("cert", "") != "" or doc["server"].get("key", "") != "":
         errors.append("host names: cert/key must stay empty (export_cert.php writes the default files)")
+
+    # 2c. Proxmox: a complete entry is rendered, an incomplete one is not
+    # (it would stop ONO from starting).
+    d = copy.deepcopy(data)
+    d["OPNsense"]["ONO"]["proxmox"].update(
+        enabled="1", url="https://pve1.example.net:8006", token_id="ono@pve!observatory",
+        token_secret="0f0e0d0c-0b0a-0908-0706-050403020100", ca="5f1a2b3c4d5e6", verify_tls="1", guest_agent="0",
+        poll_minutes="15")
+    doc = tomllib.loads(render("OPNsense/ONO/ono.toml", d))
+    errors += check_keys(doc, ref, "proxmox")
+    want = [{"url": "https://pve1.example.net:8006", "token_id": "ono@pve!observatory",
+             "token_secret": "0f0e0d0c-0b0a-0908-0706-050403020100",
+             "ca_file": "/usr/local/etc/ono/proxmox-ca.pem", "verify_tls": True, "guest_agent": False}]
+    if doc["proxmox"].get("servers") != want or doc["proxmox"]["enabled"] is not True or doc["proxmox"]["poll_minutes"] != 15:
+        errors.append(f"proxmox: {doc['proxmox']!r}")
+    del d["OPNsense"]["ONO"]["proxmox"]["ca"]
+    doc = tomllib.loads(render("OPNsense/ONO/ono.toml", d))
+    if doc["proxmox"]["servers"][0]["ca_file"] != "":
+        errors.append("proxmox: no authority selected must give ca_file = \"\"")
+    del d["OPNsense"]["ONO"]["proxmox"]["token_secret"]
+    doc = tomllib.loads(render("OPNsense/ONO/ono.toml", d))
+    if "servers" in doc["proxmox"]:
+        errors.append("proxmox: an entry without a token secret was rendered")
 
     # 3. Section missing entirely (plugin installed, never saved).
     doc = tomllib.loads(render("OPNsense/ONO/ono.toml", {"OPNsense": {}}))

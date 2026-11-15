@@ -175,10 +175,14 @@ pub(crate) fn merge_into(tx: &Transaction, keep: i64, donor: i64) -> rusqlite::R
         "UPDATE syslog SET device_id = ?1 WHERE device_id = ?2",
         "UPDATE service_checks SET device_id = ?1 WHERE device_id = ?2",
         "UPDATE config_backups SET device_id = ?1 WHERE device_id = ?2",
+        "UPDATE guests SET host_device_id = ?1 WHERE host_device_id = ?2",
+        "UPDATE guest_nics SET device_id = ?1 WHERE device_id = ?2",
         // Rows keyed by the device: the kept device's own row wins.
         "UPDATE OR IGNORE services SET device_id = ?1 WHERE device_id = ?2",
         "UPDATE OR IGNORE interfaces SET device_id = ?1 WHERE device_id = ?2",
         "UPDATE OR IGNORE availability SET device_id = ?1 WHERE device_id = ?2",
+        "UPDATE OR IGNORE guests SET device_id = ?1 WHERE device_id = ?2",
+        "UPDATE OR IGNORE host_bridges SET device_id = ?1 WHERE device_id = ?2",
         "UPDATE OR IGNORE links SET a_device = ?1 WHERE a_device = ?2",
         "UPDATE OR IGNORE links SET b_device = ?1 WHERE b_device = ?2",
     ] {

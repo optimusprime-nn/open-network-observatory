@@ -288,6 +288,8 @@ mod tests {
             oidc: crate::oidc::Flows::default(),
             known_hosts: std::path::PathBuf::from("backup_known_hosts"),
             federation: crate::federation::SharedStatus::default(),
+            proxmox: Default::default(),
+            proxmox_trigger: crate::proxmox::Trigger::detached(),
             flow_queries: Default::default(),
             negotiate: Default::default(),
         });

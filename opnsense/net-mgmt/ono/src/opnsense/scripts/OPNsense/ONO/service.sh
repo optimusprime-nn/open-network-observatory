@@ -33,6 +33,7 @@ start|restart)
 	# start, so refresh the copy first (e.g. after an ACME renewal). A failed
 	# export is reported but does not keep ONO from starting.
 	/usr/local/opnsense/scripts/OPNsense/ONO/export_cert.php
+	/usr/local/opnsense/scripts/OPNsense/ONO/export_proxmox_ca.php
 	;;
 esac
 

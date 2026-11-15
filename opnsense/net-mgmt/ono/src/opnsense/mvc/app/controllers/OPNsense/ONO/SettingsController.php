@@ -21,6 +21,7 @@ class SettingsController extends IndexController
         $this->view->netflowForm = $this->getForm('netflow');
         $this->view->discoveryForm = $this->getForm('discovery');
         $this->view->snmpForm = $this->getForm('snmp');
+        $this->view->proxmoxForm = $this->getForm('proxmox');
         $this->view->storageForm = $this->getForm('storage');
         $this->view->alertsForm = $this->getForm('alerts');
     }

@@ -14,6 +14,7 @@ mod compliance;
 mod config_backups;
 mod federation;
 mod groups;
+mod hypervisor;
 mod ingest;
 mod logs;
 mod merge;
@@ -105,6 +106,7 @@ pub(crate) enum Job {
     Rejected(SystemTime, std::net::SocketAddr),
     Discovery(Vec<HostObservation>, Option<DiscoveryRun>),
     Interfaces(i64, Vec<ono_core::inventory::InterfaceFacts>),
+    Hypervisors(Vec<ono_core::inventory::HypervisorHost>),
     Checks(Vec<monitor::CheckResult>, u32),
     Syslog(Vec<logs::SyslogMessage>),
     ExporterSweep(i64),
@@ -236,6 +238,13 @@ impl Store {
     pub fn record_discovery(&self, observations: Vec<HostObservation>, run: Option<DiscoveryRun>) {
         if let Some(tx) = &self.tx {
             let _ = tx.send(Job::Discovery(observations, run));
+        }
+    }
+
+    /// Record hypervisor hosts and their guests (Proxmox VE API).
+    pub fn record_hypervisors(&self, hosts: Vec<ono_core::inventory::HypervisorHost>) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(Job::Hypervisors(hosts));
         }
     }
 

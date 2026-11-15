@@ -3314,3 +3314,266 @@ fn a_hosts_lldp_and_cdp_entries_are_one_named_server() {
         .collect();
     assert_eq!(lines.len(), 1, "LLDP and CDP are one line: {lines:?}");
 }
+
+fn device_with_mac(s: &Store, m: &str) -> Option<i64> {
+    use rusqlite::OptionalExtension;
+    s.read(|c| {
+        c.query_row("SELECT device_id FROM macs WHERE mac = ?1", [m], |r| {
+            r.get(0)
+        })
+        .optional()
+    })
+    .unwrap()
+}
+
+fn vm_links(s: &Store, guest: i64) -> Vec<(i64, String, String, String, String)> {
+    s.read(|c| {
+        let mut q = c.prepare(
+            "SELECT a_device, a_port, b_port, kind, confidence FROM links
+             WHERE b_device = ?1 AND kind IN ('vm', 'fdb') ORDER BY a_port",
+        )?;
+        let rows = q
+            .query_map([guest], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    })
+    .unwrap()
+}
+
+fn proxmox_host(guests: Vec<ono_core::inventory::Guest>) -> ono_core::inventory::HypervisorHost {
+    use ono_core::inventory::{HostBridge, HypervisorHost};
+    HypervisorHost {
+        platform: "proxmox".into(),
+        cluster: Some("lab".into()),
+        name: "pve-a".into(),
+        addresses: vec![ip("10.0.16.10")],
+        macs: vec![mac("0c:c4:7a:00:16:01"), mac("0c:c4:7a:00:16:02")],
+        bridges: vec![
+            HostBridge {
+                name: "vmbr0".into(),
+                ports: vec!["enp59s0".into()],
+                addresses: vec![ip("10.0.16.10")],
+                vlan_aware: true,
+            },
+            HostBridge {
+                name: "vmbr9".into(),
+                ports: vec![],
+                addresses: vec![],
+                vlan_aware: false,
+            },
+        ],
+        guests,
+        observed_ms: now_ms() as u64,
+    }
+}
+
+fn guest(
+    id: u32,
+    kind: ono_core::inventory::GuestType,
+    name: &str,
+    running: bool,
+    nic: (&str, &str, Option<u16>, Option<&str>),
+) -> ono_core::inventory::Guest {
+    ono_core::inventory::Guest {
+        id,
+        guest_type: kind,
+        name: Some(name.into()),
+        running,
+        nics: vec![ono_core::inventory::GuestNic {
+            name: "net0".into(),
+            mac: mac(nic.0),
+            bridge: Some(nic.1.into()),
+            vlan: nic.2,
+            addresses: nic.3.map(ip).into_iter().collect(),
+        }],
+    }
+}
+
+#[test]
+fn proxmox_guests_hang_off_their_host_and_bridge() {
+    use ono_core::inventory::GuestType;
+    let (_d, s) = open();
+    // Discovery found the host twice (one device per NIC) and the VM.
+    s.record_discovery(
+        vec![
+            obs("10.0.16.10", Some("0c:c4:7a:00:16:01")),
+            obs("10.0.16.97", Some("0c:c4:7a:00:16:02")),
+            obs("10.0.16.70", Some("bc:24:11:00:16:70")),
+        ],
+        None,
+    );
+    s.flush();
+    let before = s.devices("", 10_000, 0, 3_600_000).unwrap().len();
+    s.record_hypervisors(vec![proxmox_host(vec![
+        guest(
+            101,
+            GuestType::Vm,
+            "web",
+            true,
+            ("bc:24:11:00:16:70", "vmbr0", Some(20), Some("10.0.16.70")),
+        ),
+        guest(
+            200,
+            GuestType::Container,
+            "pihole",
+            true,
+            ("bc:24:11:00:16:53", "vmbr9", None, Some("10.0.16.53")),
+        ),
+        guest(
+            300,
+            GuestType::Vm,
+            "old",
+            false,
+            ("bc:24:11:00:16:99", "vmbr0", None, None),
+        ),
+    ])]);
+    s.flush();
+
+    let host = device_with_mac(&s, "0c:c4:7a:00:16:01").unwrap();
+    assert_eq!(
+        device_with_mac(&s, "0c:c4:7a:00:16:02"),
+        Some(host),
+        "the host's NICs are one device"
+    );
+    let vm = device_with_mac(&s, "bc:24:11:00:16:70").unwrap();
+    let ct = device_with_mac(&s, "bc:24:11:00:16:53").unwrap();
+    assert_eq!(
+        device_with_mac(&s, "bc:24:11:00:16:99"),
+        None,
+        "a stopped, unknown VM is no device"
+    );
+    assert_eq!(
+        s.devices("", 10_000, 0, 3_600_000).unwrap().len(),
+        before - 1 + 1,
+        "host copies merged, the container added"
+    );
+
+    let h = s.device(host, 3_600_000).unwrap().unwrap();
+    assert_eq!(h.summary.kind, "server");
+    assert_eq!(h.summary.hostname.as_deref(), Some("pve-a"));
+    assert_eq!(h.bridges.len(), 2);
+    assert_eq!(h.bridges[0].ports, ["enp59s0"]);
+    let names: Vec<_> = h.guests.iter().map(|g| g.name.as_str()).collect();
+    assert_eq!(names, ["web", "pihole"]);
+
+    let v = s.device(vm, 3_600_000).unwrap().unwrap();
+    let g = v.guest.unwrap();
+    assert_eq!(
+        (g.node.as_str(), g.guest_id, g.guest_type.as_str()),
+        ("pve-a", 101, "vm")
+    );
+    assert_eq!(g.cluster.as_deref(), Some("lab"));
+    assert_eq!(g.host_device_id, Some(host));
+    assert_eq!(g.nics[0].bridge.as_deref(), Some("vmbr0"));
+    assert_eq!(g.nics[0].uplinks, ["enp59s0"]);
+    assert_eq!(g.nics[0].vlan, Some(20));
+    assert_eq!(v.summary.hostname.as_deref(), Some("web"));
+    assert_eq!(
+        vm_links(&s, vm),
+        vec![(
+            host,
+            "vmbr0 (enp59s0) VLAN 20".into(),
+            "net0".into(),
+            "vm".into(),
+            "high".into()
+        )]
+    );
+    assert_eq!(
+        vm_links(&s, ct),
+        vec![(
+            host,
+            "vmbr9".into(),
+            "net0".into(),
+            "vm".into(),
+            "high".into()
+        )]
+    );
+    let c = s.device(ct, 3_600_000).unwrap().unwrap();
+    assert!(
+        c.addresses
+            .iter()
+            .any(|a| a.ip == "10.0.16.53" && a.source == "hypervisor")
+    );
+}
+
+#[test]
+fn a_guest_the_api_placed_stays_on_its_host() {
+    use ono_core::inventory::GuestType;
+    let (_d, s) = open();
+    s.record_hypervisors(vec![proxmox_host(vec![guest(
+        101,
+        GuestType::Vm,
+        "web",
+        true,
+        ("bc:24:11:00:16:70", "vmbr0", None, None),
+    )])]);
+    s.flush();
+    let vm = device_with_mac(&s, "bc:24:11:00:16:70").unwrap();
+    let host = device_with_mac(&s, "0c:c4:7a:00:16:01").unwrap();
+
+    // A switch then sees the VM on an edge port, and the host with its VM
+    // on another (a hypervisor-looking port): neither moves the VM.
+    let mut sw = HostObservation::new(ip("10.0.16.2"), ObservationSource::Snmp, now_ms() as u64);
+    sw.snmp = Some(SnmpFacts {
+        sys_name: Some("sw".into()),
+        kind: DeviceKind::Switch,
+        fdb: vec![
+            FdbFacts {
+                mac: mac("bc:24:11:00:16:70"),
+                port: "Ethernet1/5".into(),
+                vlan: Some(1),
+            },
+            FdbFacts {
+                mac: mac("0c:c4:7a:00:16:01"),
+                port: "Ethernet1/29".into(),
+                vlan: Some(1),
+            },
+            FdbFacts {
+                mac: mac("bc:24:11:00:16:70"),
+                port: "Ethernet1/29".into(),
+                vlan: Some(1),
+            },
+        ],
+        ..Default::default()
+    });
+    s.record_discovery(vec![sw], None);
+    s.flush();
+    assert_eq!(
+        vm_links(&s, vm),
+        vec![(
+            host,
+            "vmbr0 (enp59s0)".into(),
+            "net0".into(),
+            "vm".into(),
+            "high".into()
+        )]
+    );
+
+    // Moved to a guests-only bridge: the old bridge's line goes.
+    s.record_hypervisors(vec![proxmox_host(vec![guest(
+        101,
+        GuestType::Vm,
+        "web",
+        true,
+        ("bc:24:11:00:16:70", "vmbr9", None, None),
+    )])]);
+    s.flush();
+    assert_eq!(
+        vm_links(&s, vm),
+        vec![(
+            host,
+            "vmbr9".into(),
+            "net0".into(),
+            "vm".into(),
+            "high".into()
+        )]
+    );
+
+    // Deleted from the host: its place there goes, the device stays.
+    s.record_hypervisors(vec![proxmox_host(vec![])]);
+    s.flush();
+    assert!(vm_links(&s, vm).is_empty());
+    assert!(s.device(vm, 3_600_000).unwrap().unwrap().guest.is_none());
+}

@@ -47,6 +47,9 @@ pub struct App {
     pub known_hosts: PathBuf,
     /// This ONO's reports to a central (when it is a remote collector).
     pub federation: crate::federation::SharedStatus,
+    /// The Proxmox VE poller's last results, and a way to poll now.
+    pub proxmox: crate::proxmox::SharedStatus,
+    pub proxmox_trigger: crate::proxmox::Trigger,
     /// Flow searches waiting for remote collectors (central side).
     pub flow_queries: crate::federation::queries::FlowQueries,
     /// Windows sign-in handshakes in progress.
@@ -292,6 +295,8 @@ pub fn router(app: Shared) -> Router {
             "/federation/collectors/{id}/flows",
             get(crate::web_federation::flows),
         )
+        .route("/proxmox", get(proxmox_status))
+        .route("/proxmox/poll", post(proxmox_poll))
         .route("/topology", get(topology))
         .route("/traffic/top", get(top))
         .route("/traffic/series", get(series))
@@ -1469,6 +1474,37 @@ async fn app_js() -> impl IntoResponse {
 
 async fn app_css() -> impl IntoResponse {
     ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], APP_CSS)
+}
+
+/// The Proxmox VE poller's last results per server (administrators).
+async fn proxmox_status(
+    State(app): State<Shared>,
+    axum::Extension(p): axum::Extension<crate::auth::Principal>,
+) -> ApiResult {
+    proxmox_admin(&p)?;
+    let st = app.proxmox.lock().map(|x| x.clone()).unwrap_or_default();
+    Ok(Json(serde_json::json!(st)))
+}
+
+/// Read the Proxmox VE servers now (administrators).
+async fn proxmox_poll(
+    State(app): State<Shared>,
+    axum::Extension(p): axum::Extension<crate::auth::Principal>,
+) -> ApiResult {
+    proxmox_admin(&p)?;
+    let queued = app.proxmox_trigger.poll_now();
+    Ok(Json(serde_json::json!({ "queued": queued })))
+}
+
+fn proxmox_admin(p: &crate::auth::Principal) -> Result<(), ApiError> {
+    if p.role == crate::auth::Role::Admin && p.sites.is_none() {
+        Ok(())
+    } else {
+        Err(ApiError(
+            axum::http::StatusCode::FORBIDDEN,
+            "this needs an administrator".into(),
+        ))
+    }
 }
 
 #[cfg(test)]
