@@ -375,7 +375,7 @@ async function map() {
   const legend = h('div', { class: 'legend' },
     [...KINDS, 'external'].map((k) => h('label', {}, h('input', { type: 'checkbox', checked: !hidden.has(k), onchange: (e) => { e.target.checked ? hidden.delete(k) : hidden.add(k); store.set('ono.map.hidden', JSON.stringify([...hidden])); } }),
       h('span', { class: 'dot', style: { background: kindColor(k) } }), KIND_LABEL[k])),
-    h('span', { class: 'muted' }, h('span', { class: 'edge-key' }), ' LLDP/CDP ', h('span', { class: 'edge-key medium' }), ' switch port ', h('span', { class: 'edge-key low' }), ' ARP/via gateway/flow'));
+    h('span', { class: 'muted' }, h('span', { class: 'edge-key' }), ' LLDP/CDP ', h('span', { class: 'edge-key medium' }), ' switch port / VM on its host ', h('span', { class: 'edge-key low' }), ' ARP/via gateway/flow'));
   wrap.append(canvas,
     h('div', { class: 'map-tools' }, search, window_, siteF,
       h('label', { class: 'pill', title: 'Pull devices of the same site together' }, bySite, 'Group by site'), remoteLabel,
