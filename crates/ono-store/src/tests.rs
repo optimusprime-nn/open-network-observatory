@@ -3043,8 +3043,19 @@ fn links_between_switches_carry_their_ports_measured_rate() {
             .unwrap()
             .bytes_per_s
     };
+    // The line shows the rate the counters gave (bits in plus out, as
+    // bytes); the elapsed time is 10 s plus however long the write took.
+    let stored: i64 = Connection::open(s.path())
+        .unwrap()
+        .query_row(
+            "SELECT in_bps + out_bps FROM interfaces WHERE device_id = ?1",
+            [nexus1],
+            |r| r.get(0),
+        )
+        .unwrap();
     let measured = edge("NEXUS2");
-    assert!((399_000..=401_000).contains(&measured), "{measured}");
+    assert_eq!(measured, stored / 8);
+    assert!((300_000..=400_000).contains(&measured), "{measured}");
     // No counters for the other port: it keeps the traffic between the two.
     assert_eq!(edge("tv_switch"), 0);
 }
