@@ -788,8 +788,53 @@ fn snmp(
 
     // LLDP/CDP neighbors: high-confidence physical links.
     let mut uplinks: HashSet<&str> = HashSet::new();
-    for n in &s.neighbors {
+    // Some neighbours carry nothing to know them by: no chassis MAC, no
+    // management address, no name (NX-OS lists an OpenWrt lldpd that way,
+    // next to the same AP's CDP entry). Such a neighbour is whatever else is
+    // on that port, so neighbours that identify themselves go first.
+    let identified = |n: &&ono_core::inventory::NeighborFacts| {
+        n.remote_chassis_mac.is_some()
+            || n.remote_mgmt_ip.is_some()
+            || real_name(n.remote_name.as_deref()).is_some()
+    };
+    let mut ordered: Vec<&ono_core::inventory::NeighborFacts> =
+        s.neighbors.iter().filter(identified).collect();
+    ordered.extend(s.neighbors.iter().filter(|n| !identified(n)));
+    let mut on_port: HashMap<&str, i64> = HashMap::new();
+    for n in ordered {
         uplinks.insert(n.local_port.as_str());
+        if !identified(&n) {
+            if on_port.contains_key(n.local_port.as_str()) {
+                // Already drawn from this poll's other entry for the port.
+                continue;
+            }
+            let known: Option<i64> = tx
+                .query_row(
+                    "SELECT b_device FROM links WHERE a_device = ?1 AND a_port = ?2
+                        AND kind IN ('lldp', 'cdp') ORDER BY last_seen DESC, id DESC LIMIT 1",
+                    params![device, n.local_port],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(remote) = known {
+                touch(tx, remote, now)?;
+                link(
+                    tx,
+                    device,
+                    &n.local_port,
+                    remote,
+                    n.remote_port.as_deref().unwrap_or(""),
+                    match n.protocol {
+                        NeighborProtocol::Lldp => "lldp",
+                        NeighborProtocol::Cdp => "cdp",
+                    },
+                    "high",
+                    now,
+                )?;
+                on_port.insert(n.local_port.as_str(), remote);
+                continue;
+            }
+        }
         let mut remote = None;
         if let Some(m) = n.remote_chassis_mac {
             remote = device_by_mac(tx, m)?;
@@ -818,7 +863,7 @@ fn snmp(
                      VALUES (?1, ?1, ?2, ?3, ?4, ?4)",
                     params![
                         real_name(n.remote_name.as_deref()),
-                        n.remote_descr,
+                        real_name(n.remote_descr.as_deref()),
                         n.remote_mgmt_ip.map(|a| a.to_string()),
                         now
                     ],
@@ -858,7 +903,9 @@ fn snmp(
             "high",
             now,
         )?;
+        on_port.insert(n.local_port.as_str(), remote);
     }
+    forget_superseded_neighbours(tx, device)?;
 
     // Bridge FDB: place hosts on edge ports.
     let mut by_port: BTreeMap<&str, Vec<Mac>> = BTreeMap::new();
@@ -995,6 +1042,32 @@ fn hypervisor_port(
         link(tx, host, "", vm, "", "vm", "medium", now)?;
     }
     Ok(true)
+}
+
+/// Delete the devices that nameless LLDP/CDP entries left behind on this
+/// device's ports: nothing identifies them (no MAC, address or name, no
+/// user settings, not an SNMP agent) and every neighbour link they have is
+/// on a port where a newer neighbour link leads to another device.
+fn forget_superseded_neighbours(tx: &Transaction, device: i64) -> rusqlite::Result<()> {
+    tx.execute(
+        "DELETE FROM devices WHERE id IN (
+            SELECT d.id FROM devices d
+            WHERE d.snmp = 0 AND d.kind_locked = 0 AND d.label IS NULL AND d.sys_name IS NULL
+              AND d.hostname IS NULL AND d.notes IS NULL AND d.site IS NULL AND d.tags IS NULL
+              AND NOT EXISTS (SELECT 1 FROM macs WHERE device_id = d.id)
+              AND NOT EXISTS (SELECT 1 FROM addresses WHERE device_id = d.id)
+              AND NOT EXISTS (SELECT 1 FROM service_checks WHERE device_id = d.id)
+              AND NOT EXISTS (SELECT 1 FROM config_backups WHERE device_id = d.id)
+              AND EXISTS (SELECT 1 FROM links l WHERE l.b_device = d.id AND l.a_device = ?1
+                    AND l.kind IN ('lldp', 'cdp'))
+              AND NOT EXISTS (SELECT 1 FROM links l WHERE (l.a_device = d.id OR l.b_device = d.id)
+                    AND NOT (l.b_device = d.id AND l.kind IN ('lldp', 'cdp') AND EXISTS (
+                        SELECT 1 FROM links o WHERE o.a_device = l.a_device AND o.a_port = l.a_port
+                            AND o.kind IN ('lldp', 'cdp') AND o.b_device <> d.id
+                            AND o.last_seen > l.last_seen))))",
+        [device],
+    )?;
+    Ok(())
 }
 
 /// One event per newly seen device (capped), or a single summary for the
