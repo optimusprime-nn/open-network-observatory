@@ -57,8 +57,10 @@ service (dashboard at <http://127.0.0.1:8787>) and optionally opens UDP 2055 for
 exporters. Config and database live in `%ProgramData%\ONO`. Or unzip the portable build and run
 `ono.exe`; from an elevated prompt, `ono service install` sets up the service.
 
-**Linux / FreeBSD:** build from source (below) and run `ono serve`. FreeBSD packages and the
-OPNsense plugin are described in [docs/OPNSENSE_FREEBSD.md](docs/OPNSENSE_FREEBSD.md).
+**Linux:** the releases page has `ono-<version>-linux-x86_64.tar.gz`; the
+[user guide](docs/USER_GUIDE.md#linux) shows a systemd service for it. **FreeBSD and OPNsense:**
+`ono-<version>-freebsd14/15.pkg` and the `os-ono` plugin, see
+[docs/OPNSENSE_FREEBSD.md](docs/OPNSENSE_FREEBSD.md). Or build from source (below).
 
 ## Getting the most out of it
 
