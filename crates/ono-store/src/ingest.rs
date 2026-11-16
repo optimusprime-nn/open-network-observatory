@@ -747,7 +747,8 @@ fn snmp(
         "UPDATE devices SET snmp = 1, sys_name = COALESCE(?2, sys_name), sys_descr = COALESCE(?3, sys_descr),
             sys_object_id = COALESCE(?4, sys_object_id), location = COALESCE(?5, location),
             contact = COALESCE(?6, contact), uptime_s = COALESCE(?7, uptime_s),
-            vendor = COALESCE(?8, vendor), primary_ip = ?9
+            vendor = COALESCE(?8, vendor), primary_ip = ?9,
+            model = COALESCE(?10, model), serial = COALESCE(?11, serial), os = COALESCE(?12, os)
          WHERE id = ?1",
         params![
             device,
@@ -758,7 +759,10 @@ fn snmp(
             s.sys_contact,
             opt_i64(s.uptime_s),
             s.vendor,
-            ip.to_string()
+            ip.to_string(),
+            s.model,
+            s.serial,
+            s.os
         ],
     )?;
     set_kind(tx, device, s.kind, true)?;
@@ -1245,16 +1249,24 @@ pub(crate) fn interfaces(
     util_pct: u64,
 ) -> rusqlite::Result<()> {
     for i in ifaces {
-        // (in_octets, out_octets, updated_ms, oper_up)
-        type Previous = (Option<i64>, Option<i64>, i64, Option<bool>);
+        // (in_octets, out_octets, updated_ms, oper_up, in_errors, out_errors)
+        type Previous = (
+            Option<i64>,
+            Option<i64>,
+            i64,
+            Option<bool>,
+            Option<i64>,
+            Option<i64>,
+        );
         let prev: Option<Previous> = tx
             .query_row(
-                "SELECT in_octets, out_octets, updated_ms, oper_up FROM interfaces WHERE device_id = ?1 AND if_index = ?2",
+                "SELECT in_octets, out_octets, updated_ms, oper_up, in_errors, out_errors FROM interfaces
+                 WHERE device_id = ?1 AND if_index = ?2",
                 params![device, i.index],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
             )
             .optional()?;
-        if let Some((_, _, _, Some(was_up))) = prev
+        if let Some((_, _, _, Some(was_up), _, _)) = prev
             && let Some(up) = i.oper_up
             && was_up != up
             && crate::monitor::is_monitored(tx, device)?
@@ -1294,17 +1306,38 @@ pub(crate) fn interfaces(
             (new >= old && secs >= 1.0).then(|| (((new - old) as f64 * 8.0) / secs) as i64)
         };
         let (in_bps, out_bps) = match prev {
-            Some((pi, po, then, _)) => (rate(pi, i.in_octets, then), rate(po, i.out_octets, then)),
+            Some((pi, po, then, ..)) => (rate(pi, i.in_octets, then), rate(po, i.out_octets, then)),
             None => (None, None),
         };
+        // Errors per minute since the previous sample (in + out); a counter
+        // that went backwards (reset) gives none.
+        let errors_per_min = prev.and_then(|(_, _, then, _, pie, poe)| {
+            let mins = (now - then) as f64 / 60_000.0;
+            let delta = |old: Option<i64>, new: Option<u64>| -> Option<i64> {
+                let (old, new) = (old?, opt_i64(new)?);
+                (new >= old).then_some(new - old)
+            };
+            let d = match (delta(pie, i.in_errors), delta(poe, i.out_errors)) {
+                (None, None) => return None,
+                (a, b) => a.unwrap_or(0) + b.unwrap_or(0),
+            };
+            (mins >= 1.0 / 60.0).then(|| d as f64 / mins)
+        });
         tx.execute(
             "INSERT INTO interfaces(device_id, if_index, name, descr, alias, mac, speed_bps, oper_up,
-                in_octets, out_octets, in_bps, out_bps, updated_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+                in_octets, out_octets, in_bps, out_bps, updated_ms, admin_up, in_errors, out_errors,
+                errors_per_min, vlan, trunk, poe)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)
              ON CONFLICT(device_id, if_index) DO UPDATE SET name = excluded.name, descr = excluded.descr,
                 alias = excluded.alias, mac = excluded.mac, speed_bps = excluded.speed_bps,
                 oper_up = excluded.oper_up, in_octets = excluded.in_octets, out_octets = excluded.out_octets,
-                in_bps = excluded.in_bps, out_bps = excluded.out_bps, updated_ms = excluded.updated_ms",
+                in_bps = excluded.in_bps, out_bps = excluded.out_bps, updated_ms = excluded.updated_ms,
+                admin_up = COALESCE(excluded.admin_up, admin_up),
+                in_errors = excluded.in_errors, out_errors = excluded.out_errors,
+                errors_per_min = excluded.errors_per_min,
+                -- VLAN, trunk and PoE come from discovery, not counter polls.
+                vlan = COALESCE(excluded.vlan, vlan), trunk = COALESCE(excluded.trunk, trunk),
+                poe = COALESCE(excluded.poe, poe)",
             params![
                 device,
                 i.index,
@@ -1318,7 +1351,14 @@ pub(crate) fn interfaces(
                 opt_i64(i.out_octets),
                 in_bps,
                 out_bps,
-                now
+                now,
+                i.admin_up,
+                opt_i64(i.in_errors),
+                opt_i64(i.out_errors),
+                errors_per_min,
+                i.vlan,
+                i.trunk,
+                i.poe
             ],
         )?;
         check_utilization(

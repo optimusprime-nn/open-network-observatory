@@ -57,6 +57,16 @@ pub struct InterfaceRow {
     pub in_bps: Option<i64>,
     pub out_bps: Option<i64>,
     pub updated_ms: i64,
+    pub admin_up: Option<bool>,
+    pub in_errors: Option<i64>,
+    pub out_errors: Option<i64>,
+    /// In + out errors per minute over the last poll interval.
+    pub errors_per_min: Option<f64>,
+    /// Access VLAN, or a trunk's native VLAN.
+    pub vlan: Option<i64>,
+    pub trunk: Option<bool>,
+    /// PoE: on, off, searching, fault, test, other.
+    pub poe: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -132,6 +142,8 @@ pub struct DeviceDetail {
     pub kind_locked: bool,
     pub os: Option<String>,
     pub model: Option<String>,
+    /// Chassis serial number (ENTITY-MIB).
+    pub serial: Option<String>,
     pub addresses: Vec<AddressRow>,
     pub macs: Vec<String>,
     pub interfaces: Vec<InterfaceRow>,
@@ -472,8 +484,11 @@ impl Store {
             return Ok(None);
         };
         self.read(|c| {
-            let (os, model): (Option<String>, Option<String>) =
-                c.query_row("SELECT os, model FROM devices WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            let (os, model, serial): (Option<String>, Option<String>, Option<String>) = c.query_row(
+                "SELECT os, model, serial FROM devices WHERE id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?;
             let addresses = c
                 .prepare_cached(
                     "SELECT ip, mac, hostname, source, first_seen, last_seen FROM addresses
@@ -496,7 +511,8 @@ impl Store {
                 .collect::<rusqlite::Result<Vec<String>>>()?;
             let interfaces = c
                 .prepare_cached(
-                    "SELECT if_index, name, descr, alias, mac, speed_bps, oper_up, in_bps, out_bps, updated_ms
+                    "SELECT if_index, name, descr, alias, mac, speed_bps, oper_up, in_bps, out_bps, updated_ms,
+                        admin_up, in_errors, out_errors, errors_per_min, vlan, trunk, poe
                      FROM interfaces WHERE device_id = ?1 ORDER BY if_index",
                 )?
                 .query_map([id], |r| {
@@ -511,6 +527,13 @@ impl Store {
                         in_bps: r.get(7)?,
                         out_bps: r.get(8)?,
                         updated_ms: r.get(9)?,
+                        admin_up: r.get(10)?,
+                        in_errors: r.get(11)?,
+                        out_errors: r.get(12)?,
+                        errors_per_min: r.get(13)?,
+                        vlan: r.get(14)?,
+                        trunk: r.get(15)?,
+                        poe: r.get(16)?,
                     })
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -675,6 +698,7 @@ impl Store {
                 guests,
                 os,
                 model,
+                serial,
                 summary,
                 sys_descr,
                 sys_object_id,

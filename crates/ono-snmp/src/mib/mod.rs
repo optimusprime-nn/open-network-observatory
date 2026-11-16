@@ -805,8 +805,8 @@ const DOT1D_BASE_PORT_ENTRY: [u32; 10] = [1, 3, 6, 1, 2, 1, 17, 1, 4, 1];
 
 /// Forwarding database: Q-BRIDGE dot1qTpFdbTable preferred, BRIDGE-MIB
 /// dot1dTpFdbTable fallback. Entries with status invalid(2) or self(4), and
-/// entries with port 0 (port unknown), are skipped. Per-VLAN community
-/// indexing (Cisco `community@vlan`) is not implemented.
+/// entries with port 0 (port unknown), are skipped. Cisco IOS answers with VLAN
+/// 1 only; [`fdb_per_vlan`] reads the other VLANs.
 pub fn fdb(c: &Client) -> Result<Vec<FdbEntry>> {
     let port_if: BTreeMap<u32, u32> = table(c, &DOT1D_BASE_PORT_ENTRY, &[2])?
         .into_iter()
@@ -865,4 +865,267 @@ pub fn fdb(c: &Client) -> Result<Vec<FdbEntry>> {
         });
     }
     Ok(out.into_iter().collect())
+}
+
+// ------------------------------------------------------ Cisco per-VLAN FDB
+
+const VTP_VLAN_ENTRY: [u32; 13] = [1, 3, 6, 1, 4, 1, 9, 9, 46, 1, 3, 1, 1];
+/// Most VLANs a per-VLAN FDB read visits (each is a separate walk).
+const MAX_FDB_VLANS: usize = 256;
+
+/// The operational Ethernet VLANs of a Cisco switch (CISCO-VTP-MIB
+/// vtpVlanState = operational(1), vtpVlanType = ethernet(1)), without the
+/// FDDI/Token Ring defaults 1002-1005. Empty when the agent has no VTP MIB.
+pub fn cisco_vlans(c: &Client) -> Result<Vec<u16>> {
+    let mut out: BTreeSet<u16> = BTreeSet::new();
+    for (idx, row) in table(c, &VTP_VLAN_ENTRY, &[2, 3])? {
+        let [_, vlan] = idx.as_slice() else { continue };
+        let operational = int(row.get(&2)) == Some(1);
+        let ethernet = int(row.get(&3)).is_none_or(|t| t == 1);
+        if let Ok(v) = u16::try_from(*vlan)
+            && operational
+            && ethernet
+            && (1..=4094).contains(&v)
+            && !(1002..=1005).contains(&v)
+        {
+            out.insert(v);
+        }
+    }
+    Ok(out.into_iter().take(MAX_FDB_VLANS).collect())
+}
+
+/// BRIDGE-MIB forwarding entries of each VLAN, read through Cisco's per-VLAN
+/// views ([`Client::for_vlan`]): IOS answers the plain community with VLAN
+/// 1's table only. Bridge port numbers are mapped to ifIndex within each
+/// VLAN's own view. A VLAN that does not answer (no such instance, or a v3
+/// group without the `vlan-` context) is skipped.
+pub fn fdb_per_vlan(c: &Client, vlans: &[u16]) -> Vec<FdbEntry> {
+    let keep = |row: &BTreeMap<u32, Value>| !matches!(int(row.get(&3)), Some(2 | 4));
+    let mut out: BTreeSet<FdbEntry> = BTreeSet::new();
+    for &vlan in vlans.iter().take(MAX_FDB_VLANS) {
+        let Ok(vc) = c.for_vlan(vlan) else { continue };
+        let Ok(ports) = table(&vc, &DOT1D_BASE_PORT_ENTRY, &[2]) else {
+            continue;
+        };
+        let port_if: BTreeMap<u32, u32> = ports
+            .into_iter()
+            .filter_map(|(idx, row)| Some((single_index(&idx)?, u32v(row.get(&2))?)))
+            .collect();
+        let Ok(rows) = table(&vc, &DOT1D_TP_FDB_ENTRY, &[2, 3]) else {
+            continue;
+        };
+        for (idx, row) in rows {
+            let (Some(m), Some(port)) = (MacAddr::from_arcs(&idx), u32v(row.get(&2))) else {
+                continue;
+            };
+            if port == 0 || !keep(&row) {
+                continue;
+            }
+            out.insert(FdbEntry {
+                mac: m,
+                vlan: Some(vlan),
+                bridge_port: port,
+                if_index: port_if.get(&port).copied(),
+            });
+        }
+    }
+    out.into_iter().collect()
+}
+
+// --------------------------------------------------------- chassis (ENTITY)
+
+/// The device's chassis from ENTITY-MIB entPhysicalTable.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Chassis {
+    /// entPhysicalModelName, else entPhysicalDescr.
+    pub model: Option<String>,
+    /// entPhysicalSerialNum
+    pub serial: Option<String>,
+    /// entPhysicalSoftwareRev
+    pub software: Option<String>,
+    /// entPhysicalMfgName
+    pub manufacturer: Option<String>,
+}
+
+const ENT_PHYSICAL_ENTRY: [u32; 11] = [1, 3, 6, 1, 2, 1, 47, 1, 1, 1, 1];
+
+/// The first chassis (entPhysicalClass chassis(3)) the agent lists, a
+/// top-level one (contained in nothing) first; a stack lists its members as
+/// chassis and the lowest-numbered one is used. `None` without ENTITY-MIB.
+pub fn chassis(c: &Client) -> Result<Option<Chassis>> {
+    let rows = table(c, &ENT_PHYSICAL_ENTRY, &[2, 4, 5, 10, 11, 12, 13])?;
+    let mut found: Vec<(&Vec<u32>, &BTreeMap<u32, Value>)> = rows
+        .iter()
+        .filter(|(_, r)| int(r.get(&5)) == Some(3))
+        .collect();
+    found.sort_by_key(|(idx, r)| (int(r.get(&4)).unwrap_or(1) != 0, idx.to_vec()));
+    let Some((_, r)) = found.first() else {
+        return Ok(None);
+    };
+    let clean = |v: Option<&Value>| {
+        text(v)
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    };
+    Ok(Some(Chassis {
+        model: clean(r.get(&13)).or_else(|| clean(r.get(&2))),
+        serial: clean(r.get(&11)),
+        software: clean(r.get(&10)),
+        manufacturer: clean(r.get(&12)),
+    }))
+}
+
+/// Operating system and version from sysDescr (Cisco IOS, IOS XE, NX-OS,
+/// MikroTik RouterOS; the version from "Version x" or else the chassis
+/// software revision). "Cisco IOS 15.2(7)E4", "Cisco NX-OS 9.3(8)". `None`
+/// for other systems.
+pub fn os_name(sys_descr: Option<&str>, software: Option<&str>) -> Option<String> {
+    let d = sys_descr.unwrap_or("");
+    let upper = d.to_ascii_uppercase();
+    let family = if upper.contains("NX-OS") {
+        "Cisco NX-OS"
+    } else if upper.contains("IOSXE") || upper.contains("IOS-XE") || upper.contains("IOS XE") {
+        "Cisco IOS XE"
+    } else if upper.contains("CISCO IOS") {
+        "Cisco IOS"
+    } else if upper.starts_with("ROUTEROS") {
+        "RouterOS"
+    } else {
+        return None;
+    };
+    let version = d
+        .find("Version ")
+        .map(|i| {
+            d[i + "Version ".len()..]
+                .chars()
+                .take_while(|c| !c.is_whitespace() && *c != ',')
+                .collect::<String>()
+        })
+        .filter(|v| !v.is_empty())
+        .or_else(|| software.map(str::to_string));
+    Some(match version {
+        Some(v) => format!("{family} {v}"),
+        None => family.to_string(),
+    })
+}
+
+// -------------------------------------------------------- port VLAN and PoE
+
+/// Per-port details a switch reports outside IF-MIB.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PortDetail {
+    /// Untagged VLAN: the access VLAN (Cisco vmVlan, else Q-BRIDGE
+    /// dot1qPvid), or a trunk's native VLAN.
+    pub vlan: Option<u16>,
+    /// Whether the port is trunking (Cisco vlanTrunkPortDynamicStatus).
+    pub trunk: Option<bool>,
+    /// POWER-ETHERNET-MIB detection status: "on" (delivering power), "off"
+    /// (disabled), "searching", "fault", "test" or "other".
+    pub poe: Option<&'static str>,
+}
+
+const CISCO_VM_MEMBERSHIP_ENTRY: [u32; 13] = [1, 3, 6, 1, 4, 1, 9, 9, 68, 1, 2, 2, 1];
+const CISCO_TRUNK_ENTRY: [u32; 13] = [1, 3, 6, 1, 4, 1, 9, 9, 46, 1, 6, 1, 1];
+const DOT1Q_PORT_VLAN_ENTRY: [u32; 12] = [1, 3, 6, 1, 2, 1, 17, 7, 1, 4, 5, 1];
+const PETH_PSE_PORT_ENTRY: [u32; 10] = [1, 3, 6, 1, 2, 1, 105, 1, 1, 1];
+
+fn vlan_id(v: Option<&Value>) -> Option<u16> {
+    u32v(v)
+        .and_then(|v| u16::try_from(v).ok())
+        .filter(|v| (1..=4094).contains(v))
+}
+
+/// The numbers in an interface name: "Gi1/0/5" -> [1, 0, 5].
+fn name_numbers(name: &str) -> Vec<u32> {
+    name.split(|c: char| !c.is_ascii_digit())
+        .filter_map(|s| s.parse().ok())
+        .collect()
+}
+
+/// The interface a POWER-ETHERNET-MIB (group, port) is: the one whose name
+/// ends in that port number and starts with the group (stack member or
+/// module), "Gi2/0/5" for (2, 5), or "Gi0/5" / "Fa0/5" for (1, 5) on a
+/// non-modular switch. Only an unambiguous match counts.
+pub fn poe_port_if(group: u32, port: u32, names: &BTreeMap<u32, String>) -> Option<u32> {
+    let matches: Vec<u32> = names
+        .iter()
+        .filter(|(_, n)| {
+            let nums = name_numbers(n);
+            match nums.as_slice() {
+                [first, .., last] if *last == port => {
+                    *first == group || (group == 1 && *first == 0 && nums.len() == 2)
+                }
+                _ => false,
+            }
+        })
+        .map(|(i, _)| *i)
+        .collect();
+    match matches.as_slice() {
+        [one] => Some(*one),
+        _ => None,
+    }
+}
+
+/// VLAN, trunk and PoE details by ifIndex. `names` are the interface names
+/// (ifName) by ifIndex, used to place PoE ports.
+pub fn port_details(
+    c: &Client,
+    names: &BTreeMap<u32, String>,
+) -> Result<BTreeMap<u32, PortDetail>> {
+    let mut out: BTreeMap<u32, PortDetail> = BTreeMap::new();
+    // Cisco access VLAN (vmVlan) by ifIndex.
+    for (idx, row) in table(c, &CISCO_VM_MEMBERSHIP_ENTRY, &[2])? {
+        if let (Some(i), Some(v)) = (single_index(&idx), vlan_id(row.get(&2))) {
+            out.entry(i).or_default().vlan = Some(v);
+        }
+    }
+    // Cisco trunks: native VLAN (5) and dynamic status (14).
+    for (idx, row) in table(c, &CISCO_TRUNK_ENTRY, &[5, 14])? {
+        let Some(i) = single_index(&idx) else {
+            continue;
+        };
+        match int(row.get(&14)) {
+            Some(1) => {
+                let e = out.entry(i).or_default();
+                e.trunk = Some(true);
+                e.vlan = vlan_id(row.get(&5)).or(e.vlan);
+            }
+            Some(2) => out.entry(i).or_default().trunk = Some(false),
+            _ => {}
+        }
+    }
+    // Q-BRIDGE PVID by bridge port, for switches without the Cisco MIBs.
+    if out.is_empty() {
+        let port_if: BTreeMap<u32, u32> = table(c, &DOT1D_BASE_PORT_ENTRY, &[2])?
+            .into_iter()
+            .filter_map(|(idx, row)| Some((single_index(&idx)?, u32v(row.get(&2))?)))
+            .collect();
+        for (idx, row) in table(c, &DOT1Q_PORT_VLAN_ENTRY, &[1])? {
+            if let Some(port) = single_index(&idx)
+                && let Some(&i) = port_if.get(&port)
+                && let Some(v) = vlan_id(row.get(&1))
+            {
+                out.entry(i).or_default().vlan = Some(v);
+            }
+        }
+    }
+    // PoE detection status by (group, port).
+    for (idx, row) in table(c, &PETH_PSE_PORT_ENTRY, &[6])? {
+        let [group, port] = idx.as_slice() else {
+            continue;
+        };
+        let status = match int(row.get(&6)) {
+            Some(1) => "off",
+            Some(2) => "searching",
+            Some(3) => "on",
+            Some(4) => "fault",
+            Some(5) => "test",
+            Some(_) => "other",
+            None => continue,
+        };
+        if let Some(i) = poe_port_if(*group, *port, names) {
+            out.entry(i).or_default().poe = Some(status);
+        }
+    }
+    Ok(out)
 }

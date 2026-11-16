@@ -43,6 +43,9 @@ pub struct AgentConfig {
     pub too_big_above: Option<i32>,
     /// Agent's engine time starts here (to force notInTimeWindow).
     pub time_offset: u32,
+    /// Per-VLAN views (Cisco): community `community@N` or v3 context
+    /// `vlan-N` answer from `contexts["N"]`.
+    pub contexts: BTreeMap<String, BTreeMap<Oid, Value>>,
 }
 
 impl AgentConfig {
@@ -58,6 +61,7 @@ impl AgentConfig {
             broken_next: false,
             too_big_above: None,
             time_offset: 1000,
+            contexts: BTreeMap::new(),
         }
     }
 }
@@ -164,10 +168,18 @@ fn handle(st: &mut State, buf: &[u8]) -> Option<(Vec<u8>, Option<Vec<u8>>)> {
     match pdu::peek_version(buf).ok()? {
         version::V1 | version::V2C => {
             let m = decode_community(buf).ok()?;
-            if m.community != st.cfg.community.as_bytes() {
-                return None; // real agents stay silent on a bad community
-            }
-            let resp = serve(&st.cfg, &m.pdu, m.version == version::V1);
+            let data = if m.community == st.cfg.community.as_bytes() {
+                &st.cfg.data
+            } else {
+                // `community@N`: VLAN N's view; anything else is a bad
+                // community, and real agents stay silent on those.
+                let text = std::str::from_utf8(&m.community).ok()?;
+                let vlan = text
+                    .strip_prefix(st.cfg.community.as_str())?
+                    .strip_prefix('@')?;
+                st.cfg.contexts.get(vlan)?
+            };
+            let resp = serve(&st.cfg, data, &m.pdu, m.version == version::V1);
             let mut stray = resp.clone();
             stray.request_id = stray.request_id.wrapping_add(1);
             stray.varbinds = vec![];
@@ -247,7 +259,12 @@ fn handle_v3(st: &mut State, buf: &[u8]) -> Option<Vec<u8>> {
             return report(st, m.msg_id, 2, &auth_only, &m.usm.user);
         }
     }
-    let resp = serve(&st.cfg, &opened.scoped.pdu, false);
+    let data = std::str::from_utf8(&opened.scoped.context_name)
+        .ok()
+        .and_then(|c| c.strip_prefix("vlan-"))
+        .and_then(|v| st.cfg.contexts.get(v))
+        .unwrap_or(&st.cfg.data);
+    let resp = serve(&st.cfg, data, &opened.scoped.pdu, false);
     let scoped = ScopedPdu {
         context_engine_id: st.cfg.engine_id.clone(),
         context_name: opened.scoped.context_name,
@@ -269,7 +286,7 @@ fn next_after<'a>(data: &'a BTreeMap<Oid, Value>, oid: &Oid) -> Option<(&'a Oid,
         .next()
 }
 
-fn serve(cfg: &AgentConfig, req: &Pdu, v1: bool) -> Pdu {
+fn serve(cfg: &AgentConfig, data: &BTreeMap<Oid, Value>, req: &Pdu, v1: bool) -> Pdu {
     let mut resp = Pdu {
         kind: PduType::Response,
         request_id: req.request_id,
@@ -287,12 +304,12 @@ fn serve(cfg: &AgentConfig, req: &Pdu, v1: bool) -> Pdu {
         if cfg.broken_next {
             return Some(("1.3.6.1.2.1.1.1.0".parse().ok()?, Value::Integer(1)));
         }
-        next_after(&cfg.data, o).map(|(a, b)| (a.clone(), b.clone()))
+        next_after(data, o).map(|(a, b)| (a.clone(), b.clone()))
     };
     match req.kind {
         PduType::GetRequest => {
             for (i, (o, _)) in req.varbinds.iter().enumerate() {
-                match cfg.data.get(o) {
+                match data.get(o) {
                     Some(v) => resp.varbinds.push((o.clone(), v.clone())),
                     None if v1 => return fail(resp, 2, i),
                     None => resp.varbinds.push((o.clone(), Value::NoSuchObject)),

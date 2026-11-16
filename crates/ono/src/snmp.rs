@@ -7,7 +7,7 @@ use ono_core::inventory::{
 };
 use ono_snmp::{AuthProtocol, Client, ClientConfig, Credentials, PrivProtocol, mib};
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     net::{IpAddr, SocketAddr},
     time::Duration,
 };
@@ -125,6 +125,10 @@ fn interface_facts(raw: Vec<mib::Interface>) -> Vec<InterfaceFacts> {
             oper_up: i.oper_up,
             in_octets: i.in_octets,
             out_octets: i.out_octets,
+            admin_up: i.admin_up,
+            in_errors: i.in_errors.map(u64::from),
+            out_errors: i.out_errors.map(u64::from),
+            ..Default::default()
         })
         .collect()
 }
@@ -142,7 +146,17 @@ pub fn probe_at(agent: SocketAddr, cfg: &Snmp) -> Option<SnmpFacts> {
     let (client, sys) = ono_snmp::probe(agent, &creds, client_config(cfg))?;
     let raw_ifaces = mib::interfaces(&client).unwrap_or_default();
     let radio_ports = radio_ports(&raw_ifaces);
-    let ifaces = interface_facts(raw_ifaces);
+    let mut ifaces = interface_facts(raw_ifaces);
+    // Access/trunk VLAN and PoE per port (Cisco MIBs, Q-BRIDGE, POWER-ETHERNET).
+    let names: BTreeMap<u32, String> = ifaces.iter().map(|i| (i.index, i.name.clone())).collect();
+    let details = mib::port_details(&client, &names).unwrap_or_default();
+    for i in &mut ifaces {
+        if let Some(d) = details.get(&i.index) {
+            i.vlan = d.vlan;
+            i.trunk = d.trunk;
+            i.poe = d.poe.map(str::to_string);
+        }
+    }
     let if_name: HashMap<u32, String> = ifaces.iter().map(|i| (i.index, i.name.clone())).collect();
     let port_name = |idx: Option<u32>, fallback: String| {
         idx.and_then(|i| if_name.get(&i).cloned())
@@ -191,8 +205,24 @@ pub fn probe_at(agent: SocketAddr, cfg: &Snmp) -> Option<SnmpFacts> {
                 remote_kind: kind_from_caps(&n.capabilities),
             }),
     );
-    let fdb: Vec<FdbFacts> = mib::fdb(&client)
-        .unwrap_or_default()
+    let mut raw_fdb = mib::fdb(&client).unwrap_or_default();
+    // Cisco IOS shows only VLAN 1's BRIDGE-MIB table to the plain community:
+    // read every other VLAN through its own view (community@vlan, or the v3
+    // vlan-N context). Q-BRIDGE agents already list every VLAN.
+    if raw_fdb.iter().all(|e| e.vlan.is_none()) {
+        let vlans: Vec<u16> = mib::cisco_vlans(&client)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|&v| v != 1)
+            .collect();
+        if !vlans.is_empty() {
+            for e in &mut raw_fdb {
+                e.vlan = Some(1);
+            }
+            raw_fdb.extend(mib::fdb_per_vlan(&client, &vlans));
+        }
+    }
+    let fdb: Vec<FdbFacts> = raw_fdb
         .into_iter()
         .map(|e| FdbFacts {
             mac: Mac(e.mac.0),
@@ -200,6 +230,8 @@ pub fn probe_at(agent: SocketAddr, cfg: &Snmp) -> Option<SnmpFacts> {
             vlan: e.vlan,
         })
         .collect();
+    let chassis = mib::chassis(&client).ok().flatten().unwrap_or_default();
+    let os = mib::os_name(sys.descr.as_deref(), chassis.software.as_deref());
     let hints = mib::classify_hints(&client).unwrap_or_default();
     Some(SnmpFacts {
         vendor: sys.vendor().map(str::to_string),
@@ -216,6 +248,9 @@ pub fn probe_at(agent: SocketAddr, cfg: &Snmp) -> Option<SnmpFacts> {
         arp,
         addresses,
         radio_ports,
+        model: chassis.model,
+        serial: chassis.serial,
+        os,
     })
 }
 
