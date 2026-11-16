@@ -290,6 +290,7 @@ mod tests {
             federation: crate::federation::SharedStatus::default(),
             proxmox: Default::default(),
             proxmox_trigger: crate::proxmox::Trigger::detached(),
+            geo: Default::default(),
             flow_queries: Default::default(),
             negotiate: Default::default(),
         });
