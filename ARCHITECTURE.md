@@ -55,7 +55,7 @@ address — unless the stored MAC for that address differs (reassignment, record
 administered) and that do not answer SNMP are merged into the oldest of them when they share a DNS
 name, or when one took over an address the other held within the last day (`merge.rs`): phones
 that pick a random MAC per network or now and then stay one device. Factory MACs are never merged
-this way. LLDP and CDP entries for one switch port (one of each) are one cable to one
+this way. When an address moves to another device the old one stops naming it as its primary address (it is shown by another address it holds, or its MAC), and a device that was only that address (no MAC, name, SNMP or user settings) is folded into the new holder. LLDP and CDP entries for one switch port (one of each) are one cable to one
 device and share what each knows (NX-OS gives a Linux lldpd's LLDP entry an address but no name,
 and its CDP entry the name but no address); a neighbour's name is kept on the device it resolves to
 and devices made earlier from that name alone are folded in. A Linux neighbour advertising Bridge

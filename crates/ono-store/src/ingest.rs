@@ -547,6 +547,9 @@ pub(crate) fn attach_address(
             params![ip_s, old_dev, old_mac, first, last],
         )?;
         tx.execute("DELETE FROM addresses WHERE ip = ?1", [&ip_s])?;
+        // The old holder no longer has the address: it must not go on
+        // showing it as its own (three devices named after one address).
+        crate::merge::repoint_primary_ip(tx, *old_dev)?;
     }
     tx.execute(
         "INSERT INTO addresses(ip, device_id, family, mac, hostname, source, first_seen, last_seen)
@@ -713,6 +716,7 @@ fn discovery(
     }
     // Before reporting new devices: a phone's new random MAC is not one.
     crate::merge::merge_randomized_duplicates(tx)?;
+    crate::merge::fold_address_shells(tx)?;
     new_device_events(tx, devices_before, max_id_before, now_ms())?;
     if let Some(r) = run {
         tx.execute(
