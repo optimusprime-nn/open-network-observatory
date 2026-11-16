@@ -107,10 +107,24 @@ fn uptime_to_ms(flow: &Flow, at: Option<u32>) -> Option<i64> {
     Some(export_ms - i64::from(ago))
 }
 
-/// Lower port is usually the service side of a conversation.
 fn service_port(f: &Flow) -> i64 {
-    match (f.src_port, f.dst_port) {
-        (Some(a), Some(b)) => i64::from(a.min(b)),
+    pick_service_port(f.protocol, f.src_port, f.dst_port)
+}
+
+/// The service side of a conversation: the port of a known service when
+/// exactly one of the two is one (a BitTorrent peer may connect from port
+/// 1919 to a server on 51413), otherwise the lower port, since clients
+/// usually use high ephemeral ports. -1 when the flow has no ports.
+pub(crate) fn pick_service_port(protocol: Option<u8>, src: Option<u16>, dst: Option<u16>) -> i64 {
+    match (src, dst) {
+        (Some(a), Some(b)) => {
+            let known = |p: u16| ono_core::apps::classify(protocol, Some(p)).is_some();
+            match (known(a), known(b)) {
+                (true, false) => i64::from(a),
+                (false, true) => i64::from(b),
+                _ => i64::from(a.min(b)),
+            }
+        }
         (Some(a), None) | (None, Some(a)) => i64::from(a),
         (None, None) => -1,
     }
