@@ -3577,3 +3577,58 @@ fn a_guest_the_api_placed_stays_on_its_host() {
     assert!(vm_links(&s, vm).is_empty());
     assert!(s.device(vm, 3_600_000).unwrap().unwrap().guest.is_none());
 }
+
+fn primary_ip(s: &Store, id: i64) -> Option<String> {
+    s.read(|c| {
+        c.query_row("SELECT primary_ip FROM devices WHERE id = ?1", [id], |r| {
+            r.get(0)
+        })
+    })
+    .unwrap()
+}
+
+#[test]
+fn a_device_that_lost_its_address_stops_showing_it() {
+    let (_d, s) = open();
+    s.record_discovery(vec![obs("10.0.17.132", Some("00:11:22:00:17:01"))], None);
+    s.flush();
+    let old = device_with_mac(&s, "00:11:22:00:17:01").unwrap();
+    // Another machine (another factory MAC) gets the address.
+    s.record_discovery(vec![obs("10.0.17.132", Some("00:11:22:00:17:02"))], None);
+    s.flush();
+    let new = device_with_mac(&s, "00:11:22:00:17:02").unwrap();
+    assert_ne!(old, new);
+    assert_eq!(primary_ip(&s, new).as_deref(), Some("10.0.17.132"));
+    assert_eq!(
+        primary_ip(&s, old),
+        None,
+        "shown by its MAC, not the address it lost"
+    );
+    let named: Vec<_> = s
+        .devices("", 10_000, 0, 3_600_000)
+        .unwrap()
+        .into_iter()
+        .filter(|d| d.ip.as_deref() == Some("10.0.17.132"))
+        .collect();
+    assert_eq!(named.len(), 1);
+}
+
+#[test]
+fn an_empty_copy_of_an_address_is_folded_into_its_holder() {
+    let (_d, s) = open();
+    // A device that is only an address, left from before that address moved
+    // (as LLDP neighbours known only by their management address were).
+    s.send(Job::Test(Box::new(|c| {
+        c.execute(
+            "INSERT INTO devices(primary_ip, first_seen, last_seen) VALUES ('10.0.17.133', 1, 1)",
+            [],
+        )?;
+        Ok(())
+    })));
+    s.record_discovery(vec![obs("10.0.17.133", Some("00:11:22:00:17:03"))], None);
+    s.flush();
+    let holder = device_with_mac(&s, "00:11:22:00:17:03").unwrap();
+    let all = s.devices("", 10_000, 0, 3_600_000).unwrap();
+    assert_eq!(all.len(), 1, "{all:?}");
+    assert_eq!(all[0].id, holder);
+}
