@@ -537,6 +537,21 @@ CREATE TABLE host_bridges(
 );
 "#,
     ),
+    (
+        15,
+        r#"
+-- Chassis serial number (ENTITY-MIB), and per-port admin state, error
+-- counters with their rate, VLAN, trunk and PoE status.
+ALTER TABLE devices ADD COLUMN serial TEXT;
+ALTER TABLE interfaces ADD COLUMN admin_up INTEGER;
+ALTER TABLE interfaces ADD COLUMN in_errors INTEGER;
+ALTER TABLE interfaces ADD COLUMN out_errors INTEGER;
+ALTER TABLE interfaces ADD COLUMN errors_per_min REAL;
+ALTER TABLE interfaces ADD COLUMN vlan INTEGER;
+ALTER TABLE interfaces ADD COLUMN trunk INTEGER;
+ALTER TABLE interfaces ADD COLUMN poe TEXT;
+"#,
+    ),
 ];
 
 /// FNV-1a: stable across Rust versions, enough to detect edits.

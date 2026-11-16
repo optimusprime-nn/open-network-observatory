@@ -672,6 +672,11 @@ function deviceBody(d, { full = false } = {}) {
     } catch (e) { toast(e.message); }
   };
   const ifaces = d.interfaces || [];
+  // Switch columns only when the device reports them.
+  const hasVlan = ifaces.some((i) => i.vlan != null || i.trunk), hasPoe = ifaces.some((i) => i.poe), hasErr = ifaces.some((i) => i.in_errors != null || i.out_errors != null);
+  const errCell = (i) => { const n = (i.in_errors || 0) + (i.out_errors || 0); const r = i.errors_per_min; return h('td', { class: 'num', style: r > 0 ? { color: 'var(--bad)' } : {}, title: `in ${num(i.in_errors || 0)} · out ${num(i.out_errors || 0)} since the counters started` }, r > 0 ? `${r < 10 ? r.toFixed(1) : Math.round(r)}/min` : num(n)); };
+  const vlanCell = (i) => h('td', {}, i.trunk ? h('span', { title: 'Trunk; native VLAN shown' }, 'trunk', i.vlan ? h('span', { class: 'muted' }, ' · ' + i.vlan) : '') : (i.vlan ?? ''));
+  const poeCell = (i) => h('td', { style: i.poe === 'fault' ? { color: 'var(--bad)' } : {} }, i.poe ? ({ on: '⚡ on', off: 'off', searching: 'searching', fault: 'fault', test: 'test', other: 'other' })[i.poe] || i.poe : '');
   function removeButton() {
     return h('button', { class: 'danger', title: 'Remove this device from ONO. If it is still on the network, the next discovery run finds it again, from scratch.', onclick: async () => {
       if (!confirm(`Remove ${d.name}? If it is still on the network, the next discovery run finds it again.`)) return;
@@ -689,6 +694,7 @@ function deviceBody(d, { full = false } = {}) {
       h('dt', {}, 'MAC'), h('dd', { class: 'mono' }, (d.macs || []).slice(0, 4).join(', ') || d.mac || '–'),
       d.hostname && [h('dt', {}, 'Name'), h('dd', {}, d.hostname)],
       d.model && [h('dt', {}, 'Model'), h('dd', {}, d.model)],
+      d.serial && [h('dt', {}, 'Serial number'), h('dd', { class: 'mono' }, d.serial)],
       d.os && [h('dt', {}, 'OS'), h('dd', {}, d.os)],
       d.sys_name && [h('dt', {}, 'System name'), h('dd', {}, d.sys_name)],
       d.sys_descr && [h('dt', {}, 'Description'), h('dd', {}, d.sys_descr)],
@@ -717,10 +723,12 @@ function deviceBody(d, { full = false } = {}) {
       h('td', {}, n.local_port || '–'), h('td', {}, kindPill(n.kind)), h('td', {}, n.name, n.remote_port ? h('span', { class: 'muted' }, ' · ' + n.remote_port) : ''),
       h('td', { class: 'muted' }, n.link)))))],
     d.top_peers?.length > 0 && [h('h3', {}, 'Talks most with (1h)'), topTable(d.top_peers, { columns: [{ title: 'Peer', get: (r) => endpoint(r.key, r.label) }], onclick: (r) => r.device_id && showDevice(r.device_id) })],
-    ifaces.length > 0 && [h('h3', {}, `Interfaces (${ifaces.length})`), h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Name'), h('th', {}, ''), h('th', { class: 'num' }, 'Speed'), h('th', { class: 'num' }, 'In'), h('th', { class: 'num' }, 'Out'))),
+    ifaces.length > 0 && [h('h3', {}, `Interfaces (${ifaces.length})`), h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Name'), h('th', {}, ''), h('th', { class: 'num' }, 'Speed'), h('th', { class: 'num' }, 'In'), h('th', { class: 'num' }, 'Out'),
+        hasVlan && h('th', {}, 'VLAN'), hasPoe && h('th', {}, 'PoE'), hasErr && h('th', { class: 'num' }, 'Errors'))),
       h('tbody', {}, ifaces.slice(0, full ? 1000 : 40).map((i) => h('tr', {}, h('td', {}, i.name || i.descr, i.alias ? h('div', { class: 'muted' }, i.alias) : ''),
-        h('td', {}, i.oper_up == null ? '' : statusDot(i.oper_up ? 'up' : 'down')), h('td', { class: 'num' }, i.speed_bps ? rate(i.speed_bps) : '–'),
-        h('td', { class: 'num' }, rate(i.in_bps)), h('td', { class: 'num' }, rate(i.out_bps))))))],
+        h('td', { title: i.admin_up === false ? 'shut down' : '' }, i.admin_up === false ? h('span', { class: 'muted' }, 'off') : i.oper_up == null ? '' : statusDot(i.oper_up ? 'up' : 'down')), h('td', { class: 'num' }, i.speed_bps ? rate(i.speed_bps) : '–'),
+        h('td', { class: 'num' }, rate(i.in_bps)), h('td', { class: 'num' }, rate(i.out_bps)),
+        hasVlan && vlanCell(i), hasPoe && poeCell(i), hasErr && errCell(i)))))],
     h('h3', {}, 'Monitoring'), monitorBox(d),
     h('h3', {}, 'Service checks'), deviceChecks(d),
     h('h3', {}, 'Configuration backups'), deviceBackups(d),

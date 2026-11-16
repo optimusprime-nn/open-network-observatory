@@ -69,6 +69,7 @@ pub const PRESETS: &[Preset] = &[
             "!Command: show running-config*",
             "!Running configuration last done at*",
             "!Time:*",
+            "!No configuration change since last restart*",
         ],
         setup: &["terminal length 0"],
         shell: false,

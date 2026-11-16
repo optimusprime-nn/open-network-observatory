@@ -146,6 +146,17 @@ pub struct InterfaceFacts {
     pub oper_up: Option<bool>,
     pub in_octets: Option<u64>,
     pub out_octets: Option<u64>,
+    pub admin_up: Option<bool>,
+    /// ifInErrors / ifOutErrors (counters).
+    pub in_errors: Option<u64>,
+    pub out_errors: Option<u64>,
+    /// The port's untagged VLAN: the access VLAN, or a trunk's native VLAN.
+    pub vlan: Option<u16>,
+    /// Whether the port is a trunk (carries tagged VLANs).
+    pub trunk: Option<bool>,
+    /// Power over Ethernet: "on" (delivering), "off", "searching", "fault",
+    /// "test" or "other"; `None` when the port has no PoE.
+    pub poe: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -196,6 +207,11 @@ pub struct SnmpFacts {
     /// Wi-Fi radios, whatever they are called (RouterOS lets users rename
     /// them; Linux reports its radios as Ethernet, so names still count).
     pub radio_ports: Vec<String>,
+    /// From ENTITY-MIB (the chassis) and sysDescr: model, serial number and
+    /// operating system with version ("Cisco IOS 15.2(7)E4").
+    pub model: Option<String>,
+    pub serial: Option<String>,
+    pub os: Option<String>,
 }
 
 /// How an observation was obtained.
