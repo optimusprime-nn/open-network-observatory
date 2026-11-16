@@ -22,9 +22,12 @@ the last 15 minutes up to the last 30 days; the page refreshes every minute.
 ## How applications are named
 
 Flow records carry addresses, ports and counters, not payload. ONO names
-an application from the IP protocol and the flow's service port (the lower
-of its two ports): TCP 993 is IMAPS, UDP 51820 is WireGuard, TCP 443 is TLS.
-So:
+an application from the IP protocol and the flow's service port: TCP 993 is
+IMAPS, UDP 51820 is WireGuard, TCP 443 is TLS. The service port is the one of
+the flow's two ports that names a known service (so a torrent peer connecting
+from port 1919 to your server on 51413 counts as BitTorrent), and the lower
+port when neither or both do (clients usually use high ports). This is
+decided as traffic is stored, so a change applies to new traffic. So:
 
 - Encrypted traffic shows as what its port says (TLS, QUIC), not the
   website or app inside it.
