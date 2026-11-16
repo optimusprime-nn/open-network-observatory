@@ -200,3 +200,52 @@ pub(crate) fn merge_into(tx: &Transaction, keep: i64, donor: i64) -> rusqlite::R
     tx.execute("DELETE FROM links WHERE a_device = b_device", [])?;
     Ok(())
 }
+
+/// Point a device's primary address at one it still holds (IPv4 first, then
+/// the most recently seen), or clear it. Called when an address moves to
+/// another device: the old holder must not keep showing it as its own.
+pub(crate) fn repoint_primary_ip(tx: &Transaction, device: i64) -> rusqlite::Result<()> {
+    tx.execute(
+        "UPDATE devices SET primary_ip = (SELECT a.ip FROM addresses a WHERE a.device_id = devices.id
+                ORDER BY a.family, a.last_seen DESC LIMIT 1)
+         WHERE id = ?1 AND (primary_ip IS NULL OR NOT EXISTS
+            (SELECT 1 FROM addresses a WHERE a.ip = devices.primary_ip AND a.device_id = devices.id))",
+        [device],
+    )?;
+    Ok(())
+}
+
+/// Devices left behind when their only address moved on, with nothing else
+/// to them: no MAC, no address, no name, no SNMP, nothing the user set. They
+/// were only ever that address (an LLDP neighbour known by its management
+/// address, an imported row), so they are folded into the device that holds
+/// it now. Then every device still naming an address it lost gets one it
+/// holds, or none (it is then shown by its MAC). Returns how many devices
+/// were folded away.
+pub(crate) fn fold_address_shells(tx: &Transaction) -> rusqlite::Result<usize> {
+    let pairs: Vec<(i64, i64)> = tx
+        .prepare_cached(
+            "SELECT a.device_id, d.id FROM devices d JOIN addresses a ON a.ip = d.primary_ip
+             WHERE a.device_id IS NOT NULL AND a.device_id <> d.id
+                AND d.snmp = 0 AND d.kind_locked = 0
+                AND d.label IS NULL AND d.notes IS NULL AND d.site IS NULL AND d.tags IS NULL
+                AND d.sys_name IS NULL AND d.hostname IS NULL
+                AND NOT EXISTS (SELECT 1 FROM macs m WHERE m.device_id = d.id)
+                AND NOT EXISTS (SELECT 1 FROM addresses x WHERE x.device_id = d.id)
+                AND NOT EXISTS (SELECT 1 FROM guests g WHERE g.device_id = d.id)
+             ORDER BY d.id",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for &(keep, shell) in &pairs {
+        merge_into(tx, keep, shell)?;
+    }
+    tx.execute(
+        "UPDATE devices SET primary_ip = (SELECT a.ip FROM addresses a WHERE a.device_id = devices.id
+                ORDER BY a.family, a.last_seen DESC LIMIT 1)
+         WHERE primary_ip IS NOT NULL AND NOT EXISTS
+            (SELECT 1 FROM addresses a WHERE a.ip = devices.primary_ip AND a.device_id = devices.id)",
+        [],
+    )?;
+    Ok(pairs.len())
+}
