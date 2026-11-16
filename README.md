@@ -5,6 +5,9 @@ live map, with the traffic flowing across it. One Rust binary does discovery, Ne
 collection, storage and the dashboard. It runs on Windows (as a service), Linux and
 FreeBSD, with an OPNsense plugin in progress.
 
+**New here? Read the [user guide](docs/USER_GUIDE.md)**: installing, a first scan, getting a good map,
+traffic, alerts, importing devices and troubleshooting, in plain language.
+
 ```text
 ono            # start everything with defaults and open http://127.0.0.1:8787
 ono demo       # explore the dashboard with an invented network (nothing is scanned)
@@ -41,7 +44,7 @@ Only scan networks you administer.
 | **API** | JSON REST API, optional bearer token | [docs/API.md](docs/API.md) |
 | **Storage** | SQLite (WAL), single batched writer, retention and size budget, checksummed migrations | [docs/STORAGE.md](docs/STORAGE.md) |
 | **Windows** | Service install/uninstall/start/stop, Inno Setup installer with firewall rule, portable zip | Installer built in CI; see [packaging/windows](packaging/windows) |
-| **FreeBSD / OPNsense** | rc.d service, pkg build, OPNsense MVC plugin | Built in CI on FreeBSD; **not yet tested on an appliance** — [docs/OPNSENSE_FREEBSD.md](docs/OPNSENSE_FREEBSD.md) |
+| **FreeBSD / OPNsense** | rc.d service, pkg build, OPNsense MVC plugin | Built in CI on FreeBSD; field-tested on one OPNsense firewall (FreeBSD 15.1) — [docs/OPNSENSE_FREEBSD.md](docs/OPNSENSE_FREEBSD.md) |
 
 Not yet: active IPv6 probing of whole /64 prefixes (too large to sweep; hosts there are found through neighbor tables), Windows sign-in when ONO runs on Linux or FreeBSD. Measured capacity on one machine is in
 [docs/BENCHMARKS.md](docs/BENCHMARKS.md); [docs/VERIFICATION.md](docs/VERIFICATION.md) lists what has
@@ -54,8 +57,10 @@ service (dashboard at <http://127.0.0.1:8787>) and optionally opens UDP 2055 for
 exporters. Config and database live in `%ProgramData%\ONO`. Or unzip the portable build and run
 `ono.exe`; from an elevated prompt, `ono service install` sets up the service.
 
-**Linux / FreeBSD:** build from source (below) and run `ono serve`. FreeBSD packages and the
-OPNsense plugin are described in [docs/OPNSENSE_FREEBSD.md](docs/OPNSENSE_FREEBSD.md).
+**Linux:** the releases page has `ono-<version>-linux-x86_64.tar.gz`; the
+[user guide](docs/USER_GUIDE.md#linux) shows a systemd service for it. **FreeBSD and OPNsense:**
+`ono-<version>-freebsd14/15.pkg` and the `os-ono` plugin, see
+[docs/OPNSENSE_FREEBSD.md](docs/OPNSENSE_FREEBSD.md). Or build from source (below).
 
 ## Getting the most out of it
 
@@ -114,7 +119,7 @@ CI runs these on Ubuntu and Windows, builds the FreeBSD package and the Windows 
 
 Security model and audit results: [docs/SECURITY.md](docs/SECURITY.md).
 
-More: [architecture](ARCHITECTURE.md), [roadmap](ROADMAP.md), [NetFlow notes](docs/NETFLOW_V9.md),
+More: [user guide](docs/USER_GUIDE.md), [architecture](ARCHITECTURE.md), [roadmap](ROADMAP.md), [NetFlow notes](docs/NETFLOW_V9.md),
 [contributing](CONTRIBUTING.md), [provenance of the original source](docs/IMPORT.md).
 
 License: [Apache-2.0](LICENSE); original attribution in [NOTICE](NOTICE). Third-party crates are

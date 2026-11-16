@@ -3,8 +3,9 @@
 Status: a FreeBSD package (`ono`), an rc.d service script and an OPNsense plugin
 (`os-ono`) exist in this repository, are built in CI on a FreeBSD VM and are
 attached to each release. The daemon package is installed and started on plain
-FreeBSD in CI. **None of it has been installed or run on an OPNsense appliance.** See
-[Tested / Not tested](#tested--not-tested) before relying on any of it.
+FreeBSD in CI and field-tested on one OPNsense firewall (FreeBSD 15.1; see the
+appliance rounds in docs/VERIFICATION.md). See [Tested / Not tested](#tested--not-tested)
+before relying on it.
 
 | Piece | Location |
 | --- | --- |
@@ -108,13 +109,18 @@ package still has to be installed separately.
 ### Configuring on OPNsense
 
 1. **Services > Network Observatory > Settings**: tabs General, NetFlow,
-   Discovery, SNMP, Proxmox, Storage map one-to-one onto `ono.toml` (see `docs/CONFIG.md`;
+   Discovery, SNMP, Proxmox, Storage and Alerts map one-to-one onto `ono.toml` (see `docs/CONFIG.md`;
    Proxmox: a list of servers, one per cluster or standalone host, see
    `docs/PROXMOX.md`; each server's authority is exported to
    `/usr/local/etc/ono/proxmox-ca-<uuid>.pem` at every start).
    Apply regenerates `/usr/local/etc/ono/ono.toml` from `/conf/config.xml` and
    restarts the service; the rc script refuses to start if `ono check-config`
    rejects the file. Do not edit `ono.toml` by hand on OPNsense.
+   Settings the plugin has no fields for keep ONO's defaults on OPNsense: email
+   alerts, reports, single sign-on, directory sign-in and backup profiles cannot
+   be set there yet, and the syslog and trap receivers listen on
+   `127.0.0.1:5514` and `127.0.0.1:10162` (only the firewall itself can send to
+   them).
 2. Defaults match `docs/CONFIG.md` except two listen addresses: the dashboard
    listens on `127.0.0.1:8787` and the NetFlow collector on `127.0.0.1:2056`, so
    nothing is exposed until you change it. The service itself starts disabled.

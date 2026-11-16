@@ -11,7 +11,7 @@
         <type>select_multiple</type>
         <style>tokenize</style>
         <allownew>true</allownew>
-        <help>Networks to sweep in CIDR notation. Empty means ONO auto-detects every directly attached IPv4 subnet, which on a firewall includes the WAN subnet of your provider. On OPNsense, list your internal networks explicitly.</help>
+        <help>Networks to sweep in CIDR notation. Empty means ONO auto-detects every directly attached subnet (IPv4, and IPv6 prefixes), which on a firewall includes the WAN subnet of your provider. On OPNsense, list your internal networks explicitly.</help>
     </field>
     <field>
         <id>ono.discovery.exclude</id>

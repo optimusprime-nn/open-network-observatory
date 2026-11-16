@@ -3,7 +3,7 @@
         <id>ono.netflow.enabled</id>
         <label>Enable NetFlow collector</label>
         <type>checkbox</type>
-        <help>Receive NetFlow v9 datagrams over UDP.</help>
+        <help>Receive flow exports over UDP: NetFlow v5 and v9, IPFIX and sFlow v5.</help>
     </field>
     <field>
         <id>ono.netflow.listen_address</id>
