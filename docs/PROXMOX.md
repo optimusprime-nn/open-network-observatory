@@ -68,8 +68,12 @@ token is sent to whatever answers at that address.
 ## 3. Tell ONO
 
 - **OPNsense:** Services > Network Observatory > Settings > **Proxmox**: tick
-  Read Proxmox VE, enter the API URL (`https://pve1.example.net:8006`, any
-  node), the token ID and secret, the authority, then Apply.
+  Read Proxmox VE, then **+** under the server list for each cluster or
+  standalone host: API URL (`https://pve1.example.net:8006`, any node of a
+  cluster), token ID and secret, the authority, then Apply. Each standalone
+  host has its own token and its own authority (`/etc/pve/pve-root-ca.pem`
+  on that host). The single server of plugin 0_4 and 0_5 is moved into the
+  list when the new plugin is installed.
 - **Settings page** (Windows, Linux, FreeBSD): Settings > **Proxmox** >
   Add a Proxmox server, fill it in, tick Read Proxmox VE and Save settings.
   The same page shows when each server was last read, how many nodes and
@@ -88,8 +92,10 @@ token is sent to whatever answers at that address.
   ca_file = "/usr/local/etc/ono/pve-root-ca.pem"
   ```
 
-One entry covers a whole cluster: any node lists all of them. Add one entry
-per cluster or standalone host (up to 32). ONO reads them shortly after it
+One entry covers a whole cluster: any node lists all of them. Separate,
+standalone hosts each need their own entry, token and authority (up to 32
+entries). To check: `pvecm nodes` on a host lists every node of its cluster;
+on a standalone host it reports no cluster. ONO reads them shortly after it
 starts and then every `poll_minutes`.
 
 ## What ONO reads

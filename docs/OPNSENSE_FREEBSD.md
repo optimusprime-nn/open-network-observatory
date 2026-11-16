@@ -109,8 +109,9 @@ package still has to be installed separately.
 
 1. **Services > Network Observatory > Settings**: tabs General, NetFlow,
    Discovery, SNMP, Proxmox, Storage map one-to-one onto `ono.toml` (see `docs/CONFIG.md`;
-   Proxmox: `docs/PROXMOX.md`, its authority is exported to
-   `/usr/local/etc/ono/proxmox-ca.pem` at every start).
+   Proxmox: a list of servers, one per cluster or standalone host, see
+   `docs/PROXMOX.md`; each server's authority is exported to
+   `/usr/local/etc/ono/proxmox-ca-<uuid>.pem` at every start).
    Apply regenerates `/usr/local/etc/ono/ono.toml` from `/conf/config.xml` and
    restarts the service; the rc script refuses to start if `ono check-config`
    rejects the file. Do not edit `ono.toml` by hand on OPNsense.

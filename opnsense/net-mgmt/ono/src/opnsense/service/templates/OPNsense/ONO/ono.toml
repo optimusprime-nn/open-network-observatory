@@ -141,14 +141,33 @@ priv_password = {{ q(s('snmp.v3_priv_password')) }}
 [proxmox]
 enabled = {{ b('proxmox.enabled', '0') }}
 poll_minutes = {{ i('proxmox.poll_minutes', '10') }}
-{# Passed on as soon as it has a URL: ONO skips an entry without a token and its settings page says what is missing. #}
-{% if s('proxmox.url') != '' %}
+{#
+  One [[proxmox.servers]] per enabled list entry with a URL. ONO skips an
+  entry without a token and its settings page says what is missing.
+  export_proxmox_ca.php writes each entry's authority to
+  proxmox-ca-<uuid>.pem.
+#}
+{% set pve_urls = [] %}
+{% for srv in helpers.toList('OPNsense.ONO.proxmox.servers.server') %}
+{% if srv.enabled|default('1') != '0' and (srv.url|default('') | string | trim) != '' %}
+{% do pve_urls.append(srv.url | string | trim) %}
+
+[[proxmox.servers]]
+url = {{ q(srv.url | string | trim) }}
+token_id = {{ q(srv.token_id|default('')) }}
+token_secret = {{ q(srv.token_secret|default('')) }}
+ca_file = {{ q('/usr/local/etc/ono/proxmox-ca-' ~ (srv['@uuid'] | string | regex_replace('[^0-9a-fA-F-]', '')) ~ '.pem' if (srv.ca|default('') | string | trim) != '' else '') }}
+verify_tls = {{ 'false' if srv.verify_tls|default('1') == '0' else 'true' }}
+guest_agent = {{ 'false' if srv.guest_agent|default('1') == '0' else 'true' }}
+{% endif %}
+{% endfor %}
+{# The single server of plugin 0.1_4/0.1_5, until Migrations/M0_2_0 moves it. #}
+{% if s('proxmox.url') != '' and s('proxmox.url') not in pve_urls %}
 
 [[proxmox.servers]]
 url = {{ q(s('proxmox.url')) }}
 token_id = {{ q(s('proxmox.token_id')) }}
 token_secret = {{ q(s('proxmox.token_secret')) }}
-{# export_proxmox_ca.php writes the selected authority here #}
 ca_file = {{ q('/usr/local/etc/ono/proxmox-ca.pem' if s('proxmox.ca') != '' else '') }}
 verify_tls = {{ b('proxmox.verify_tls', '1') }}
 guest_agent = {{ b('proxmox.guest_agent', '1') }}

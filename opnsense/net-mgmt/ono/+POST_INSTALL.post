@@ -2,3 +2,8 @@ if [ ! -x /usr/local/sbin/ono ] || [ ! -x /usr/local/etc/rc.d/ono ]; then
 	echo "os-ono: the 'ono' package (binary and rc.d script) is not installed."
 	echo "os-ono: install it with 'pkg add ono-<version>.pkg' before enabling the service."
 fi
+# Model migrations (plugin 0.1_6 moves the single Proxmox server into the
+# server list). OPNsense also runs them at firmware updates.
+if [ -x /usr/local/opnsense/mvc/script/run_migrations.php ]; then
+	/usr/local/opnsense/mvc/script/run_migrations.php || true
+fi
