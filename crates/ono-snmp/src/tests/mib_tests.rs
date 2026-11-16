@@ -508,3 +508,210 @@ fn mac_display() {
     );
     let _ = Value::Null;
 }
+
+/// A Cisco IOS-style agent: VLAN 1's BRIDGE-MIB table in the default view,
+/// VLAN 20's only through `public@20` / context `vlan-20`.
+fn cisco_vlan_agent() -> AgentConfig {
+    let mut data = fixtures::system_only();
+    let vtp = "1.3.6.1.4.1.9.9.46.1.3.1.1";
+    for (vlan, state, kind) in [
+        (1, 1, 1),
+        (20, 1, 1),
+        (30, 2, 1),
+        (1002, 1, 2),
+        (1003, 1, 1),
+    ] {
+        put(&mut data, &format!("{vtp}.2.1.{vlan}"), i(state));
+        put(&mut data, &format!("{vtp}.3.1.{vlan}"), i(kind));
+    }
+    let fdb = |d: &mut std::collections::BTreeMap<crate::Oid, Value>,
+               mac: &str,
+               port: u32,
+               ifidx: u32| {
+        put(
+            d,
+            &format!("1.3.6.1.2.1.17.1.4.1.2.{port}"),
+            i(i64::from(ifidx)),
+        );
+        put(
+            d,
+            &format!("1.3.6.1.2.1.17.4.3.1.2.{mac}"),
+            i(i64::from(port)),
+        );
+        put(d, &format!("1.3.6.1.2.1.17.4.3.1.3.{mac}"), i(3));
+    };
+    fdb(&mut data, "0.17.34.0.0.1", 1, 10101);
+    let mut v20 = fixtures::system_only();
+    // Bridge port 5 is ifIndex 10105 in VLAN 20's view.
+    fdb(&mut v20, "0.17.34.0.0.20", 5, 10105);
+    let mut cfg = AgentConfig::new(data);
+    cfg.contexts.insert("20".into(), v20);
+    cfg
+}
+
+#[test]
+fn cisco_vlans_and_their_mac_tables() {
+    let agent = Agent::start(cisco_vlan_agent());
+    let c = client(&agent, Credentials::v2c("public"));
+    assert_eq!(
+        mib::cisco_vlans(&c).unwrap(),
+        vec![1, 20],
+        "operational Ethernet VLANs, no 1002-1005"
+    );
+    // The default view: VLAN 1 only.
+    let plain = mib::fdb(&c).unwrap();
+    assert_eq!(plain.len(), 1);
+    assert_eq!(plain[0].vlan, None);
+    let v20 = mib::fdb_per_vlan(&c, &[20, 30]);
+    assert_eq!(
+        v20,
+        vec![FdbEntry {
+            mac: m([0, 0x11, 0x22, 0, 0, 20]),
+            vlan: Some(20),
+            bridge_port: 5,
+            if_index: Some(10105),
+        }],
+        "VLAN 30 has no view and is skipped"
+    );
+}
+
+#[test]
+fn a_vlan_view_over_snmpv3_uses_the_vlan_context() {
+    let mut cfg = cisco_vlan_agent();
+    cfg.v3 = Some(super::agent::V3User {
+        name: "ono".into(),
+        auth: Some((crate::AuthProtocol::Sha1, "authpassword".into())),
+        privacy: Some((crate::PrivProtocol::Aes128, "privpassword".into())),
+    });
+    let agent = Agent::start(cfg);
+    let c = client(
+        &agent,
+        Credentials::V3 {
+            user: "ono".into(),
+            auth: Some((crate::AuthProtocol::Sha1, "authpassword".into())),
+            privacy: Some((crate::PrivProtocol::Aes128, "privpassword".into())),
+        },
+    );
+    let v20 = mib::fdb_per_vlan(&c, &[20]);
+    assert_eq!(v20.len(), 1);
+    assert_eq!(v20[0].if_index, Some(10105));
+}
+
+#[test]
+fn chassis_and_operating_system() {
+    let mut data = fixtures::system_only();
+    let ent = "1.3.6.1.2.1.47.1.1.1.1";
+    // 1: a stack (class 11); 1001 and 2001: member chassis; 1002: a module.
+    for (idx, class, contained, model, serial, sw) in [
+        (1, 11, 0, "", "", ""),
+        (2001, 3, 1, "WS-C2960X-48FPD-L", "FOC2222B0B2", "15.2(7)E4"),
+        (1001, 3, 1, "WS-C2960X-48FPD-L", "FOC1111A0A1", "15.2(7)E4"),
+        (1002, 9, 1001, "C2960X-STACK", "FOC0000", ""),
+    ] {
+        put(
+            &mut data,
+            &format!("{ent}.2.{idx}"),
+            s(&format!("descr {idx}")),
+        );
+        put(&mut data, &format!("{ent}.4.{idx}"), i(contained));
+        put(&mut data, &format!("{ent}.5.{idx}"), i(class));
+        put(&mut data, &format!("{ent}.10.{idx}"), s(sw));
+        put(&mut data, &format!("{ent}.11.{idx}"), s(serial));
+        put(&mut data, &format!("{ent}.12.{idx}"), s("Cisco"));
+        put(&mut data, &format!("{ent}.13.{idx}"), s(model));
+    }
+    let agent = Agent::start(AgentConfig::new(data));
+    let ch = mib::chassis(&client(&agent, Credentials::v2c("public")))
+        .unwrap()
+        .unwrap();
+    assert_eq!(ch.model.as_deref(), Some("WS-C2960X-48FPD-L"));
+    assert_eq!(
+        ch.serial.as_deref(),
+        Some("FOC1111A0A1"),
+        "the lowest-numbered member"
+    );
+    assert_eq!(ch.software.as_deref(), Some("15.2(7)E4"));
+
+    let ios = "Cisco IOS Software, C2960X Software (C2960X-UNIVERSALK9-M), Version 15.2(7)E4, RELEASE SOFTWARE (fc2)";
+    assert_eq!(
+        mib::os_name(Some(ios), None).as_deref(),
+        Some("Cisco IOS 15.2(7)E4")
+    );
+    let xe = "Cisco IOS Software [Bengaluru], Catalyst L3 Switch Software (CAT9K_IOSXE), Version 17.6.4, RELEASE SOFTWARE (fc1)";
+    assert_eq!(
+        mib::os_name(Some(xe), None).as_deref(),
+        Some("Cisco IOS XE 17.6.4")
+    );
+    let nx = "Cisco NX-OS(tm) n9000, Software (n9000-dk9), Version 9.3(8), RELEASE SOFTWARE Copyright (c) 2002-2021";
+    assert_eq!(
+        mib::os_name(Some(nx), None).as_deref(),
+        Some("Cisco NX-OS 9.3(8)")
+    );
+    assert_eq!(
+        mib::os_name(Some("RouterOS CRS317-1G-16S+"), Some("7.16")).as_deref(),
+        Some("RouterOS 7.16")
+    );
+    assert_eq!(mib::os_name(Some("Linux nas 6.8.12"), Some("1.0")), None);
+    assert_eq!(
+        mib::chassis(&client(
+            &Agent::start(AgentConfig::new(fixtures::system_only())),
+            Credentials::v2c("public")
+        ))
+        .unwrap(),
+        None
+    );
+}
+
+#[test]
+fn port_vlans_trunks_and_poe() {
+    let mut data = fixtures::system_only();
+    // Access VLANs (vmVlan by ifIndex), a trunk with native VLAN 99.
+    put(&mut data, "1.3.6.1.4.1.9.9.68.1.2.2.1.2.10101", i(20));
+    put(&mut data, "1.3.6.1.4.1.9.9.68.1.2.2.1.2.10102", i(30));
+    let trunk = "1.3.6.1.4.1.9.9.46.1.6.1.1";
+    put(&mut data, &format!("{trunk}.5.10148"), i(99));
+    put(&mut data, &format!("{trunk}.14.10148"), i(1));
+    put(&mut data, &format!("{trunk}.5.10101"), i(1));
+    put(&mut data, &format!("{trunk}.14.10101"), i(2));
+    // PoE: (1, 1) delivering, (1, 2) searching, (2, 1) on a port we cannot place.
+    let peth = "1.3.6.1.2.1.105.1.1.1.6";
+    put(&mut data, &format!("{peth}.1.1"), i(3));
+    put(&mut data, &format!("{peth}.1.2"), i(2));
+    put(&mut data, &format!("{peth}.2.1"), i(4));
+    let agent = Agent::start(AgentConfig::new(data));
+    let names: std::collections::BTreeMap<u32, String> = [
+        (10101, "Gi1/0/1"),
+        (10102, "Gi1/0/2"),
+        (10148, "Te1/0/48"),
+        (1, "Vlan1"),
+    ]
+    .into_iter()
+    .map(|(i, n)| (i, n.to_string()))
+    .collect();
+    let d = mib::port_details(&client(&agent, Credentials::v2c("public")), &names).unwrap();
+    assert_eq!(d[&10101].vlan, Some(20));
+    assert_eq!(d[&10101].trunk, Some(false));
+    assert_eq!(d[&10101].poe, Some("on"));
+    assert_eq!(d[&10102].poe, Some("searching"));
+    assert_eq!((d[&10148].trunk, d[&10148].vlan), (Some(true), Some(99)));
+    assert!(
+        d.values().all(|p| p.poe != Some("fault")),
+        "(2, 1) matches no port"
+    );
+}
+
+#[test]
+fn poe_ports_are_placed_by_name() {
+    let names: std::collections::BTreeMap<u32, String> =
+        [(1, "Gi0/1"), (2, "Gi0/2"), (3, "Gi2/0/1"), (4, "Fa0/1")]
+            .into_iter()
+            .map(|(i, n)| (i, n.to_string()))
+            .collect();
+    assert_eq!(mib::poe_port_if(2, 1, &names), Some(3));
+    assert_eq!(mib::poe_port_if(1, 2, &names), Some(2));
+    assert_eq!(
+        mib::poe_port_if(1, 1, &names),
+        None,
+        "Gi0/1 and Fa0/1 both fit: ambiguous"
+    );
+}

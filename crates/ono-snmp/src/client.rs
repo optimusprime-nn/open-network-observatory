@@ -166,6 +166,8 @@ pub struct Client {
     socket: UdpSocket,
     target: SocketAddr,
     security: Security,
+    /// SNMPv3 context name (Cisco `vlan-N` for one VLAN's bridge tables).
+    context: Vec<u8>,
     cfg: ClientConfig,
     next_id: AtomicU32,
     salt: AtomicU64,
@@ -250,7 +252,54 @@ impl Client {
             socket,
             target,
             security,
+            context: Vec::new(),
             cfg,
+            next_id: AtomicU32::new((s as u32) & 0x7fff_ffff),
+            salt: AtomicU64::new(s.rotate_left(17)),
+        })
+    }
+
+    /// A client for one VLAN's view of a Cisco IOS agent, whose bridge
+    /// tables (BRIDGE-MIB) show only VLAN 1 by default: the community
+    /// `community@vlan` on v1/v2c, the context `vlan-N` on v3 (the agent's
+    /// group must allow it: `snmp-server group G v3 priv context vlan- match
+    /// prefix`). Opens its own socket; a v3 client reuses the learned engine.
+    pub fn for_vlan(&self, vlan: u16) -> Result<Self> {
+        let (security, context) = match &self.security {
+            Security::Community { version, community } => {
+                let mut c = community.clone();
+                c.extend_from_slice(format!("@{vlan}").as_bytes());
+                (
+                    Security::Community {
+                        version: *version,
+                        community: c,
+                    },
+                    Vec::new(),
+                )
+            }
+            Security::Usm(u) => (
+                Security::Usm(Box::new(Usm {
+                    user: u.user.clone(),
+                    auth: u.auth.clone(),
+                    privacy: u.privacy.clone(),
+                    engine: Mutex::new(lock(&u.engine).clone()),
+                })),
+                format!("vlan-{vlan}").into_bytes(),
+            ),
+        };
+        let bind: SocketAddr = match self.target {
+            SocketAddr::V4(_) => (Ipv4Addr::UNSPECIFIED, 0).into(),
+            SocketAddr::V6(_) => (Ipv6Addr::UNSPECIFIED, 0).into(),
+        };
+        let socket = UdpSocket::bind(bind)?;
+        socket.connect(self.target)?;
+        let s = seed();
+        Ok(Self {
+            socket,
+            target: self.target,
+            security,
+            context,
+            cfg: self.cfg,
             next_id: AtomicU32::new((s as u32) & 0x7fff_ffff),
             salt: AtomicU64::new(s.rotate_left(17)),
         })
@@ -430,7 +479,7 @@ impl Client {
             let msg_id = self.new_id();
             let scoped = ScopedPdu {
                 context_engine_id: engine.id.clone(),
-                context_name: Vec::new(),
+                context_name: self.context.clone(),
                 pdu: Pdu {
                     kind,
                     request_id: id,

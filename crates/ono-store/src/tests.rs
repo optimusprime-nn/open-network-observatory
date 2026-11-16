@@ -3632,3 +3632,56 @@ fn an_empty_copy_of_an_address_is_folded_into_its_holder() {
     assert_eq!(all.len(), 1, "{all:?}");
     assert_eq!(all[0].id, holder);
 }
+
+#[test]
+fn switch_ports_keep_vlan_poe_and_count_errors() {
+    let (_d, s) = open();
+    let mut sw = switch_obs("10.0.18.2", "sw18", true);
+    if let Some(f) = sw.snmp.as_mut() {
+        f.model = Some("WS-C2960X-48FPD-L".into());
+        f.serial = Some("FOC1111A0A1".into());
+        f.os = Some("Cisco IOS 15.2(7)E4".into());
+        f.interfaces = vec![InterfaceFacts {
+            index: 7,
+            name: "Gi1/0/7".into(),
+            in_errors: Some(100),
+            out_errors: Some(0),
+            vlan: Some(20),
+            trunk: Some(false),
+            poe: Some("on".into()),
+            ..Default::default()
+        }];
+    }
+    s.record_discovery(vec![sw], None);
+    s.flush();
+    let id = s.monitor_targets().unwrap()[0].device_id;
+    // A counter poll a minute later: no VLAN/PoE in it, 30 more errors.
+    let c = Connection::open(s.path()).unwrap();
+    c.execute("UPDATE interfaces SET updated_ms = updated_ms - 60000", [])
+        .unwrap();
+    drop(c);
+    s.record_interfaces(
+        id,
+        vec![InterfaceFacts {
+            index: 7,
+            name: "Gi1/0/7".into(),
+            in_errors: Some(130),
+            out_errors: Some(0),
+            ..Default::default()
+        }],
+    );
+    s.flush();
+    let d = s.device(id, 3_600_000).unwrap().unwrap();
+    assert_eq!(d.model.as_deref(), Some("WS-C2960X-48FPD-L"));
+    assert_eq!(d.serial.as_deref(), Some("FOC1111A0A1"));
+    assert_eq!(d.os.as_deref(), Some("Cisco IOS 15.2(7)E4"));
+    let p = &d.interfaces[0];
+    assert_eq!(
+        (p.vlan, p.trunk, p.poe.as_deref()),
+        (Some(20), Some(false), Some("on")),
+        "kept from discovery"
+    );
+    assert_eq!(p.in_errors, Some(130));
+    let rate = p.errors_per_min.unwrap();
+    assert!((29.0..=31.0).contains(&rate), "{rate}");
+}
