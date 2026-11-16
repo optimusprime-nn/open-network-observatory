@@ -56,6 +56,13 @@ class Helpers:
                 return None
         return node
 
+    def toList(self, tag):
+        """A list field as a list: configd gives one item as a dict."""
+        node = self.getNodeByTag(tag)
+        if node is None:
+            return []
+        return node if isinstance(node, list) else [node]
+
     def exists(self, tag):
         return self.getNodeByTag(tag) is not None
 
@@ -209,32 +216,49 @@ def main():
     if doc["server"].get("cert", "") != "" or doc["server"].get("key", "") != "":
         errors.append("host names: cert/key must stay empty (export_cert.php writes the default files)")
 
-    # 2c. Proxmox: an entry is rendered once it has a URL; ONO skips one
-    # without a token and shows why.
+    # 2c. Proxmox: one [[proxmox.servers]] per enabled list entry with a URL
+    # (ONO skips one without a token and shows why), plus the single server
+    # of plugin 0.1_4/0.1_5 until its migration ran, unless listed already.
     d = copy.deepcopy(data)
-    d["OPNsense"]["ONO"]["proxmox"].update(
-        enabled="1", url="https://pve1.example.net:8006", token_id="ono@pve!observatory",
-        token_secret="0f0e0d0c-0b0a-0908-0706-050403020100", ca="5f1a2b3c4d5e6", verify_tls="1", guest_agent="0",
-        poll_minutes="15")
+    pve = d["OPNsense"]["ONO"]["proxmox"]
+    pve.update(enabled="1", poll_minutes="15")
+    secret = "0f0e0d0c-0b0a-0908-0706-050403020100"
+    pve["servers"] = {"server": [
+        {"@uuid": "11111111-2222-3333-4444-555555555555", "enabled": "1", "description": "pve1",
+         "url": "https://pve1.example.net:8006", "token_id": "ono@pve!observatory", "token_secret": secret,
+         "ca": "5f1a2b3c4d5e6", "verify_tls": "1", "guest_agent": "0"},
+        {"@uuid": "66666666-7777-8888-9999-000000000000", "enabled": "1",
+         "url": "https://pve-nas.example.net:8006", "token_id": "ono@pve!observatory", "verify_tls": "0", "guest_agent": "1"},
+        {"@uuid": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", "enabled": "0",
+         "url": "https://off.example.net:8006", "token_id": "ono@pve!x", "token_secret": secret},
+    ]}
     doc = tomllib.loads(render("OPNsense/ONO/ono.toml", d))
     errors += check_keys(doc, ref, "proxmox")
-    want = [{"url": "https://pve1.example.net:8006", "token_id": "ono@pve!observatory",
-             "token_secret": "0f0e0d0c-0b0a-0908-0706-050403020100",
-             "ca_file": "/usr/local/etc/ono/proxmox-ca.pem", "verify_tls": True, "guest_agent": False}]
+    want = [
+        {"url": "https://pve1.example.net:8006", "token_id": "ono@pve!observatory", "token_secret": secret,
+         "ca_file": "/usr/local/etc/ono/proxmox-ca-11111111-2222-3333-4444-555555555555.pem",
+         "verify_tls": True, "guest_agent": False},
+        {"url": "https://pve-nas.example.net:8006", "token_id": "ono@pve!observatory", "token_secret": "",
+         "ca_file": "", "verify_tls": False, "guest_agent": True},
+    ]
     if doc["proxmox"].get("servers") != want or doc["proxmox"]["enabled"] is not True or doc["proxmox"]["poll_minutes"] != 15:
-        errors.append(f"proxmox: {doc['proxmox']!r}")
-    del d["OPNsense"]["ONO"]["proxmox"]["ca"]
+        errors.append(f"proxmox list: {doc['proxmox']!r}")
+    # One entry: configd hands it over as a dict, not a list.
+    pve["servers"] = {"server": pve["servers"]["server"][0]}
     doc = tomllib.loads(render("OPNsense/ONO/ono.toml", d))
-    if doc["proxmox"]["servers"][0]["ca_file"] != "":
-        errors.append("proxmox: no authority selected must give ca_file = \"\"")
-    del d["OPNsense"]["ONO"]["proxmox"]["token_secret"]
+    if doc["proxmox"].get("servers") != want[:1]:
+        errors.append(f"proxmox single entry: {doc['proxmox']!r}")
+    # The old single server: rendered until migrated, not twice.
+    pve.update(url="https://pve1.example.net:8006", token_id="ono@pve!observatory", token_secret=secret)
     doc = tomllib.loads(render("OPNsense/ONO/ono.toml", d))
-    if doc["proxmox"].get("servers", [{}])[0].get("token_secret") != "":
-        errors.append("proxmox: an entry without a token secret must render token_secret = \"\"")
-    del d["OPNsense"]["ONO"]["proxmox"]["url"]
+    if len(doc["proxmox"]["servers"]) != 1:
+        errors.append(f"proxmox: the old field duplicated a listed server: {doc['proxmox']!r}")
+    del pve["servers"]
+    pve.update(ca="5f1a2b3c4d5e6")
     doc = tomllib.loads(render("OPNsense/ONO/ono.toml", d))
-    if "servers" in doc["proxmox"]:
-        errors.append("proxmox: an entry without a URL was rendered")
+    old = doc["proxmox"].get("servers", [{}])[0]
+    if old.get("url") != "https://pve1.example.net:8006" or old.get("ca_file") != "/usr/local/etc/ono/proxmox-ca.pem":
+        errors.append(f"proxmox: the old single server was not rendered: {doc['proxmox']!r}")
 
     # 3. Section missing entirely (plugin installed, never saved).
     doc = tomllib.loads(render("OPNsense/ONO/ono.toml", {"OPNsense": {}}))

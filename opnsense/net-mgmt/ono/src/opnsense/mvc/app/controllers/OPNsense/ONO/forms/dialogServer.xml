@@ -1,0 +1,49 @@
+<form>
+    <field>
+        <id>server.enabled</id>
+        <label>Enabled</label>
+        <type>checkbox</type>
+    </field>
+    <field>
+        <id>server.description</id>
+        <label>Description</label>
+        <type>text</type>
+        <help>For example the host or cluster name.</help>
+    </field>
+    <field>
+        <id>server.url</id>
+        <label>API URL</label>
+        <type>text</type>
+        <help>For example https://pve1.example.net:8006. For a cluster any node will do: the whole cluster is read. A standalone host needs its own entry.</help>
+    </field>
+    <field>
+        <id>server.token_id</id>
+        <label>Token ID</label>
+        <type>text</type>
+        <help>user@realm!tokenname, created on that host or cluster: pveum user add ono@pve; pveum aclmod / -user ono@pve -role PVEAuditor; pveum user token add ono@pve observatory --privsep 0</help>
+    </field>
+    <field>
+        <id>server.token_secret</id>
+        <label>Token secret</label>
+        <type>password</type>
+        <help>Shown once when the token is created. Stored in /conf/config.xml.</help>
+    </field>
+    <field>
+        <id>server.ca</id>
+        <label>Certificate authority</label>
+        <type>dropdown</type>
+        <help>Import the host's or cluster's /etc/pve/pve-root-ca.pem under System: Trust: Authorities and select it here. Each standalone host has its own. Leave on the system trust store for a public (ACME) certificate.</help>
+    </field>
+    <field>
+        <id>server.verify_tls</id>
+        <label>Check the certificate</label>
+        <type>checkbox</type>
+        <help>Turn off only for a test: the token is then sent to whoever answers at the URL.</help>
+    </field>
+    <field>
+        <id>server.guest_agent</id>
+        <label>Guest agent addresses</label>
+        <type>checkbox</type>
+        <help>Ask the QEMU guest agent of running VMs for their addresses (needs VM.GuestAgent.Audit on Proxmox VE 9, VM.Monitor on 8).</help>
+    </field>
+</form>

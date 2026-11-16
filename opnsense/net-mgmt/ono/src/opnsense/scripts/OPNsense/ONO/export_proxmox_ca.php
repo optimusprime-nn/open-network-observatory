@@ -7,13 +7,14 @@
  */
 
 /*
- * Copy the authority selected under Services: Network Observatory: Settings:
- * Proxmox from System: Trust into /usr/local/etc/ono/proxmox-ca.pem, which
- * ono.toml names as [[proxmox.servers]] ca_file. Removes the file when no
- * authority is selected.
+ * Copy the authority chosen for each Proxmox server (Services: Network
+ * Observatory: Settings: Proxmox) from System: Trust into
+ * /usr/local/etc/ono/proxmox-ca-<uuid>.pem, the ca_file ono.toml names for
+ * that [[proxmox.servers]] entry; the single server of plugin 0.1_4/0.1_5
+ * uses proxmox-ca.pem. Files no entry uses any more are removed.
  *
  * Runs as root from service.sh before every start and restart. Takes no
- * arguments. Exit status 0 when exported, removed or nothing to do.
+ * arguments. Exit status 0 unless a file could not be written.
  */
 
 require_once 'script/load_phalcon.php';
@@ -22,52 +23,74 @@ use OPNsense\Core\Config;
 
 const ONO_DIR = '/usr/local/etc/ono';
 const ONO_GROUP = 'ono';
-const CA_FILE = ONO_DIR . '/proxmox-ca.pem';
 
 function ono_log($msg)
 {
     echo "ono proxmox authority: {$msg}\n";
 }
 
-$config = Config::getInstance()->object();
-$ono = isset($config->OPNsense->ONO) ? $config->OPNsense->ONO : null;
-$refid = ($ono !== null && isset($ono->proxmox)) ? trim((string)$ono->proxmox->ca) : '';
-if ($refid === '') {
-    if (file_exists(CA_FILE)) {
-        @unlink(CA_FILE);
+function ca_pem($config, $refid)
+{
+    if ($refid === '' || !isset($config->ca)) {
+        return null;
     }
-    exit(0);
-}
-
-$pem = null;
-if (isset($config->ca)) {
     foreach ($config->ca as $ca) {
         if ((string)$ca->refid === $refid) {
             $raw = base64_decode((string)$ca->crt, true);
-            if ($raw !== false && trim($raw) !== '') {
-                $pem = trim($raw) . "\n";
-            }
-            break;
+            return ($raw === false || trim($raw) === '') ? null : trim($raw) . "\n";
         }
     }
+    return null;
 }
-if ($pem === null) {
-    ono_log("authority {$refid} not found in System: Trust");
-    exit(0);
+
+$config = Config::getInstance()->object();
+$pve = isset($config->OPNsense->ONO->proxmox) ? $config->OPNsense->ONO->proxmox : null;
+
+/* file name => authority refid */
+$wanted = [];
+if ($pve !== null) {
+    if (isset($pve->servers->server)) {
+        foreach ($pve->servers->server as $server) {
+            $uuid = preg_replace('/[^0-9a-fA-F-]/', '', (string)$server['uuid']);
+            $refid = trim((string)$server->ca);
+            if ($uuid !== '' && $refid !== '' && (string)$server->enabled !== '0') {
+                $wanted["proxmox-ca-{$uuid}.pem"] = $refid;
+            }
+        }
+    }
+    if (trim((string)$pve->url) !== '' && trim((string)$pve->ca) !== '') {
+        $wanted['proxmox-ca.pem'] = trim((string)$pve->ca);
+    }
 }
+
 if (!is_dir(ONO_DIR)) {
     ono_log(ONO_DIR . ' does not exist');
     exit(1);
 }
-if (@file_get_contents(CA_FILE) === $pem) {
-    exit(0);
+$status = 0;
+foreach ($wanted as $name => $refid) {
+    $path = ONO_DIR . '/' . $name;
+    $pem = ca_pem($config, $refid);
+    if ($pem === null) {
+        ono_log("authority {$refid} not found in System: Trust");
+        continue;
+    }
+    if (@file_get_contents($path) === $pem) {
+        continue;
+    }
+    $tmp = $path . '.tmp.' . getmypid();
+    if (file_put_contents($tmp, $pem) !== strlen($pem) || !chgrp($tmp, ONO_GROUP)
+        || !chmod($tmp, 0644) || !rename($tmp, $path)) {
+        @unlink($tmp);
+        ono_log("could not write {$path}");
+        $status = 1;
+        continue;
+    }
+    ono_log("exported to {$path}");
 }
-$tmp = CA_FILE . '.tmp.' . getmypid();
-if (file_put_contents($tmp, $pem) !== strlen($pem) || !chgrp($tmp, ONO_GROUP)
-    || !chmod($tmp, 0644) || !rename($tmp, CA_FILE)) {
-    @unlink($tmp);
-    ono_log('could not write ' . CA_FILE);
-    exit(1);
+foreach (glob(ONO_DIR . '/proxmox-ca*.pem') ?: [] as $path) {
+    if (!isset($wanted[basename($path)])) {
+        @unlink($path);
+    }
 }
-ono_log('exported to ' . CA_FILE);
-exit(0);
+exit($status);
