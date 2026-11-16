@@ -16,6 +16,7 @@ pub struct Config {
     pub discovery: Discovery,
     pub snmp: Snmp,
     pub proxmox: Proxmox,
+    pub geo: Geo,
     pub monitor: Monitor,
     pub alerts: Alerts,
     pub syslog: Syslog,
@@ -1104,6 +1105,29 @@ impl Proxmox {
     }
 }
 
+/// Countries of public addresses (traffic analysis).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Geo {
+    pub enabled: bool,
+    /// Download DB-IP's free IP-to-Country Lite database (CC BY 4.0) once a
+    /// month into the state directory. Used when `file` is empty.
+    pub auto_download: bool,
+    /// A country database to use instead (`.mmdb`: MaxMind GeoLite2-Country
+    /// or DB-IP). Empty = the downloaded one.
+    pub file: String,
+}
+
+impl Default for Geo {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            auto_download: true,
+            file: String::new(),
+        }
+    }
+}
+
 impl Default for Server {
     fn default() -> Self {
         Self {
@@ -1408,6 +1432,9 @@ impl Config {
         }
         self.backups.validate(&mut errors);
         self.proxmox.validate(&mut errors);
+        if self.geo.file.starts_with("\\\\") || self.geo.file.starts_with("//") {
+            errors.push("geo.file: network (UNC) paths are not allowed".into());
+        }
         self.federation.validate(&mut errors);
         if errors.is_empty() {
             Ok(())

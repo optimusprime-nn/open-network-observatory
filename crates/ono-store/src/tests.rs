@@ -3685,3 +3685,52 @@ fn switch_ports_keep_vlan_poe_and_count_errors() {
     let rate = p.errors_per_min.unwrap();
     assert!((29.0..=31.0).contains(&rate), "{rate}");
 }
+
+#[test]
+fn traffic_breakdown_by_port_pair_and_address() {
+    let (_d, s) = open();
+    // TCP/443 traffic (the helper's port): two conversations.
+    s.submit_packet(
+        SystemTime::now(),
+        packet([10, 0, 19, 1], [8, 8, 8, 8], 5_000),
+    );
+    s.submit_packet(
+        SystemTime::now(),
+        packet([10, 0, 19, 2], [1, 1, 1, 1], 2_000),
+    );
+    s.submit_packet(
+        SystemTime::now(),
+        packet([10, 0, 19, 1], [8, 8, 8, 8], 1_000),
+    );
+    s.flush();
+    let b = s.traffic_breakdown(60, 15, None).unwrap();
+    assert_eq!(b.ports.len(), 1);
+    assert_eq!((b.ports[0].protocol, b.ports[0].port), (Some(6), Some(443)));
+    assert_eq!((b.ports[0].bytes, b.ports[0].flows), (8_000, 3));
+    assert_eq!(b.pairs.len(), 2);
+    assert_eq!(
+        (
+            b.pairs[0].src.as_str(),
+            b.pairs[0].dst.as_str(),
+            b.pairs[0].bytes
+        ),
+        ("10.0.19.1", "8.8.8.8", 6_000)
+    );
+    let addr = |ip: &str| b.addresses.iter().find(|a| a.ip == ip).map(|a| a.bytes);
+    assert_eq!(addr("8.8.8.8"), Some(6_000));
+    assert_eq!(addr("10.0.19.2"), Some(2_000));
+    // A site-limited view: only traffic to or from its addresses.
+    let only = vec!["10.0.19.2".to_string()];
+    let b = s.traffic_breakdown(60, 15, Some(&only)).unwrap();
+    assert_eq!(b.ports[0].bytes, 2_000);
+    assert_eq!(b.pairs.len(), 1);
+    assert_eq!(b.pairs[0].dst, "1.1.1.1");
+    // An address with a quote cannot break out of the filter.
+    let odd = vec!["\" OR 1=1 --".to_string()];
+    assert!(
+        s.traffic_breakdown(60, 15, Some(&odd))
+            .unwrap()
+            .ports
+            .is_empty()
+    );
+}

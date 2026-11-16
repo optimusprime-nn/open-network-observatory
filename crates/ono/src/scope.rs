@@ -41,7 +41,7 @@ pub fn allowed(method: &Method, path: &str) -> bool {
         ["devices", d, "availability"] => id(d) && get,
         ["devices", d, "wake" | "scan"] => id(d) && post,
         ["events", "ack"] => post,
-        ["traffic", "top" | "series"] | ["flows"] => get,
+        ["traffic", "top" | "series" | "analysis"] | ["flows"] => get,
         ["tools", "ping" | "traceroute"] => post,
         ["services"] => get,
         ["services", s, "run"] => id(s) && post,

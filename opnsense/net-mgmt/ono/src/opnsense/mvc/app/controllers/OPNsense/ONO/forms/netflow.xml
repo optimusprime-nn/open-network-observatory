@@ -32,4 +32,10 @@
         <advanced>true</advanced>
         <help>Datagrams buffered between the UDP receiver and the decoder (default 8192).</help>
     </field>
+    <field>
+        <id>ono.netflow.geo_download</id>
+        <label>Countries of addresses</label>
+        <type>checkbox</type>
+        <help>Download DB-IP's free IP-to-Country Lite database (CC BY 4.0, about 8 MB) once a month from download.db-ip.com, for the countries on ONO's Analysis page. Lookups stay on the firewall.</help>
+    </field>
 </form>

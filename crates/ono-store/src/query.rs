@@ -1391,3 +1391,133 @@ impl Store {
         })
     }
 }
+
+/// Traffic by (protocol, service port) over a window.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct PortTotal {
+    pub protocol: Option<u8>,
+    pub port: Option<u16>,
+    pub bytes: i64,
+    pub packets: i64,
+    pub flows: i64,
+}
+
+/// One source-to-destination pair with its traffic.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct PairTotal {
+    pub src: String,
+    pub src_device: Option<i64>,
+    pub src_label: Option<String>,
+    pub dst: String,
+    pub dst_device: Option<i64>,
+    pub dst_label: Option<String>,
+    pub bytes: i64,
+    pub flows: i64,
+}
+
+/// Traffic to and from one address.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct AddressTotal {
+    pub ip: String,
+    pub bytes: i64,
+    pub flows: i64,
+}
+
+/// The raw figures of the traffic analysis page.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct TrafficBreakdown {
+    pub ports: Vec<PortTotal>,
+    pub pairs: Vec<PairTotal>,
+    pub addresses: Vec<AddressTotal>,
+}
+
+/// Most distinct addresses the breakdown returns (for country lookups).
+const BREAKDOWN_ADDRESSES: i64 = 5000;
+
+impl Store {
+    /// Traffic of the last `minutes` by protocol and port, the top `pairs`
+    /// source/destination pairs, and the busiest addresses. With `only`,
+    /// just rows whose source or destination is one of those addresses (a
+    /// site-limited user's devices).
+    pub fn traffic_breakdown(
+        &self,
+        minutes: i64,
+        pairs: i64,
+        only: Option<&[String]>,
+    ) -> Result<TrafficBreakdown> {
+        let since = now_ms() - minutes.clamp(1, 60 * 24 * 31) * 60_000;
+        let pairs = pairs.clamp(1, 100);
+        let only_json = only.map(|ips| {
+            let quoted: Vec<String> = ips
+                .iter()
+                .map(|s| format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"")))
+                .collect();
+            format!("[{}]", quoted.join(","))
+        });
+        // ?2 is NULL (everything) or a JSON array of addresses.
+        let rows = "SELECT * FROM traffic_minutes WHERE bucket_ms >= ?1 AND (?2 IS NULL
+                OR src IN (SELECT value FROM json_each(?2)) OR dst IN (SELECT value FROM json_each(?2)))";
+        self.read(|c| {
+            let ports = c
+                .prepare_cached(&format!(
+                    "SELECT protocol, service_port, SUM(bytes), SUM(packets), SUM(flows) FROM ({rows})
+                     GROUP BY protocol, service_port ORDER BY SUM(bytes) DESC LIMIT 2000"
+                ))?
+                .query_map(params![since, only_json], |r| {
+                    let proto: i64 = r.get(0)?;
+                    let port: i64 = r.get(1)?;
+                    Ok(PortTotal {
+                        protocol: u8::try_from(proto).ok(),
+                        port: u16::try_from(port).ok(),
+                        bytes: r.get(2)?,
+                        packets: r.get(3)?,
+                        flows: r.get(4)?,
+                    })
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let pairs = c
+                .prepare_cached(&format!(
+                    "WITH t AS (SELECT src, dst, SUM(bytes) b, SUM(flows) f FROM ({rows})
+                        WHERE src <> '' AND dst <> '' GROUP BY src, dst ORDER BY b DESC LIMIT ?3)
+                     SELECT t.src, a.device_id, COALESCE(d.label, d.sys_name, d.hostname),
+                        t.dst, a2.device_id, COALESCE(d2.label, d2.sys_name, d2.hostname), t.b, t.f
+                     FROM t LEFT JOIN addresses a ON a.ip = t.src LEFT JOIN devices d ON d.id = a.device_id
+                        LEFT JOIN addresses a2 ON a2.ip = t.dst LEFT JOIN devices d2 ON d2.id = a2.device_id
+                     ORDER BY t.b DESC"
+                ))?
+                .query_map(params![since, only_json, pairs], |r| {
+                    Ok(PairTotal {
+                        src: r.get(0)?,
+                        src_device: r.get(1)?,
+                        src_label: r.get(2)?,
+                        dst: r.get(3)?,
+                        dst_device: r.get(4)?,
+                        dst_label: r.get(5)?,
+                        bytes: r.get(6)?,
+                        flows: r.get(7)?,
+                    })
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let addresses = c
+                .prepare_cached(&format!(
+                    "WITH f AS ({rows}),
+                     t AS (SELECT src AS ip, bytes, flows FROM f WHERE src <> ''
+                           UNION ALL SELECT dst, bytes, flows FROM f WHERE dst <> '')
+                     SELECT ip, SUM(bytes) b, SUM(flows) FROM t GROUP BY ip ORDER BY b DESC LIMIT ?3"
+                ))?
+                .query_map(params![since, only_json, BREAKDOWN_ADDRESSES], |r| {
+                    Ok(AddressTotal {
+                        ip: r.get(0)?,
+                        bytes: r.get(1)?,
+                        flows: r.get(2)?,
+                    })
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(TrafficBreakdown {
+                ports,
+                pairs,
+                addresses,
+            })
+        })
+    }
+}
