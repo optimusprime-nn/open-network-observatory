@@ -10,8 +10,8 @@ the last 15 minutes up to the last 30 days; the page refreshes every minute.
 
 | Card | What it is |
 | --- | --- |
-| Categories | The whole period split into Web, File sharing, VPN, Email, Streaming, Network services and so on (the six largest and Other) |
-| Top talkers | The 15 busiest source → destination pairs as a flow diagram; band width is traffic. Click a device to open it |
+| Categories | The whole period split into Web, File sharing, Peer-to-peer, VPN, Email, Streaming, Network services and so on (the six largest and Other) |
+| Top talkers | The 15 busiest source → destination pairs as a flow diagram; band width is traffic. Outside addresses show their country code (`185.199.111.133 · US`). Click a device to open it |
 | Protocols | TCP, UDP, ICMP, ESP, GRE... by traffic |
 | Applications | Named services by traffic: TLS, QUIC, DNS, SMB, IMAPS, WireGuard, RTSP... |
 | Flows by application | The same applications by number of flows (DNS and NTP make many small ones) |
@@ -31,7 +31,8 @@ So:
 - A service on a non-standard port is not recognised (it is listed under
   Unrecognised ports).
 - The table covers the common ports of home and small-office networks; it is
-  in `crates/ono-core/src/apps.rs`.
+  in `crates/ono-core/src/apps.rs`. Protocol number 0 shows as "Unknown (0)": exporters
+  send it when they leave the field empty.
 
 Traffic seen by several exporters (a switch and the firewall both exporting
 the same flows) is counted once per exporter, as on the Traffic page.

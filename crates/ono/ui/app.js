@@ -1072,12 +1072,13 @@ function splitBar(rows) {
 // Source-to-destination flow diagram: band width is traffic.
 function sankey(pairs) {
   if (!pairs.length) return empty('No conversations in this period', '');
-  const name = (ip, label) => label || ip;
+  // A device name, else the address with its country (outside addresses).
+  const name = (ip, label, cc) => label || (cc ? `${ip} · ${cc}` : ip);
   const side = (key, labelKey) => {
     const m = new Map();
     for (const p of pairs) {
       const k = p[key];
-      const e = m.get(k) || { id: k, label: name(k, p[labelKey]), device: p[key + '_device'], bytes: 0 };
+      const e = m.get(k) || { id: k, label: name(k, p[labelKey], p[key + '_country']), device: p[key + '_device'], bytes: 0 };
       e.bytes += p.bytes; m.set(k, e);
     }
     return [...m.values()].sort((a, b) => b.bytes - a.bytes);
