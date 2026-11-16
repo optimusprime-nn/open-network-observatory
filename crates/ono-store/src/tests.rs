@@ -3734,3 +3734,18 @@ fn traffic_breakdown_by_port_pair_and_address() {
             .is_empty()
     );
 }
+
+#[test]
+fn the_service_port_is_the_known_one() {
+    use crate::ingest::pick_service_port as pick;
+    // A torrent peer connecting from a low port to a server on 51413.
+    assert_eq!(pick(Some(6), Some(1919), Some(51413)), 51413);
+    assert_eq!(pick(Some(6), Some(51413), Some(1919)), 51413);
+    // A browser's ephemeral port to HTTPS.
+    assert_eq!(pick(Some(6), Some(52344), Some(443)), 443);
+    // Neither known, or both known: the lower port.
+    assert_eq!(pick(Some(6), Some(40000), Some(30000)), 30000);
+    assert_eq!(pick(Some(17), Some(53), Some(123)), 53);
+    assert_eq!(pick(Some(6), None, Some(22)), 22);
+    assert_eq!(pick(Some(1), None, None), -1);
+}

@@ -1,5 +1,5 @@
 //! Application names and categories for traffic, from the IP protocol and
-//! the service port of a flow (the lower of its two ports).
+//! the service port of a flow (the known service among its two ports, else the lower one).
 //!
 //! This is port-based: flow records carry no payload, so encrypted traffic
 //! shows as what its port says (TLS, QUIC), not the service inside it, and a
