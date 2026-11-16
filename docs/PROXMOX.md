@@ -119,3 +119,6 @@ whose NICs have no such names is still found by its addresses and name.
   switch port tables may place them again.
 - Nodes that are offline or refuse a request are listed as warnings on the
   settings page; the other nodes are still read.
+- An entry without a token ID or secret is skipped, and the dashboard's
+  Settings > Proxmox page says which is missing. On OPNsense that page only
+  shows what the firewall applied: change the entry in the plugin.
