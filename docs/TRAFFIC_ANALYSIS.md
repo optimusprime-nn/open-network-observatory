@@ -11,12 +11,12 @@ the last 15 minutes up to the last 30 days; the page refreshes every minute.
 | Card | What it is |
 | --- | --- |
 | Categories | The whole period split into Web, File sharing, VPN, Email, Streaming, Network services and so on (the six largest and Other) |
+| Top talkers | The 15 busiest source → destination pairs as a flow diagram; band width is traffic. Click a device to open it |
 | Protocols | TCP, UDP, ICMP, ESP, GRE... by traffic |
 | Applications | Named services by traffic: TLS, QUIC, DNS, SMB, IMAPS, WireGuard, RTSP... |
 | Flows by application | The same applications by number of flows (DNS and NTP make many small ones) |
 | Average flow size | Bytes per flow, for applications with at least 5 flows (backups, video and VPN tunnels stand out) |
 | Unrecognised ports | The busiest ports ONO has no name for (counted as Other above) |
-| Top talkers | The 15 busiest source → destination pairs as a flow diagram; band width is traffic. Click a device to open it |
 | Countries | A world map shaded by traffic, and the busiest countries with their share, flows and number of addresses |
 
 ## How applications are named

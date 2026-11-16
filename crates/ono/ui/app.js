@@ -1161,8 +1161,10 @@ async function analysis() {
     geoCard.classList.add('wide');
     const talkers = card('Top talkers', 'The 15 busiest source → destination pairs. Click a device to open it.', sankey(d.talkers));
     talkers.classList.add('wide');
+    const categories = card('Categories', null, splitBar(d.categories));
+    categories.classList.add('wide');
     body.replaceChildren(
-      card('Categories', null, splitBar(d.categories)),
+      categories, talkers,
       card('Protocols', null, rankedBars(d.protocols.slice(0, 8), (r) => r.bytes, bytes, (r) => r.name)),
       card('Applications', 'By port and protocol: encrypted traffic shows as TLS or QUIC, not the service inside.', apps.length ? rankedBars(apps.slice(0, 12), (r) => r.bytes, bytes, appLabel) : empty('No recognised applications', '')),
       card('Flows by application', null, rankedBars([...apps].sort((a, b) => b.flows - a.flows).slice(0, 12), (r) => r.flows, num, appLabel)),
@@ -1170,7 +1172,7 @@ async function analysis() {
       d.unknown_ports.length ? card('Unrecognised ports', 'Traffic ONO has no name for (shown as Other above).',
         h('table', {}, h('thead', {}, h('tr', {}, ['Port', 'Traffic', 'Flows'].map((x, i) => h('th', { class: i ? 'num' : '' }, x)))),
           h('tbody', {}, d.unknown_ports.slice(0, 10).map((u) => h('tr', {}, h('td', { class: 'mono' }, `${u.protocol} ${u.port ?? ''}`), h('td', { class: 'num' }, bytes(u.bytes)), h('td', { class: 'num' }, num(u.flows))))))) : null,
-      talkers, geoCard);
+      geoCard);
   }
   every(60000, () => load().catch((e) => body.replaceChildren(empty('Could not load the analysis', e.message))));
 }
