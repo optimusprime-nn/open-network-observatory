@@ -5,6 +5,9 @@ live map, with the traffic flowing across it. One Rust binary does discovery, Ne
 collection, storage and the dashboard. It runs on Windows (as a service), Linux and
 FreeBSD, with an OPNsense plugin in progress.
 
+**New here? Read the [user guide](docs/USER_GUIDE.md)**: installing, a first scan, getting a good map,
+traffic, alerts, importing devices and troubleshooting, in plain language.
+
 ```text
 ono            # start everything with defaults and open http://127.0.0.1:8787
 ono demo       # explore the dashboard with an invented network (nothing is scanned)
@@ -114,7 +117,7 @@ CI runs these on Ubuntu and Windows, builds the FreeBSD package and the Windows 
 
 Security model and audit results: [docs/SECURITY.md](docs/SECURITY.md).
 
-More: [architecture](ARCHITECTURE.md), [roadmap](ROADMAP.md), [NetFlow notes](docs/NETFLOW_V9.md),
+More: [user guide](docs/USER_GUIDE.md), [architecture](ARCHITECTURE.md), [roadmap](ROADMAP.md), [NetFlow notes](docs/NETFLOW_V9.md),
 [contributing](CONTRIBUTING.md), [provenance of the original source](docs/IMPORT.md).
 
 License: [Apache-2.0](LICENSE); original attribution in [NOTICE](NOTICE). Third-party crates are
