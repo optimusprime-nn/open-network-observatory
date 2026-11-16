@@ -6,8 +6,9 @@ NetFlow v9 (RFC 3954), IPFIX (RFC 7011) and sFlow version 5. It detects the prot
 datagram, so a single UDP socket can receive all of them. NetFlow v9 specifics are documented in
 [NETFLOW_V9.md](NETFLOW_V9.md).
 
-Everything here is tested only against synthetic fixtures built from the specifications. No
-decoder has been run against a real exporter yet (see [Known gaps](#known-gaps)).
+Every decoder is tested against synthetic fixtures built from the specifications. NetFlow v9
+from OPNsense and MikroTik RouterOS has been received from real exporters (docs/VERIFICATION.md
+appliance rounds); the other formats have not met a real exporter yet (see [Known gaps](#known-gaps)).
 
 ## Common rules
 
@@ -169,7 +170,7 @@ because sFlow carries no wall clock. `template_id` is 0.
 broadcast, discards, errors, `in_unknown_protos` and `promiscuous`. A counter reported as all
 ones (2^32−1 or 2^64−1) is `None`, which is how agents report counters they cannot supply.
 These are cumulative interface counters. Rates require differencing successive samples, which
-the decoder does not do.
+the decoder does not do; the store does, for interface rates and the busy-port alert.
 
 ## Sequence numbers
 

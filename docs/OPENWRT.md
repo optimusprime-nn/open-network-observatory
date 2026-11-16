@@ -66,12 +66,12 @@ snmpd runs, which answers from the kernel's bridge table (`bridge fdb`, or
    Then on the AP: `chmod 755 /usr/bin/ono-bridge-mib`.
 
 3. Set a read-only community that only ONO's address may use, and hook the
-   script in (replace the community and address; 192.168.2.254 is the
+   script in (replace the community and address; 192.0.2.1 is the
    firewall ONO runs on):
 
    ```sh
    uci set snmpd.public.community='<community>'
-   uci set snmpd.public.source='192.168.2.254'
+   uci set snmpd.public.source='192.0.2.1'
    uci add snmpd pass
    uci set snmpd.@pass[-1].persist='1'
    uci set snmpd.@pass[-1].miboid='.1.3.6.1.2.1.17'
@@ -96,7 +96,7 @@ snmpd runs, which answers from the kernel's bridge table (`bridge fdb`, or
    Each line is a client MAC (as six numbers) and the ifIndex of the radio or
    port it is on.
 
-5. In ONO, add the community under SNMP settings (OPNsense: Services > ONO >
+5. In ONO, add the community under SNMP settings (OPNsense: Services > Network Observatory >
    Settings > SNMP) if it is not there already. The next discovery run polls
    the AP: its interfaces, and every client on its radio interfaces
    (`phy0-ap0`, `phy1-ap0`, `wlan0`, `wlan1` and so on) linked to the radio.
@@ -113,14 +113,14 @@ opkg update
 opkg install softflowd
 uci set softflowd.@softflowd[0].enabled='1'
 uci set softflowd.@softflowd[0].interface='br-lan'
-uci set softflowd.@softflowd[0].host_port='192.168.2.254:2057'
+uci set softflowd.@softflowd[0].host_port='192.0.2.1:2056'
 uci set softflowd.@softflowd[0].export_version='9'
 uci commit softflowd
 /etc/init.d/softflowd enable
 /etc/init.d/softflowd restart
 ```
 
-Use ONO's NetFlow listen address and port (OPNsense: Services > ONO >
+Use ONO's NetFlow listen address and port (OPNsense: Services > Network Observatory >
 Settings > NetFlow; the default 127.0.0.1 only accepts the firewall's own
 export, so set a LAN address or 0.0.0.0). Add the AP's address to Allowed
 exporters if that list is not empty, and allow UDP to that port from the APs
