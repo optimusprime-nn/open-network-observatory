@@ -176,7 +176,7 @@ function siteOptions(list, { all = 'All sites', none = 'No site' } = {}) {
 let timers = [];
 let cleanup = [];
 function every(ms, fn) { fn(); timers.push(setInterval(fn, ms)); }
-const pages = { overview, map, devices, device: deviceDetail, traffic, events, services, backups, compliance, logs, tools, exporters, collectors, discovery, reports, settings };
+const pages = { overview, map, devices, device: deviceDetail, traffic, analysis, events, services, backups, compliance, logs, tools, exporters, collectors, discovery, reports, settings };
 function route() {
   timers.forEach(clearInterval); timers = [];
   cleanup.forEach((f) => f()); cleanup = [];
@@ -186,7 +186,7 @@ function route() {
   document.querySelectorAll('#nav a').forEach((a) => a.classList.toggle('active', a.dataset.page === (page === 'device' ? 'devices' : page)));
   view.className = page === 'map' ? 'full' : '';
   view.replaceChildren();
-  $('#title').textContent = { overview: 'Overview', map: 'Network map', devices: 'Devices', device: 'Device', traffic: 'Traffic',
+  $('#title').textContent = { overview: 'Overview', map: 'Network map', devices: 'Devices', device: 'Device', traffic: 'Traffic', analysis: 'Traffic analysis',
     events: 'Events and alerts', services: 'Service checks', backups: 'Configuration backups', compliance: 'Compliance', logs: 'Syslog', tools: 'Tools', exporters: 'NetFlow exporters', collectors: 'Remote collectors', discovery: 'Discovery', reports: 'Reports', settings: 'Settings' }[page] || 'Overview';
   fn(arg).catch((e) => view.replaceChildren(empty('Could not load this page', e.message)));
 }
@@ -1021,6 +1021,162 @@ async function traffic() {
 }
 
 // ---------- Exporters ----------
+// ---------- traffic analysis ----------
+// Applications and categories are named from ports (no packet inspection);
+// countries come from the IP-to-country database (DB-IP Lite by default).
+const SVG_NS = 'http://www.w3.org/2000/svg';
+function svgEl(tag, attrs, ...kids) {
+  const el = document.createElementNS(SVG_NS, tag);
+  for (const [k, v] of Object.entries(attrs || {})) if (v != null) el.setAttribute(k, v);
+  for (const kid of kids.flat()) if (kid != null) el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+  return el;
+}
+const svgTitle = (text) => svgEl('title', {}, text);
+const sharePct = (part, whole) => (whole > 0 ? Math.round((part / whole) * 1000) / 10 : 0);
+let regionNames = null;
+function countryName(code) {
+  try { regionNames = regionNames || new Intl.DisplayNames([navigator.language || 'en'], { type: 'region' }); return regionNames.of(code) || code; }
+  catch { return code; }
+}
+
+// Ranked horizontal bars, largest first, one hue; the figure is printed on every row.
+function rankedBars(rows, value, fmt, label, onclick) {
+  const max = Math.max(1, ...rows.map(value));
+  return h('div', { class: 'ranked' }, rows.flatMap((r) => {
+    const v = value(r);
+    const tip = `${typeof label(r) === 'string' ? label(r) : r.name}: ${fmt(v)}`;
+    return [h('div', { class: 'name', title: tip }, label(r)),
+      h('div', { class: 'track', title: tip, style: onclick ? { cursor: 'pointer' } : {}, onclick: onclick ? () => onclick(r) : null },
+        h('div', { class: 'fill', style: { width: `${(v / max) * 100}%` } })),
+      h('div', { class: 'val' }, fmt(v))];
+  }));
+}
+
+// One whole split into at most six parts plus Other, with a legend of names and figures.
+function splitBar(rows) {
+  const total = rows.reduce((a, r) => a + r.bytes, 0);
+  if (!total) return empty('No traffic in this period', '');
+  let parts = rows.filter((r) => r.name !== 'Other').slice(0, 6);
+  const rest = total - parts.reduce((a, r) => a + r.bytes, 0);
+  if (rest > 0) parts = [...parts, { name: 'Other', bytes: rest }];
+  const color = (i, r) => (r.name === 'Other' ? 'var(--viz-other)' : `var(--viz-${i + 1})`);
+  return h('div', {},
+    h('div', { class: 'split', role: 'img', 'aria-label': 'Traffic by category' }, parts.map((r, i) => {
+      const p = sharePct(r.bytes, total);
+      return h('div', { title: `${r.name}: ${bytes(r.bytes)} (${p}%)`, style: { flex: `${r.bytes} 1 0`, background: color(i, r) } }, p >= 9 ? `${Math.round(p)}%` : '');
+    })),
+    h('div', { class: 'split-legend' }, parts.flatMap((r, i) => [h('span', { class: 'sw', style: { background: color(i, r) } }), h('span', {}, r.name),
+      h('span', { class: 'val' }, bytes(r.bytes)), h('span', { class: 'val' }, `${sharePct(r.bytes, total)}%`)])));
+}
+
+// Source-to-destination flow diagram: band width is traffic.
+function sankey(pairs) {
+  if (!pairs.length) return empty('No conversations in this period', '');
+  const name = (ip, label) => label || ip;
+  const side = (key, labelKey) => {
+    const m = new Map();
+    for (const p of pairs) {
+      const k = p[key];
+      const e = m.get(k) || { id: k, label: name(k, p[labelKey]), device: p[key + '_device'], bytes: 0 };
+      e.bytes += p.bytes; m.set(k, e);
+    }
+    return [...m.values()].sort((a, b) => b.bytes - a.bytes);
+  };
+  const left = side('src', 'src_label'), right = side('dst', 'dst_label');
+  const total = pairs.reduce((a, p) => a + p.bytes, 0) || 1;
+  const gap = 6, W = 800, x0 = 200, x1 = 600, nodeW = 10;
+  const H0 = Math.max(160, Math.max(left.length, right.length) * 26);
+  const scale = (n) => (H0 - gap * (n - 1)) / total;
+  // Each node gets at least a label's height of room; its bar stays proportional.
+  const place = (nodes) => { let y = 0; const k = scale(nodes.length); for (const n of nodes) { n.y = y; n.h = Math.max(2, n.bytes * k); n.out = 0; y += Math.max(n.h, 16) + gap; } return y - gap; };
+  const H = Math.max(place(left), place(right));
+  const L = new Map(left.map((n) => [n.id, n])), R = new Map(right.map((n) => [n.id, n]));
+  const kL = scale(left.length), kR = scale(right.length);
+  const bands = [...pairs].sort((a, b) => b.bytes - a.bytes).map((p) => {
+    const a = L.get(p.src), b = R.get(p.dst);
+    const ha = Math.max(1, p.bytes * kL), hb = Math.max(1, p.bytes * kR);
+    const ya = a.y + a.out, yb = b.y + b.out; a.out += ha; b.out += hb;
+    const xa = x0 + nodeW, xb = x1, mx = (xa + xb) / 2;
+    const d = `M${xa},${ya}C${mx},${ya} ${mx},${yb} ${xb},${yb}L${xb},${yb + hb}C${mx},${yb + hb} ${mx},${ya + ha} ${xa},${ya + ha}Z`;
+    return svgEl('path', { class: 'band', d }, svgTitle(`${a.label} → ${b.label}: ${bytes(p.bytes)}, ${num(p.flows)} flows`));
+  });
+  const nodeEls = (nodes, x, anchor, tx) => nodes.map((n) => svgEl('g', { style: n.device ? 'cursor:pointer' : null, onclick: null },
+    svgEl('rect', { x, y: n.y, width: nodeW, height: n.h, rx: 2 }, svgTitle(`${n.label}: ${bytes(n.bytes)}`)),
+    svgEl('text', { x: tx, y: n.y + n.h / 2, 'dominant-baseline': 'middle', 'text-anchor': anchor }, n.label.length > 28 ? n.label.slice(0, 27) + '…' : n.label)));
+  const svg = svgEl('svg', { class: 'sankey', viewBox: `0 0 ${W} ${H}`, width: '100%', role: 'img', 'aria-label': 'Top talkers: sources on the left, destinations on the right' },
+    ...bands, ...nodeEls(left, x0, 'end', x0 - 6), ...nodeEls(right, x1, 'start', x1 + nodeW + 6));
+  // Clicking a node with a device opens it.
+  svg.querySelectorAll('g').forEach((g, i) => {
+    const n = i < left.length ? left[i] : right[i - left.length];
+    if (n && n.device) g.addEventListener('click', () => showDevice(n.device));
+  });
+  return svg;
+}
+
+// Countries shaded by traffic: one hue, five classes on a log scale.
+function worldMap(world, countries) {
+  const by = new Map(countries.map((c) => [c.code, c]));
+  const vals = countries.map((c) => c.bytes).filter((b) => b > 0);
+  const lo = Math.log10(Math.min(...vals, 1e12)), hi = Math.log10(Math.max(...vals, 1));
+  const cls = (b) => (hi <= lo ? 5 : 1 + Math.min(4, Math.floor(((Math.log10(b) - lo) / (hi - lo)) * 5)));
+  const svg = svgEl('svg', { class: 'world', viewBox: '0 20 720 290', width: '100%', role: 'img', 'aria-label': 'Traffic by country' },
+    world.map((c) => {
+      const d = by.get(c.c);
+      return svgEl('path', { d: c.d, fill: d ? `var(--seq-${cls(d.bytes)})` : 'var(--panel-2)' },
+        svgTitle(d ? `${c.n}: ${bytes(d.bytes)}, ${num(d.flows)} flows, ${num(d.addresses)} addresses` : `${c.n}: no traffic`));
+    }));
+  const edges = [1, 2, 3, 4, 5].map((k) => 10 ** (lo + ((hi - lo) * (k - 1)) / 5));
+  const legend = h('div', { class: 'seq-legend' }, 'less', ...[1, 2, 3, 4, 5].map((k) => h('span', { class: 'sw', title: `from ${bytes(edges[k - 1])}`, style: { background: `var(--seq-${k})` } })), 'more');
+  return h('div', {}, svg, vals.length ? legend : null);
+}
+
+async function analysis() {
+  const saved = store.get('ono.analysis.minutes') || '60';
+  const minutes = h('select', { onchange: () => { store.set('ono.analysis.minutes', minutes.value); load(); } },
+    [['15', 'Last 15 min'], ['60', 'Last hour'], ['360', 'Last 6 hours'], ['1440', 'Last 24 hours'], ['10080', 'Last 7 days'], ['43200', 'Last 30 days']]
+      .map(([v, t]) => h('option', { value: v, selected: v === saved }, t)));
+  const note = h('span', { class: 'muted' });
+  const body = h('div', { class: 'analysis' });
+  view.append(h('div', { class: 'row', style: { marginBottom: '12px' } }, minutes, note, h('span', { class: 'spacer' }), h('a', { href: '#/traffic' }, 'Conversations and flow records →')), body);
+  let world = null;
+  const card = (title, help, ...kids) => h('div', { class: 'card' }, h('h2', {}, title), help ? h('p', { class: 'muted', style: { marginTop: '-6px' } }, help) : null, ...kids);
+  async function load() {
+    const [d, w] = await Promise.all([api('/traffic/analysis?minutes=' + minutes.value), world ? Promise.resolve(world) : fetch('/world.json').then((r) => r.json()).catch(() => [])]);
+    world = w;
+    note.textContent = `${bytes(d.total.bytes)} in ${num(d.total.flows)} flows`;
+    if (!d.total.flows) { body.replaceChildren(card('No traffic in this period', null, empty('Nothing received', 'Point NetFlow, IPFIX or sFlow exporters at ONO (see Exporters), or pick a longer period.'))); return; }
+    const apps = d.applications.filter((a) => a.name !== 'Other');
+    const appLabel = (r) => h('span', {}, r.name, ' ', h('span', { class: 'muted' }, r.category));
+    const g = d.geo;
+    const geoCard = card('Countries', 'Public addresses only; traffic to and from each country.',
+      !g.available
+        ? empty('No country database yet', g.error ? `ONO could not get it: ${g.error}.` : 'ONO downloads DB-IP Lite shortly after it starts (Settings: [geo] in ono.toml). Without internet access, place a .mmdb file and set [geo] file.')
+        : [world.length ? worldMap(world, d.countries) : null,
+          d.countries.length
+            ? h('table', {}, h('thead', {}, h('tr', {}, ['Country', 'Traffic', 'Share', 'Flows', 'Addresses'].map((x, i) => h('th', { class: i ? 'num' : '' }, x)))),
+              h('tbody', {}, d.countries.slice(0, 15).map((c) => h('tr', {}, h('td', {}, countryName(c.code), ' ', h('span', { class: 'muted mono' }, c.code)),
+                h('td', { class: 'num' }, bytes(c.bytes)), h('td', { class: 'num' }, `${sharePct(c.bytes, g.public_bytes)}%`), h('td', { class: 'num' }, num(c.flows)), h('td', { class: 'num' }, num(c.addresses))))))
+            : h('p', { class: 'muted' }, 'No traffic to public addresses in this period.'),
+          g.attribution ? h('p', { class: 'muted', style: { fontSize: '12px' } }, h('a', { href: 'https://db-ip.com', target: '_blank', rel: 'noopener' }, 'IP Geolocation by DB-IP'), ' (CC BY 4.0)') : null]);
+    geoCard.classList.add('wide');
+    const talkers = card('Top talkers', 'The 15 busiest source → destination pairs. Click a device to open it.', sankey(d.talkers));
+    talkers.classList.add('wide');
+    const categories = card('Categories', null, splitBar(d.categories));
+    categories.classList.add('wide');
+    body.replaceChildren(
+      categories, talkers,
+      card('Protocols', null, rankedBars(d.protocols.slice(0, 8), (r) => r.bytes, bytes, (r) => r.name)),
+      card('Applications', 'By port and protocol: encrypted traffic shows as TLS or QUIC, not the service inside.', apps.length ? rankedBars(apps.slice(0, 12), (r) => r.bytes, bytes, appLabel) : empty('No recognised applications', '')),
+      card('Flows by application', null, rankedBars([...apps].sort((a, b) => b.flows - a.flows).slice(0, 12), (r) => r.flows, num, appLabel)),
+      card('Average flow size', 'Bytes per flow, applications with at least 5 flows.', rankedBars([...apps].filter((a) => a.flows >= 5).sort((a, b) => b.avg_flow_bytes - a.avg_flow_bytes).slice(0, 12), (r) => r.avg_flow_bytes, bytes, appLabel)),
+      d.unknown_ports.length ? card('Unrecognised ports', 'Traffic ONO has no name for (shown as Other above).',
+        h('table', {}, h('thead', {}, h('tr', {}, ['Port', 'Traffic', 'Flows'].map((x, i) => h('th', { class: i ? 'num' : '' }, x)))),
+          h('tbody', {}, d.unknown_ports.slice(0, 10).map((u) => h('tr', {}, h('td', { class: 'mono' }, `${u.protocol} ${u.port ?? ''}`), h('td', { class: 'num' }, bytes(u.bytes)), h('td', { class: 'num' }, num(u.flows))))))) : null,
+      geoCard);
+  }
+  every(60000, () => load().catch((e) => body.replaceChildren(empty('Could not load the analysis', e.message))));
+}
+
 async function exporters() {
   const box = h('div'), stats = h('div'), howTo = h('div');
   // Senders whose datagrams are dropped never reach the list above.

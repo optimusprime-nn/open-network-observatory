@@ -50,6 +50,8 @@ pub struct App {
     /// The Proxmox VE poller's last results, and a way to poll now.
     pub proxmox: crate::proxmox::SharedStatus,
     pub proxmox_trigger: crate::proxmox::Trigger,
+    /// Country lookups for the traffic analysis page.
+    pub geo: Arc<crate::geo::Geo>,
     /// Flow searches waiting for remote collectors (central side).
     pub flow_queries: crate::federation::queries::FlowQueries,
     /// Windows sign-in handshakes in progress.
@@ -298,6 +300,7 @@ pub fn router(app: Shared) -> Router {
         .route("/proxmox", get(proxmox_status))
         .route("/proxmox/poll", post(proxmox_poll))
         .route("/topology", get(topology))
+        .route("/traffic/analysis", get(traffic_analysis))
         .route("/traffic/top", get(top))
         .route("/traffic/series", get(series))
         .route("/flows", get(flows))
@@ -377,6 +380,7 @@ pub fn router(app: Shared) -> Router {
         .route("/", get(index))
         .route("/app.js", get(app_js))
         .route("/app.css", get(app_css))
+        .route("/world.json", get(world_json))
         .fallback(get(index))
         .layer(middleware::from_fn_with_state(app.clone(), request_guard))
         .with_state(app)
@@ -1474,6 +1478,47 @@ async fn app_js() -> impl IntoResponse {
 
 async fn app_css() -> impl IntoResponse {
     ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], APP_CSS)
+}
+
+/// Country outlines for the traffic map: Natural Earth 1:110m (public
+/// domain), as SVG paths in an equirectangular 720x360 frame.
+const WORLD_JSON: &str = include_str!("../ui/world.json");
+
+async fn world_json() -> impl IntoResponse {
+    (
+        [
+            (header::CONTENT_TYPE, "application/json"),
+            (header::CACHE_CONTROL, "public, max-age=86400"),
+        ],
+        WORLD_JSON,
+    )
+}
+
+#[derive(Deserialize)]
+struct AnalysisQ {
+    minutes: Option<i64>,
+}
+
+/// Applications, categories, protocols, top talkers and countries of the
+/// last `minutes` (default 60). A site-limited user gets the traffic to or
+/// from their devices only.
+async fn traffic_analysis(
+    State(app): State<Shared>,
+    axum::Extension(who): axum::Extension<crate::auth::Principal>,
+    Query(q): Query<AnalysisQ>,
+) -> ApiResult {
+    let minutes = q.minutes.unwrap_or(60).clamp(1, 60 * 24 * 31);
+    let scope = crate::scope::scope(&app, &who).await?;
+    let v = blocking(&app, move |a| {
+        let only: Option<Vec<String>> = scope.map(|sc| sc.ips.iter().cloned().collect());
+        let b = a
+            .store
+            .traffic_breakdown(minutes, 15, only.as_deref())
+            .map_err(s)?;
+        Ok(crate::analysis::build(&b, &a.geo, minutes))
+    })
+    .await?;
+    Ok(Json(v))
 }
 
 /// The Proxmox VE poller's last results per server (administrators).

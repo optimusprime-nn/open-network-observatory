@@ -1,6 +1,7 @@
 //! `ono`: one binary for discovery, NetFlow collection, storage and the
 //! dashboard. Run it with no arguments to start everything and open the UI.
 
+mod analysis;
 mod auth;
 mod backups;
 mod checks;
@@ -9,6 +10,7 @@ mod csv;
 mod demo;
 mod discovery;
 mod federation;
+mod geo;
 mod identify;
 mod ldap;
 mod log;
@@ -580,6 +582,13 @@ pub(crate) fn serve(
     federation::queries::spawn(config.clone(), store.clone(), shutdown.clone());
     let (proxmox_status, proxmox_trigger) =
         proxmox::spawn(config.clone(), store.clone(), shutdown.clone());
+    let geo = geo::spawn(
+        config.clone(),
+        db.parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map_or_else(|| std::path::PathBuf::from("."), |p| p.to_path_buf()),
+        shutdown.clone(),
+    );
     let known_hosts = backups::known_hosts_path(&cfg, config_path);
     backups::spawn(
         config.clone(),
@@ -637,6 +646,7 @@ pub(crate) fn serve(
         federation: federation_status,
         proxmox: proxmox_status,
         proxmox_trigger,
+        geo,
         flow_queries: Default::default(),
         negotiate: Default::default(),
         frame_ancestors: if cfg.server.frame_ancestors.is_empty() {

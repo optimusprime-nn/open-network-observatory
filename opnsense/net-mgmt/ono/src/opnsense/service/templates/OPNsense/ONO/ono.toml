@@ -87,6 +87,10 @@ listen = {{ q(addr(s('netflow.listen_address', '127.0.0.1'), i('netflow.listen_p
 allow = {{ strs('netflow.allow') }}
 queue = {{ i('netflow.queue', '8192') }}
 
+[geo]
+enabled = true
+auto_download = {{ b('netflow.geo_download', '1') }}
+
 [discovery]
 enabled = {{ b('discovery.enabled', '0') }}
 networks = {{ strs('discovery.networks') }}

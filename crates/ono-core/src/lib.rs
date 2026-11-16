@@ -55,6 +55,7 @@ mod tests {
     }
 }
 
+pub mod apps;
 pub mod collector;
 pub mod compliance;
 pub mod inventory;
