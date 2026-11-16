@@ -22,6 +22,7 @@ class SettingsController extends IndexController
         $this->view->discoveryForm = $this->getForm('discovery');
         $this->view->snmpForm = $this->getForm('snmp');
         $this->view->proxmoxForm = $this->getForm('proxmox');
+        $this->view->formDialogServer = $this->getForm('dialogServer');
         $this->view->storageForm = $this->getForm('storage');
         $this->view->alertsForm = $this->getForm('alerts');
     }
