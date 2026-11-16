@@ -130,6 +130,19 @@ pub fn build(b: &TrafficBreakdown, geo: &Geo, minutes: i64) -> Value {
         .collect();
     countries.sort_by(|a, b| b["bytes"].as_i64().cmp(&a["bytes"].as_i64()));
 
+    // Outside addresses carry their country, so a bare IP says where it is.
+    let cc = |ip: &str| ip.parse().ok().and_then(|a| geo.country(a));
+    let talkers: Vec<Value> = b
+        .pairs
+        .iter()
+        .map(|p| {
+            let mut v = json!(p);
+            v["src_country"] = json!(cc(&p.src));
+            v["dst_country"] = json!(cc(&p.dst));
+            v
+        })
+        .collect();
+
     let st = geo.status();
     json!({
         "minutes": minutes,
@@ -138,7 +151,7 @@ pub fn build(b: &TrafficBreakdown, geo: &Geo, minutes: i64) -> Value {
         "categories": sorted(cats),
         "protocols": sorted(protos),
         "unknown_ports": unknown,
-        "talkers": b.pairs,
+        "talkers": talkers,
         "countries": countries,
         "geo": {
             "available": geo.available(),
@@ -209,6 +222,10 @@ mod tests {
         assert_eq!(protos[0]["bytes"], 13_500);
         assert_eq!(v["unknown_ports"][0]["port"], 49_999);
         assert_eq!(v["talkers"][0]["dst"], "198.51.100.1");
+        assert!(
+            v["talkers"][0]["dst_country"].is_null(),
+            "no database, no country"
+        );
         assert_eq!(v["geo"]["available"], false);
         assert!(v["countries"].as_array().unwrap().is_empty());
     }
