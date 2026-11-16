@@ -29,6 +29,9 @@ pub fn protocol_name(protocol: Option<u8>) -> String {
         Some(103) => "PIM".into(),
         Some(112) => "VRRP".into(),
         Some(132) => "SCTP".into(),
+        // 0 is IPv6 Hop-by-Hop in IANA's list, but in flow records it means the
+        // exporter did not fill the field in.
+        Some(0) => "Unknown (0)".into(),
         Some(p) => format!("IP {p}"),
         None => "Unknown".into(),
     }
@@ -52,6 +55,7 @@ const IOT: &str = "IoT";
 const MON: &str = "Monitoring";
 const CHAT: &str = "Voice and chat";
 const INFRA: &str = "Infrastructure";
+const P2P: &str = "Peer-to-peer";
 
 /// (protocol, first port, last port, name, category). Searched in order.
 const PORTS: &[(u8, u16, u16, &str, &str)] = &[
@@ -157,6 +161,33 @@ const PORTS: &[(u8, u16, u16, &str, &str)] = &[
     (TCP, 25565, 25565, "Minecraft", GAMES),
     (UDP, 3074, 3074, "Xbox Live", GAMES),
     (UDP, 3658, 3659, "PlayStation", GAMES),
+    (ANY, 6881, 6889, "BitTorrent", P2P),
+    (ANY, 51413, 51413, "BitTorrent", P2P),
+    (UDP, 6771, 6771, "BitTorrent discovery", P2P),
+    (TCP, 8384, 8384, "Syncthing GUI", P2P),
+    (ANY, 22000, 22000, "Syncthing", P2P),
+    (UDP, 21027, 21027, "Syncthing discovery", P2P),
+    (TCP, 8291, 8291, "MikroTik Winbox", REMOTE),
+    (TCP, 8728, 8729, "RouterOS API", REMOTE),
+    (UDP, 20561, 20561, "MikroTik MAC-Telnet", REMOTE),
+    (UDP, 5678, 5678, "MikroTik discovery", NET),
+    (UDP, 10001, 10001, "Ubiquiti discovery", NET),
+    (UDP, 3702, 3702, "WS-Discovery", NET),
+    (TCP, 8007, 8007, "Proxmox Backup Server", FILES),
+    (TCP, 2375, 2376, "Docker API", REMOTE),
+    (TCP, 6443, 6443, "Kubernetes API", INFRA),
+    (TCP, 10250, 10250, "Kubelet", INFRA),
+    (UDP, 4789, 4789, "VXLAN", INFRA),
+    (ANY, 9993, 9993, "ZeroTier", VPN),
+    (TCP, 9418, 9418, "Git", FILES),
+    (TCP, 5201, 5201, "iperf3", MON),
+    (UDP, 10162, 10162, "SNMP traps", MON),
+    (UDP, 5514, 5514, "Syslog", MON),
+    (UDP, 2057, 2057, "NetFlow", MON),
+    (TCP, 1880, 1880, "Node-RED", IOT),
+    (TCP, 32469, 32469, "Plex DLNA", MEDIA),
+    (UDP, 32410, 32414, "Plex discovery", MEDIA),
+    (TCP, 7547, 7547, "TR-069", INFRA),
 ];
 
 /// The application of a flow: by protocol number for protocols without
@@ -195,6 +226,13 @@ mod tests {
         assert_eq!(name(17, 51820), Some("WireGuard"));
         assert_eq!(name(17, 27050), Some("Steam"));
         assert_eq!(name(6, 49999), None);
+        assert_eq!(name(6, 51413), Some("BitTorrent"));
+        assert_eq!(name(17, 6881), Some("BitTorrent"));
+        assert_eq!(name(6, 8291), Some("MikroTik Winbox"));
+        assert_eq!(
+            classify(Some(6), Some(51413)).map(|a| a.category),
+            Some("Peer-to-peer")
+        );
         assert_eq!(classify(Some(50), None).map(|a| a.name), Some("IPsec"));
         assert_eq!(
             classify(Some(1), None).map(|a| a.category),
@@ -208,6 +246,7 @@ mod tests {
         assert_eq!(protocol_name(Some(6)), "TCP");
         assert_eq!(protocol_name(Some(58)), "ICMPv6");
         assert_eq!(protocol_name(Some(200)), "IP 200");
+        assert_eq!(protocol_name(Some(0)), "Unknown (0)");
         assert_eq!(protocol_name(None), "Unknown");
     }
 }
