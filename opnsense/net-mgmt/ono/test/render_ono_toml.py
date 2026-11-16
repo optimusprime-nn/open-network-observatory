@@ -209,8 +209,8 @@ def main():
     if doc["server"].get("cert", "") != "" or doc["server"].get("key", "") != "":
         errors.append("host names: cert/key must stay empty (export_cert.php writes the default files)")
 
-    # 2c. Proxmox: a complete entry is rendered, an incomplete one is not
-    # (it would stop ONO from starting).
+    # 2c. Proxmox: an entry is rendered once it has a URL; ONO skips one
+    # without a token and shows why.
     d = copy.deepcopy(data)
     d["OPNsense"]["ONO"]["proxmox"].update(
         enabled="1", url="https://pve1.example.net:8006", token_id="ono@pve!observatory",
@@ -229,8 +229,12 @@ def main():
         errors.append("proxmox: no authority selected must give ca_file = \"\"")
     del d["OPNsense"]["ONO"]["proxmox"]["token_secret"]
     doc = tomllib.loads(render("OPNsense/ONO/ono.toml", d))
+    if doc["proxmox"].get("servers", [{}])[0].get("token_secret") != "":
+        errors.append("proxmox: an entry without a token secret must render token_secret = \"\"")
+    del d["OPNsense"]["ONO"]["proxmox"]["url"]
+    doc = tomllib.loads(render("OPNsense/ONO/ono.toml", d))
     if "servers" in doc["proxmox"]:
-        errors.append("proxmox: an entry without a token secret was rendered")
+        errors.append("proxmox: an entry without a URL was rendered")
 
     # 3. Section missing entirely (plugin installed, never saved).
     doc = tomllib.loads(render("OPNsense/ONO/ono.toml", {"OPNsense": {}}))

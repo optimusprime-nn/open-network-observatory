@@ -1083,7 +1083,10 @@ impl Proxmox {
                 .split_once('!')
                 .is_some_and(|(user, name)| user.contains('@') && !name.is_empty())
                 && !s.token_id.contains(char::is_whitespace);
-            if !id_ok {
+            // An empty token id or secret is allowed: the entry is skipped and the
+            // settings page says what is missing, rather than ONO not starting
+            // (the OPNsense plugin passes an entry on as soon as it has a URL).
+            if !id_ok && !s.token_id.is_empty() {
                 errors.push(format!(
                     "proxmox.servers.token_id: must be user@realm!tokenname: {}",
                     s.token_id
@@ -1096,11 +1099,6 @@ impl Proxmox {
                 if path.starts_with("\\\\") || path.starts_with("//") {
                     errors.push(format!("{key}: network (UNC) paths are not allowed"));
                 }
-            }
-            if s.token_secret.is_empty() && s.token_secret_file.is_empty() {
-                errors.push(format!(
-                    "proxmox.servers: {url}: token_secret or token_secret_file is required"
-                ));
             }
         }
     }
@@ -1648,12 +1646,14 @@ mod tests {
     fn proxmox_servers_are_checked_and_their_secrets_kept() {
         let ok = "[proxmox]\nenabled = true\n[[proxmox.servers]]\nurl = 'https://pve.example:8006'\ntoken_id = 'ono@pve!obs'\ntoken_secret = 's3cret-uuid'\n";
         let c = Config::parse(ok).unwrap();
+        // Incomplete entries load (skipped when read, with the reason shown).
+        assert!(Config::parse(&ok.replace("token_secret = 's3cret-uuid'", "")).is_ok());
+        assert!(Config::parse(&ok.replace("ono@pve!obs", "")).is_ok());
         assert!(c.proxmox.servers[0].verify_tls, "on unless turned off");
         assert!(c.proxmox.servers[0].guest_agent);
         for bad in [
             ok.replace("https://pve.example:8006", "ftp://pve"),
             ok.replace("ono@pve!obs", "ono@pve"),
-            ok.replace("token_secret = 's3cret-uuid'", ""),
             format!("{ok}ca_file = '//attacker/share/ca.pem'\n"),
             ok.replace("enabled = true", "enabled = true\npoll_minutes = 0"),
         ] {

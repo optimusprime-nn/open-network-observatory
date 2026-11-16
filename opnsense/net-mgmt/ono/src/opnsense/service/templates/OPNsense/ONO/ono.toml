@@ -141,8 +141,8 @@ priv_password = {{ q(s('snmp.v3_priv_password')) }}
 [proxmox]
 enabled = {{ b('proxmox.enabled', '0') }}
 poll_minutes = {{ i('proxmox.poll_minutes', '10') }}
-{# Only a complete entry: an incomplete one would stop ONO from starting. #}
-{% if s('proxmox.url') != '' and s('proxmox.token_id') != '' and s('proxmox.token_secret') != '' %}
+{# Passed on as soon as it has a URL: ONO skips an entry without a token and its settings page says what is missing. #}
+{% if s('proxmox.url') != '' %}
 
 [[proxmox.servers]]
 url = {{ q(s('proxmox.url')) }}

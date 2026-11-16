@@ -166,9 +166,15 @@ struct Client {
 
 impl Client {
     fn new(s: &ProxmoxServer, timeout: Duration) -> Result<Self, String> {
+        if s.token_id.trim().is_empty() {
+            return Err("no token ID: enter it as user@realm!tokenname".into());
+        }
         let secret = s.token_secret()?;
         if secret.is_empty() {
-            return Err("no token secret".into());
+            return Err(
+                "no token secret: enter the secret Proxmox showed when the token was created"
+                    .into(),
+            );
         }
         let mut b = ureq::Agent::config_builder()
             .timeout_global(Some(timeout))
