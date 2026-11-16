@@ -2,8 +2,8 @@
 
 Status: the package layout and scripts here are built by CI in a FreeBSD VM
 (`.github/workflows/freebsd.yml`). See `docs/OPNSENSE_FREEBSD.md` for what that
-run has and has not actually exercised. Nothing here has been tested on an
-OPNsense appliance.
+run has and has not actually exercised. The packages have been installed and run on one
+OPNsense firewall (FreeBSD 15.1).
 
 ## Files
 

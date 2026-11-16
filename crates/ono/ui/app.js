@@ -10,7 +10,7 @@ const IMPORT_HELP = 'Create or update devices from a CSV (UTF-8, comma separated
   + 'mac, hostname: identify a device at an address ONO has not seen; without either, such a row is skipped.\n'
   + 'label: the name to show (up to 128 characters).\n'
   + 'kind: router, firewall, switch, access_point, server, workstation, printer, phone, iot or unknown; locks the type.\n'
-  + 'site: 1-64 characters. tags: separated by spaces or ;, each 1-32 of a-z 0-9 - _ . : (replaces the tags).\n'
+  + 'site: 1-64 characters. tags: separated by spaces, ; or ,, each 1-32 of a-z 0-9 - _ . : (replaces the tags).\n'
   + 'notes: up to 2000 characters. monitored: yes or no.\n'
   + 'Empty cells leave a setting unchanged; other columns are ignored. Use CSV template for an example.';
 const KINDS = ['router', 'firewall', 'switch', 'access_point', 'server', 'workstation', 'printer', 'phone', 'iot', 'unknown'];

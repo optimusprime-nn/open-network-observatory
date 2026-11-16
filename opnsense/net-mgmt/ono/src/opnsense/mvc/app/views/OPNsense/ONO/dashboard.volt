@@ -56,7 +56,7 @@
             }
             if (host === null) {
                 $('#ono_ui_note').text(
-                    '{{ lang._("The ONO web UI listens on a loopback address and cannot be opened from this browser. Use an SSH tunnel (ssh -L 8787:127.0.0.1:%s root@firewall, then http://127.0.0.1:8787/) or set a LAN listen address and a token under Settings.") }}'
+                    '{{ lang._("The ONO web UI listens on a loopback address and cannot be opened from this browser. Use an SSH tunnel (ssh -L 8787:127.0.0.1:%s root@firewall, then https://127.0.0.1:8787/ with HTTPS on, the default) or set a LAN listen address and a token under Settings.") }}'
                         .replace('%s', port)
                 );
                 return;

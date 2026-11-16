@@ -29,7 +29,7 @@ What protects what:
 | Configuration compliance | Rules hold patterns only (no secrets) and are readable by viewers; results show viewers pass/fail and counts, while the offending lines (configuration text) and the rule dry run are administrator-only. Events and alert messages name the rule and the number of offending lines, never the lines. Patterns are linear-time globs with length and count limits; at most 200 rules. Rule changes and checks are audited. |
 | Exports and reports | CSV cells a spreadsheet would run as a formula (leading `=`, `+`, `-`, `@`) are prefixed with `'`. HTML reports escape all network-supplied text and contain no script or external resources. Imports are validated completely before anything is written. |
 
-Not provided: Kerberos (Windows integrated) sign-in, sign-on logout at the provider (back-channel/RP-initiated), per-device permissions, HTTPS by default (enable `[server] tls`;
+Not provided: Windows sign-in when ONO runs on Linux or FreeBSD, sign-on logout at the provider (back-channel/RP-initiated), per-device permissions, HTTPS by default (enable `[server] tls`;
 the UI warns on plain HTTP from another machine), SNMPv3 USM receive-side time-window checks
 for requests ONO sends (it is the client there), authenticated syslog (use `allow` lists). SNMP traps: v1/v2c are filtered by community; v3 traps/informs are authenticated (and decrypted) per configured USM user, with a 150 s window, bounded key cache and per-source failure budget.
 

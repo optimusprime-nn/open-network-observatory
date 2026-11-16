@@ -326,6 +326,12 @@ read (default 5).
 tab. Elsewhere, add `[[snmp.v3]]` entries to `ono.toml` (see
 [CONFIG.md](CONFIG.md)); the Settings page shows how many are configured.
 
+**Cisco switches:** ONO also reads each switch's model, serial number and IOS or
+NX-OS version, every port's VLAN (or trunk), PoE status and error rate, and the
+MAC table of every VLAN (Cisco IOS only shows VLAN 1's unless asked per VLAN;
+ONO does that). With SNMPv3 the user's group must allow the `vlan-` contexts.
+Switch commands and details: [CISCO.md](CISCO.md).
+
 SNMP support is tested against a simulated agent, not yet against real vendor
 hardware.
 
@@ -857,6 +863,7 @@ When a server cannot be read, guests keep their place for 6 hours.
 | [packaging/freebsd/README.md](../packaging/freebsd/README.md) | FreeBSD package layout and rc.d options |
 | [DEVICE_IMPORT.md](DEVICE_IMPORT.md) | CSV import and removing devices |
 | [PROXMOX.md](PROXMOX.md) | Proxmox VE token, certificate and what is read |
+| [CISCO.md](CISCO.md) | Cisco IOS / NX-OS: what is read, SNMP setup for every VLAN, backups |
 | [OPENWRT.md](OPENWRT.md) | OpenWrt APs: LLDP, bridge table, softflowd |
 | [PROTOCOLS.md](PROTOCOLS.md), [NETFLOW_V9.md](NETFLOW_V9.md) | Flow protocols in detail |
 | [BACKUPS.md](BACKUPS.md) | Configuration backups and profiles |
