@@ -34,8 +34,14 @@
     </field>
     <field>
         <id>ono.netflow.geo_download</id>
-        <label>Countries of addresses</label>
+        <label>Countries and networks of addresses</label>
         <type>checkbox</type>
-        <help>Download DB-IP's free IP-to-Country Lite database (CC BY 4.0, about 8 MB) once a month from download.db-ip.com, for the countries on ONO's Analysis page. Lookups stay on the firewall.</help>
+        <help>Download DB-IP's free IP-to-Country Lite and IP-to-ASN Lite databases (CC BY 4.0, about 8 MB each) once a month from download.db-ip.com, for the countries and network owners on ONO's Analysis page. Lookups stay on the firewall.</help>
+    </field>
+    <field>
+        <id>ono.netflow.geo_reverse_dns</id>
+        <label>DNS names of outside addresses</label>
+        <type>checkbox</type>
+        <help>Look up the reverse DNS (PTR) names of the busiest outside addresses on the Analysis page, through the firewall's own resolver. The answers are cached for a day.</help>
     </field>
 </form>

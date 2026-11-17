@@ -46,11 +46,16 @@
                 <Default>1</Default>
                 <Required>Y</Required>
             </enabled>
-            <!-- [geo] auto_download: countries on the Analysis page -->
+            <!-- [geo] auto_download: countries and networks on the Analysis page -->
             <geo_download type="BooleanField">
                 <Default>1</Default>
                 <Required>Y</Required>
             </geo_download>
+            <!-- [geo] reverse_dns: DNS names of outside addresses -->
+            <geo_reverse_dns type="BooleanField">
+                <Default>1</Default>
+                <Required>Y</Required>
+            </geo_reverse_dns>
             <listen_address type="NetworkField">
                 <Default>127.0.0.1</Default>
                 <Required>Y</Required>

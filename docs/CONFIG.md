@@ -76,10 +76,12 @@ timeout_ms = 10000          # per API request
 servers = []                # [[proxmox.servers]] entries, see "Proxmox VE" below
 
 [geo]
-enabled = true              # countries of public addresses on the Analysis page
-auto_download = true        # fetch DB-IP's free IP-to-Country Lite (CC BY 4.0) monthly from
+enabled = true              # countries and networks of public addresses on the Analysis page
+auto_download = true        # fetch DB-IP's free IP-to-Country and IP-to-ASN Lite (CC BY 4.0) monthly from
                             #   download.db-ip.com into the state directory
 file = ""                   # a .mmdb country database to use instead (GeoLite2-Country, DB-IP)
+asn_file = ""               # a .mmdb ASN database to use instead (GeoLite2-ASN, DB-IP ASN Lite)
+reverse_dns = true          # DNS names of the busiest outside addresses (this machine's resolver)
 
 [monitor]
 enabled = true              # reachability checks of monitored devices

@@ -146,6 +146,7 @@ pre.diff { padding: 8px 12px; }
 .analysis { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(420px, 100%), 1fr)); gap: 16px; }
 .analysis > .card { min-width: 0; }
 .analysis .wide { grid-column: 1 / -1; }
+.table-scroll { overflow-x: auto; }
 .ranked { display: grid; grid-template-columns: minmax(90px, 34%) 1fr auto; gap: 6px 10px; align-items: center; }
 .ranked .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ranked .track { height: 10px; }

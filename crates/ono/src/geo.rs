@@ -1,10 +1,12 @@
-//! Countries of public addresses, for the traffic analysis page.
+//! Countries and networks (AS number and organisation) of public addresses,
+//! for the traffic analysis page.
 //!
-//! Reads a MaxMind-format (`.mmdb`) country database: DB-IP's free
-//! "IP to Country Lite" (CC BY 4.0), which ONO downloads once a month when
-//! `[geo] auto_download` is on, or a file the administrator places
-//! (`[geo] file`, for example MaxMind GeoLite2-Country). Lookups are local;
-//! the only network traffic is the monthly download from download.db-ip.com.
+//! Reads MaxMind-format (`.mmdb`) databases: DB-IP's free "IP to Country
+//! Lite" and "IP to ASN Lite" (CC BY 4.0), which ONO downloads once a month
+//! when `[geo] auto_download` is on, or files the administrator places
+//! (`[geo] file` and `asn_file`, for example MaxMind GeoLite2-Country and
+//! GeoLite2-ASN). Lookups are local; the only network traffic is the monthly
+//! download from download.db-ip.com.
 
 use crate::config::Geo as GeoConfig;
 use serde::{Deserialize, Serialize};
@@ -20,8 +22,10 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-/// File name of the downloaded database in the state directory.
+/// File name of the downloaded country database in the state directory.
 pub const DOWNLOAD_FILE: &str = "dbip-country-lite.mmdb";
+/// File name of the downloaded ASN database in the state directory.
+pub const ASN_DOWNLOAD_FILE: &str = "dbip-asn-lite.mmdb";
 /// Largest download (gzip) and database accepted.
 const MAX_GZ: u64 = 64 << 20;
 const MAX_DB: u64 = 256 << 20;
@@ -30,9 +34,55 @@ const REFRESH: Duration = Duration::from_secs(30 * 86_400);
 /// Wait this long after a failed download before trying again.
 const RETRY: Duration = Duration::from_secs(6 * 3600);
 
+/// The two databases ONO reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Country,
+    Asn,
+}
+
+impl Kind {
+    const ALL: [Kind; 2] = [Kind::Country, Kind::Asn];
+
+    /// The part of DB-IP's file name: `dbip-{slug}-lite-YYYY-MM.mmdb.gz`.
+    fn slug(self) -> &'static str {
+        match self {
+            Kind::Country => "country",
+            Kind::Asn => "asn",
+        }
+    }
+
+    pub fn download_file(self) -> &'static str {
+        match self {
+            Kind::Country => DOWNLOAD_FILE,
+            Kind::Asn => ASN_DOWNLOAD_FILE,
+        }
+    }
+
+    /// The configured file for this database (empty = the downloaded one).
+    fn configured(self, cfg: &GeoConfig) -> &str {
+        match self {
+            Kind::Country => cfg.file.trim(),
+            Kind::Asn => cfg.asn_file.trim(),
+        }
+    }
+
+    fn url(self, month: &str) -> String {
+        format!(
+            "https://download.db-ip.com/free/dbip-{}-lite-{month}.mmdb.gz",
+            self.slug()
+        )
+    }
+
+    /// Whether a database's `database_type` is of this kind.
+    fn matches(self, database_type: &str) -> bool {
+        database_type.to_ascii_lowercase().contains(self.slug())
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Status {
-    /// The database in use: "DBIP-Country-Lite", "GeoLite2-Country", ...
+    /// The database in use: "DBIP-Country-Lite", "GeoLite2-ASN", ...
     pub database: Option<String>,
     pub path: Option<String>,
     /// When the database was built (ms since the epoch).
@@ -44,9 +94,84 @@ pub struct Status {
 }
 
 #[derive(Default)]
-pub struct Geo {
+struct Db {
     reader: RwLock<Option<maxminddb::Reader<Vec<u8>>>>,
     status: Mutex<Status>,
+}
+
+impl Db {
+    fn available(&self) -> bool {
+        self.reader.read().map(|r| r.is_some()).unwrap_or(false)
+    }
+
+    fn status(&self) -> Status {
+        self.status.lock().map(|s| s.clone()).unwrap_or_default()
+    }
+
+    fn set_error(&self, e: impl Into<String>) {
+        if let Ok(mut s) = self.status.lock() {
+            s.last_error = Some(e.into());
+        }
+    }
+
+    fn clear(&self) {
+        if let Ok(mut r) = self.reader.write() {
+            *r = None;
+        }
+    }
+
+    fn load(&self, kind: Kind, path: &Path) -> Result<(), String> {
+        let meta = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        if meta.len() > MAX_DB {
+            return Err(format!("{}: larger than 256 MiB", path.display()));
+        }
+        let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let reader = maxminddb::Reader::from_source(bytes)
+            .map_err(|e| format!("{}: not a MaxMind database: {e}", path.display()))?;
+        let db_type = reader.metadata().database_type.clone();
+        if !kind.matches(&db_type) {
+            return Err(format!(
+                "{}: a {db_type} database, not a{} database",
+                path.display(),
+                match kind {
+                    Kind::Country => " country",
+                    Kind::Asn => "n ASN",
+                }
+            ));
+        }
+        let built = i64::try_from(reader.metadata().build_epoch)
+            .ok()
+            .map(|s| s * 1000);
+        if let Ok(mut s) = self.status.lock() {
+            s.attribution = db_type
+                .to_ascii_lowercase()
+                .contains("dbip")
+                .then(|| "IP geolocation by DB-IP (https://db-ip.com), CC BY 4.0".to_string());
+            s.database = Some(db_type);
+            s.path = Some(path.display().to_string());
+            s.built_ms = built;
+            s.last_error = None;
+        }
+        if let Ok(mut r) = self.reader.write() {
+            *r = Some(reader);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+pub struct Geo {
+    country: Db,
+    asn: Db,
+}
+
+/// The network an address belongs to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Owner {
+    /// Autonomous system number (13335 for Cloudflare).
+    pub asn: u32,
+    /// The organisation that holds the AS ("Cloudflare, Inc.").
+    pub org: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -61,6 +186,15 @@ struct CountryRecord<'a> {
 struct Iso<'a> {
     #[serde(default)]
     iso_code: Option<&'a str>,
+}
+
+/// GeoLite2-ASN and DB-IP ASN Lite use the same field names.
+#[derive(Deserialize)]
+struct AsnRecord<'a> {
+    #[serde(default)]
+    autonomous_system_number: Option<u32>,
+    #[serde(borrow, default)]
+    autonomous_system_organization: Option<&'a str>,
 }
 
 /// Whether an address is on the public internet (worth a country).
@@ -91,12 +225,19 @@ pub fn is_public(ip: IpAddr) -> bool {
 }
 
 impl Geo {
+    fn db(&self, kind: Kind) -> &Db {
+        match kind {
+            Kind::Country => &self.country,
+            Kind::Asn => &self.asn,
+        }
+    }
+
     /// The ISO 3166-1 alpha-2 code of a public address, if the database has it.
     pub fn country(&self, ip: IpAddr) -> Option<String> {
         if !is_public(ip) {
             return None;
         }
-        let guard = self.reader.read().ok()?;
+        let guard = self.country.reader.read().ok()?;
         let reader = guard.as_ref()?;
         let rec: CountryRecord = reader.lookup(ip).ok()?.decode().ok()??;
         rec.country
@@ -105,63 +246,66 @@ impl Geo {
             .map(str::to_string)
     }
 
+    /// The AS number and organisation of a public address, if the ASN
+    /// database has it.
+    pub fn owner(&self, ip: IpAddr) -> Option<Owner> {
+        if !is_public(ip) {
+            return None;
+        }
+        let guard = self.asn.reader.read().ok()?;
+        let reader = guard.as_ref()?;
+        let rec: AsnRecord = reader.lookup(ip).ok()?.decode().ok()??;
+        Some(Owner {
+            asn: rec.autonomous_system_number?,
+            org: rec
+                .autonomous_system_organization
+                .map(str::trim)
+                .filter(|o| !o.is_empty())
+                .map(str::to_string),
+        })
+    }
+
+    /// Whether the country database is loaded.
     pub fn available(&self) -> bool {
-        self.reader.read().map(|r| r.is_some()).unwrap_or(false)
+        self.country.available()
     }
 
+    /// Whether the ASN database is loaded.
+    pub fn asn_available(&self) -> bool {
+        self.asn.available()
+    }
+
+    /// The country database's status.
     pub fn status(&self) -> Status {
-        self.status.lock().map(|s| s.clone()).unwrap_or_default()
+        self.country.status()
     }
 
-    fn set_error(&self, e: impl Into<String>) {
-        if let Ok(mut s) = self.status.lock() {
-            s.last_error = Some(e.into());
-        }
+    /// The ASN database's status.
+    pub fn asn_status(&self) -> Status {
+        self.asn.status()
     }
 
-    /// Load (or replace) the database from `path`.
+    /// Load (or replace) the country database from `path`.
+    #[cfg(test)]
     pub fn load(&self, path: &Path) -> Result<(), String> {
-        let meta = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        if meta.len() > MAX_DB {
-            return Err(format!("{}: larger than 256 MiB", path.display()));
-        }
-        let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let reader = maxminddb::Reader::from_source(bytes)
-            .map_err(|e| format!("{}: not a MaxMind database: {e}", path.display()))?;
-        let kind = reader.metadata().database_type.clone();
-        if !kind.to_ascii_lowercase().contains("country") {
-            return Err(format!(
-                "{}: a {kind} database, not a country database",
-                path.display()
-            ));
-        }
-        let built = i64::try_from(reader.metadata().build_epoch)
-            .ok()
-            .map(|s| s * 1000);
-        if let Ok(mut s) = self.status.lock() {
-            s.attribution = kind
-                .to_ascii_lowercase()
-                .contains("dbip")
-                .then(|| "IP geolocation by DB-IP (https://db-ip.com), CC BY 4.0".to_string());
-            s.database = Some(kind);
-            s.path = Some(path.display().to_string());
-            s.built_ms = built;
-            s.last_error = None;
-        }
-        if let Ok(mut r) = self.reader.write() {
-            *r = Some(reader);
-        }
-        Ok(())
+        self.country.load(Kind::Country, path)
+    }
+
+    /// Load (or replace) the ASN database from `path`.
+    #[cfg(test)]
+    pub fn load_asn(&self, path: &Path) -> Result<(), String> {
+        self.asn.load(Kind::Asn, path)
     }
 }
 
-/// Where the database is read from: the configured file, else the
-/// downloaded one in the state directory.
-pub fn db_path(cfg: &GeoConfig, state_dir: &Path) -> PathBuf {
-    if cfg.file.trim().is_empty() {
-        state_dir.join(DOWNLOAD_FILE)
+/// Where a database is read from: its configured file, else the downloaded
+/// one in the state directory.
+pub fn db_path(cfg: &GeoConfig, state_dir: &Path, kind: Kind) -> PathBuf {
+    let configured = kind.configured(cfg);
+    if configured.is_empty() {
+        state_dir.join(kind.download_file())
     } else {
-        PathBuf::from(cfg.file.trim())
+        PathBuf::from(configured)
     }
 }
 
@@ -174,9 +318,9 @@ fn months(now: chrono::DateTime<chrono::Utc>) -> [String; 2] {
     [format!("{y:04}-{m:02}"), format!("{py:04}-{pm:02}")]
 }
 
-/// Download DB-IP Lite into `dest` (via a temporary file), trying this
-/// month's file and then last month's.
-pub fn download(dest: &Path) -> Result<(), String> {
+/// Download a DB-IP Lite database into `dest` (via a temporary file),
+/// trying this month's file and then last month's.
+pub fn download(dest: &Path, kind: Kind) -> Result<(), String> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(300)))
         .http_status_as_error(false)
@@ -188,7 +332,7 @@ pub fn download(dest: &Path) -> Result<(), String> {
         .into();
     let mut last = String::new();
     for month in months(chrono::Utc::now()) {
-        let url = format!("https://download.db-ip.com/free/dbip-country-lite-{month}.mmdb.gz");
+        let url = kind.url(&month);
         let mut res = match agent.get(&url).call() {
             Ok(r) => r,
             Err(e) => {
@@ -232,9 +376,62 @@ fn age(path: &Path) -> Option<Duration> {
     SystemTime::now().duration_since(m).ok()
 }
 
-/// Load the database now, then keep it current: download DB-IP Lite when
-/// it is missing or a month old (with `auto_download`), and pick up a new
-/// or changed file.
+/// What the background thread remembers about one database.
+#[derive(Default)]
+struct Tracker {
+    loaded: Option<(PathBuf, Option<SystemTime>)>,
+    failed_at: Option<SystemTime>,
+}
+
+impl Geo {
+    /// One pass for one database: download it when it is missing or a month
+    /// old (with `auto_download`), and load a new or changed file.
+    fn refresh(&self, kind: Kind, cfg: &GeoConfig, state_dir: &Path, t: &mut Tracker) {
+        let db = self.db(kind);
+        let path = db_path(cfg, state_dir, kind);
+        let downloaded = kind.configured(cfg).is_empty();
+        let stale = age(&path).is_none_or(|a| a > REFRESH);
+        let may_retry = t
+            .failed_at
+            .and_then(|at| SystemTime::now().duration_since(at).ok())
+            .is_none_or(|d| d > RETRY);
+        if downloaded && cfg.auto_download && stale && may_retry {
+            match download(&path, kind) {
+                Ok(()) => {
+                    t.failed_at = None;
+                    if let Ok(mut s) = db.status.lock() {
+                        s.last_download_ms = Some(ono_store::now_ms());
+                    }
+                    crate::log::info(format!(
+                        "geo: downloaded DB-IP {} Lite to {}",
+                        kind.slug(),
+                        path.display()
+                    ));
+                }
+                Err(e) => {
+                    t.failed_at = Some(SystemTime::now());
+                    crate::log::warn(format!("geo: {} download failed: {e}", kind.slug()));
+                    db.set_error(format!("download failed: {e}"));
+                }
+            }
+        }
+        let mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+        if mtime.is_none() {
+            return;
+        }
+        if t.loaded.as_ref() != Some(&(path.clone(), mtime)) {
+            if let Err(e) = db.load(kind, &path) {
+                crate::log::warn(format!("geo: {e}"));
+                db.set_error(e);
+            }
+            t.loaded = Some((path, mtime));
+        }
+    }
+}
+
+/// Load the databases now, then keep them current: download DB-IP Lite when
+/// a file is missing or a month old (with `auto_download`), and pick up new
+/// or changed files.
 pub fn spawn(
     config: Arc<RwLock<crate::config::Config>>,
     state_dir: PathBuf,
@@ -245,12 +442,11 @@ pub fn spawn(
     thread::Builder::new()
         .name("ono-geo".into())
         .spawn(move || {
-            let mut loaded: Option<(PathBuf, Option<SystemTime>)> = None;
-            let mut failed_at: Option<SystemTime> = None;
+            let mut trackers: [Tracker; 2] = Default::default();
             let mut first = true;
             while !shutdown.load(Ordering::Relaxed) {
                 if !first {
-                    // Check every minute; cheap (a stat).
+                    // Check every minute; cheap (a stat per file).
                     for _ in 0..60 {
                         if shutdown.load(Ordering::Relaxed) {
                             return;
@@ -260,50 +456,12 @@ pub fn spawn(
                 }
                 first = false;
                 let cfg = config.read().map(|c| c.geo.clone()).unwrap_or_default();
-                if !cfg.enabled {
-                    if let Ok(mut r) = g.reader.write() {
-                        *r = None;
-                    }
-                    loaded = None;
-                    continue;
-                }
-                let path = db_path(&cfg, &state_dir);
-                let downloaded = cfg.file.trim().is_empty();
-                let stale = age(&path).is_none_or(|a| a > REFRESH);
-                let may_retry = failed_at
-                    .and_then(|t| SystemTime::now().duration_since(t).ok())
-                    .is_none_or(|d| d > RETRY);
-                if downloaded && cfg.auto_download && stale && may_retry {
-                    match download(&path) {
-                        Ok(()) => {
-                            failed_at = None;
-                            if let Ok(mut s) = g.status.lock() {
-                                s.last_download_ms = Some(ono_store::now_ms());
-                            }
-                            crate::log::info(format!(
-                                "geo: downloaded DB-IP Lite to {}",
-                                path.display()
-                            ));
-                        }
-                        Err(e) => {
-                            failed_at = Some(SystemTime::now());
-                            crate::log::warn(format!("geo: download failed: {e}"));
-                            g.set_error(format!("download failed: {e}"));
-                        }
-                    }
-                }
-                let mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
-                if mtime.is_none() {
-                    continue;
-                }
-                if loaded.as_ref() != Some(&(path.clone(), mtime)) {
-                    match g.load(&path) {
-                        Ok(()) => loaded = Some((path, mtime)),
-                        Err(e) => {
-                            crate::log::warn(format!("geo: {e}"));
-                            g.set_error(e);
-                            loaded = Some((path, mtime));
-                        }
+                for (kind, t) in Kind::ALL.into_iter().zip(trackers.iter_mut()) {
+                    if cfg.enabled {
+                        g.refresh(kind, &cfg, &state_dir, t);
+                    } else {
+                        g.db(kind).clear();
+                        t.loaded = None;
                     }
                 }
             }
@@ -350,10 +508,51 @@ mod tests {
     }
 
     #[test]
-    fn no_database_no_country() {
+    fn download_urls_and_files() {
+        assert_eq!(
+            Kind::Country.url("2026-11"),
+            "https://download.db-ip.com/free/dbip-country-lite-2026-11.mmdb.gz"
+        );
+        assert_eq!(
+            Kind::Asn.url("2026-11"),
+            "https://download.db-ip.com/free/dbip-asn-lite-2026-11.mmdb.gz"
+        );
+        let mut cfg = GeoConfig::default();
+        let state = Path::new("/var/db/ono");
+        assert_eq!(
+            db_path(&cfg, state, Kind::Asn),
+            state.join("dbip-asn-lite.mmdb")
+        );
+        cfg.asn_file = " /data/GeoLite2-ASN.mmdb ".into();
+        assert_eq!(
+            db_path(&cfg, state, Kind::Asn),
+            PathBuf::from("/data/GeoLite2-ASN.mmdb")
+        );
+        assert_eq!(
+            db_path(&cfg, state, Kind::Country),
+            state.join("dbip-country-lite.mmdb"),
+            "each database has its own setting"
+        );
+    }
+
+    #[test]
+    fn database_types() {
+        assert!(Kind::Country.matches("DBIP-Country-Lite"));
+        assert!(Kind::Country.matches("GeoLite2-Country"));
+        assert!(Kind::Asn.matches("DBIP-ASN-Lite (compat=GeoLite2-ASN)"));
+        assert!(Kind::Asn.matches("GeoLite2-ASN"));
+        assert!(!Kind::Asn.matches("GeoLite2-Country"));
+        assert!(!Kind::Country.matches("GeoLite2-ASN"));
+    }
+
+    #[test]
+    fn no_database_no_country_or_owner() {
         let g = Geo::default();
         assert!(!g.available());
+        assert!(!g.asn_available());
         assert_eq!(g.country("8.8.8.8".parse().unwrap()), None);
+        assert_eq!(g.owner("8.8.8.8".parse().unwrap()), None);
         assert!(g.load(Path::new("/nonexistent/x.mmdb")).is_err());
+        assert!(g.load_asn(Path::new("/nonexistent/x.mmdb")).is_err());
     }
 }
