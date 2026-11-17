@@ -1188,7 +1188,7 @@ async function exporters() {
   const renderHowTo = (listen) => {
     if (listen === shownFor) return;
     shownFor = listen;
-    const m = /^[?(.*?)]?:(d+)$/.exec(listen || '');
+    const m = /^\[?(.*?)\]?:(\d+)$/.exec(listen || '');
     const host = m ? m[1] : '', port = m ? m[2] : '2055';
     const local = host === '127.0.0.1' || host === '::1';
     const dest = local ? `${host}:${port}` : `<this server>:${port}`;
