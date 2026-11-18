@@ -1105,17 +1105,24 @@ impl Proxmox {
     }
 }
 
-/// Countries of public addresses (traffic analysis).
+/// Countries, networks and names of public addresses (traffic analysis).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Geo {
     pub enabled: bool,
-    /// Download DB-IP's free IP-to-Country Lite database (CC BY 4.0) once a
-    /// month into the state directory. Used when `file` is empty.
+    /// Download DB-IP's free IP-to-Country Lite and IP-to-ASN Lite databases
+    /// (CC BY 4.0) once a month into the state directory. Each is used when
+    /// its own file setting is empty.
     pub auto_download: bool,
     /// A country database to use instead (`.mmdb`: MaxMind GeoLite2-Country
     /// or DB-IP). Empty = the downloaded one.
     pub file: String,
+    /// An ASN database to use instead (`.mmdb`: MaxMind GeoLite2-ASN or
+    /// DB-IP ASN Lite). Empty = the downloaded one.
+    pub asn_file: String,
+    /// Look up the reverse DNS names of outside addresses for the Analysis
+    /// page, through this machine's resolver.
+    pub reverse_dns: bool,
 }
 
 impl Default for Geo {
@@ -1124,6 +1131,8 @@ impl Default for Geo {
             enabled: true,
             auto_download: true,
             file: String::new(),
+            asn_file: String::new(),
+            reverse_dns: true,
         }
     }
 }
@@ -1432,8 +1441,13 @@ impl Config {
         }
         self.backups.validate(&mut errors);
         self.proxmox.validate(&mut errors);
-        if self.geo.file.starts_with("\\\\") || self.geo.file.starts_with("//") {
-            errors.push("geo.file: network (UNC) paths are not allowed".into());
+        for (key, path) in [
+            ("geo.file", &self.geo.file),
+            ("geo.asn_file", &self.geo.asn_file),
+        ] {
+            if path.starts_with("\\\\") || path.starts_with("//") {
+                errors.push(format!("{key}: network (UNC) paths are not allowed"));
+            }
         }
         self.federation.validate(&mut errors);
         if errors.is_empty() {

@@ -16,6 +16,7 @@ mod ldap;
 mod log;
 mod metrics;
 mod monitor;
+mod names;
 mod negotiate;
 mod net;
 mod oidc;
@@ -329,6 +330,8 @@ fn run_demo(listen: SocketAddr, open: bool) -> Result<(), String> {
     cfg.syslog.listen = "127.0.0.1:0".into();
     cfg.traps.listen = "127.0.0.1:0".into();
     cfg.alerts.exporter_silent_minutes = 0;
+    // The demo invents public addresses: no reverse DNS queries for them.
+    cfg.geo.reverse_dns = false;
     // Seeded backups only; nothing is fetched on a schedule.
     cfg.backups.enabled = false;
     cfg.backups.profiles = vec![demo::demo_backup_profile()];
@@ -582,6 +585,7 @@ pub(crate) fn serve(
     federation::queries::spawn(config.clone(), store.clone(), shutdown.clone());
     let (proxmox_status, proxmox_trigger) =
         proxmox::spawn(config.clone(), store.clone(), shutdown.clone());
+    let names = names::spawn();
     let geo = geo::spawn(
         config.clone(),
         db.parent()
@@ -647,6 +651,7 @@ pub(crate) fn serve(
         proxmox: proxmox_status,
         proxmox_trigger,
         geo,
+        names,
         flow_queries: Default::default(),
         negotiate: Default::default(),
         frame_ancestors: if cfg.server.frame_ancestors.is_empty() {

@@ -38,7 +38,7 @@ In the dashboard you get:
 - **Network map**: devices and the links between them, with live traffic.
 - **Devices**: the inventory, with a panel per device (addresses, ports,
   interfaces, connections, availability, logs, tools).
-- **Traffic**, **Analysis** and **Exporters**: who talks to whom, which applications and countries, from NetFlow, IPFIX or
+- **Traffic**, **Analysis** and **Exporters**: who talks to whom, which applications, countries and networks, from NetFlow, IPFIX or
   sFlow.
 - **Events**: alerts such as a device going down, a new device, a busy port.
 - Also **Services** (web, port, certificate and DNS checks), **Backups**,
@@ -491,7 +491,8 @@ An exporter missing from both lists never reached ONO; see
 **Analysis** breaks a period (15 minutes to 30 days) down by what the traffic
 is and where it goes: categories, protocols, applications, flows and average
 flow size per application, the 15 busiest source → destination pairs as a
-flow diagram, and a world map of traffic by country.
+flow diagram, who the busiest outside addresses belong to, traffic by network
+owner, and a world map of traffic by country.
 
 - Applications are named from the port and protocol (TCP 993 is IMAPS, UDP
   51820 is WireGuard). ONO sees flow records, not packet contents, so
@@ -499,8 +500,16 @@ flow diagram, and a world map of traffic by country.
 - Countries come from DB-IP's free IP-to-Country Lite database, which ONO
   downloads once a month. Only public addresses get a country. To use your
   own database (for example MaxMind GeoLite2), set `[geo] file`; to stop the
-  download, set `[geo] auto_download = false` (OPNsense: untick **Countries of
-  addresses** on the NetFlow tab).
+  download, set `[geo] auto_download = false` (OPNsense: untick **Countries and
+  networks of addresses** on the NetFlow tab).
+- **Outside addresses** lists the busiest public addresses with the
+  organisation that holds their network (AS number, from DB-IP's free
+  IP-to-ASN Lite database, downloaded with the country one), their reverse
+  DNS name and country. Click an address for its registration record. The
+  same owner shows next to outside addresses in the flow diagram, and
+  **Networks** totals traffic per owner. `[geo] asn_file` uses your own ASN
+  database (GeoLite2-ASN); `[geo] reverse_dns = false` (OPNsense: **DNS names
+  of outside addresses**) stops the name lookups.
 
 Details: [TRAFFIC_ANALYSIS.md](TRAFFIC_ANALYSIS.md).
 
@@ -882,7 +891,7 @@ When a server cannot be read, guests keep their place for 6 hours.
 | [DEVICE_IMPORT.md](DEVICE_IMPORT.md) | CSV import and removing devices |
 | [PROXMOX.md](PROXMOX.md) | Proxmox VE token, certificate and what is read |
 | [CISCO.md](CISCO.md) | Cisco IOS / NX-OS: what is read, SNMP setup for every VLAN, backups |
-| [TRAFFIC_ANALYSIS.md](TRAFFIC_ANALYSIS.md) | The Analysis page: how applications are named, countries and the DB-IP download |
+| [TRAFFIC_ANALYSIS.md](TRAFFIC_ANALYSIS.md) | The Analysis page: how applications are named, countries, network owners, DNS names and the DB-IP downloads |
 | [OPENWRT.md](OPENWRT.md) | OpenWrt APs: LLDP, bridge table, softflowd |
 | [PROTOCOLS.md](PROTOCOLS.md), [NETFLOW_V9.md](NETFLOW_V9.md) | Flow protocols in detail |
 | [BACKUPS.md](BACKUPS.md) | Configuration backups and profiles |

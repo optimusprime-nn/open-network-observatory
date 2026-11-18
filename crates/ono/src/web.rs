@@ -52,6 +52,7 @@ pub struct App {
     pub proxmox_trigger: crate::proxmox::Trigger,
     /// Country lookups for the traffic analysis page.
     pub geo: Arc<crate::geo::Geo>,
+    pub names: Arc<crate::names::Names>,
     /// Flow searches waiting for remote collectors (central side).
     pub flow_queries: crate::federation::queries::FlowQueries,
     /// Windows sign-in handshakes in progress.
@@ -301,6 +302,7 @@ pub fn router(app: Shared) -> Router {
         .route("/proxmox/poll", post(proxmox_poll))
         .route("/topology", get(topology))
         .route("/traffic/analysis", get(traffic_analysis))
+        .route("/traffic/owner", get(traffic_owner))
         .route("/traffic/top", get(top))
         .route("/traffic/series", get(series))
         .route("/flows", get(flows))
@@ -1515,7 +1517,52 @@ async fn traffic_analysis(
             .store
             .traffic_breakdown(minutes, 15, only.as_deref())
             .map_err(s)?;
-        Ok(crate::analysis::build(&b, &a.geo, minutes))
+        let rdns = a
+            .config
+            .read()
+            .map(|c| c.geo.enabled && c.geo.reverse_dns)
+            .unwrap_or(false);
+        Ok(crate::analysis::build(&b, &a.geo, &a.names, rdns, minutes))
+    })
+    .await?;
+    Ok(Json(v))
+}
+
+#[derive(Deserialize)]
+struct OwnerQ {
+    ip: String,
+}
+
+/// Who an address belongs to: country and network (AS number and
+/// organisation) from the local databases, and its reverse DNS name (looked
+/// up now when it is not cached and `[geo] reverse_dns` is on).
+async fn traffic_owner(State(app): State<Shared>, Query(q): Query<OwnerQ>) -> ApiResult {
+    let ip: std::net::IpAddr =
+        q.ip.trim()
+            .parse()
+            .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "ip: not an IP address".into()))?;
+    let v = blocking(&app, move |a| {
+        let rdns = a
+            .config
+            .read()
+            .map(|c| c.geo.enabled && c.geo.reverse_dns)
+            .unwrap_or(false);
+        let public = crate::geo::is_public(ip);
+        let name = if public && rdns {
+            a.names.resolve_now(ip)
+        } else {
+            None
+        };
+        let owner = a.geo.owner(ip);
+        Ok(serde_json::json!({
+            "ip": ip.to_string(),
+            "public": public,
+            "country": a.geo.country(ip),
+            "asn": owner.as_ref().map(|o| o.asn),
+            "org": owner.and_then(|o| o.org),
+            "name": name,
+            "reverse_dns": rdns,
+        }))
     })
     .await?;
     Ok(Json(v))

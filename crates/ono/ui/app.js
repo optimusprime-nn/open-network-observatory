@@ -1069,16 +1069,28 @@ function splitBar(rows) {
       h('span', { class: 'val' }, bytes(r.bytes)), h('span', { class: 'val' }, `${sharePct(r.bytes, total)}%`)])));
 }
 
+// Who an outside address belongs to, in one line: "Quad9 (AS19281) · dns9.quad9.net · CH".
+function ownerText(o) {
+  if (!o) return '';
+  return [o.org ? `${o.org}${o.asn ? ` (AS${o.asn})` : ''}` : (o.asn ? `AS${o.asn}` : ''), o.name, o.country].filter(Boolean).join(' · ');
+}
+// A short owner name for a label: the organisation's first words.
+function shortOrg(org) {
+  const s = (org || '').replace(/,?\s+(inc|llc|ltd|limited|gmbh|corp|corporation|co|b\.v|s\.a|pty)\.?$/i, '');
+  return s.length > 18 ? s.slice(0, 17) + '…' : s;
+}
+
 // Source-to-destination flow diagram: band width is traffic.
 function sankey(pairs) {
   if (!pairs.length) return empty('No conversations in this period', '');
-  // A device name, else the address with its country (outside addresses).
-  const name = (ip, label, cc) => label || (cc ? `${ip} · ${cc}` : ip);
+  // A device name, else the address with its owner and country (outside addresses).
+  const name = (ip, label, o) => label || (o && (o.org || o.country) ? [o.org ? shortOrg(o.org) : ip, o.country].filter(Boolean).join(' · ') : ip);
   const side = (key, labelKey) => {
     const m = new Map();
     for (const p of pairs) {
       const k = p[key];
-      const e = m.get(k) || { id: k, label: name(k, p[labelKey], p[key + '_country']), device: p[key + '_device'], bytes: 0 };
+      const o = p[key + '_owner'];
+      const e = m.get(k) || { id: k, label: name(k, p[labelKey], o), tip: o ? `${k}: ${ownerText(o)}` : null, device: p[key + '_device'], bytes: 0 };
       e.bytes += p.bytes; m.set(k, e);
     }
     return [...m.values()].sort((a, b) => b.bytes - a.bytes);
@@ -1102,8 +1114,8 @@ function sankey(pairs) {
     return svgEl('path', { class: 'band', d }, svgTitle(`${a.label} → ${b.label}: ${bytes(p.bytes)}, ${num(p.flows)} flows`));
   });
   const nodeEls = (nodes, x, anchor, tx) => nodes.map((n) => svgEl('g', { style: n.device ? 'cursor:pointer' : null, onclick: null },
-    svgEl('rect', { x, y: n.y, width: nodeW, height: n.h, rx: 2 }, svgTitle(`${n.label}: ${bytes(n.bytes)}`)),
-    svgEl('text', { x: tx, y: n.y + n.h / 2, 'dominant-baseline': 'middle', 'text-anchor': anchor }, n.label.length > 28 ? n.label.slice(0, 27) + '…' : n.label)));
+    svgEl('rect', { x, y: n.y, width: nodeW, height: n.h, rx: 2 }, svgTitle(`${n.tip || n.label}: ${bytes(n.bytes)}`)),
+    svgEl('text', { x: tx, y: n.y + n.h / 2, 'dominant-baseline': 'middle', 'text-anchor': anchor }, n.label.length > 28 ? n.label.slice(0, 27) + '…' : n.label, n.tip ? svgTitle(n.tip) : null)));
   const svg = svgEl('svg', { class: 'sankey', viewBox: `0 0 ${W} ${H}`, width: '100%', role: 'img', 'aria-label': 'Top talkers: sources on the left, destinations on the right' },
     ...bands, ...nodeEls(left, x0, 'end', x0 - 6), ...nodeEls(right, x1, 'start', x1 + nodeW + 6));
   // Clicking a node with a device opens it.
@@ -1164,8 +1176,31 @@ async function analysis() {
     talkers.classList.add('wide');
     const categories = card('Categories', null, splitBar(d.categories));
     categories.classList.add('wide');
+    // Who the busiest outside addresses belong to.
+    const ow = d.owners || {};
+    const outsideRows = d.outside || [];
+    const outside = card('Outside addresses', 'The busiest public addresses: who holds the network (AS), the reverse DNS name and the country. Click an address for its registration record.',
+      !outsideRows.length ? h('p', { class: 'muted' }, 'No traffic to public addresses in this period.')
+        : h('div', { class: 'table-scroll' }, h('table', {}, h('thead', {}, h('tr', {}, ['Address', 'Network', 'Country', 'Traffic', 'Flows'].map((x, i) => h('th', { class: i > 2 ? 'num' : '' }, x)))),
+          h('tbody', {}, outsideRows.map((a) => h('tr', {},
+            h('td', {}, h('a', { class: 'mono', href: `https://rdap.org/ip/${encodeURIComponent(a.ip)}`, target: '_blank', rel: 'noopener noreferrer', title: 'Registration record (RDAP) of this address' }, a.ip),
+              h('div', { class: 'muted', style: { fontSize: '12px', wordBreak: 'break-all' } }, a.name || (a.name_pending ? 'looking up the name…' : (ow.reverse_dns ? 'no DNS name' : '')))),
+            h('td', {}, a.org || (a.asn ? '' : h('span', { class: 'muted' }, ow.available ? 'unknown' : '–')),
+              a.asn ? h('div', { class: 'muted mono', style: { fontSize: '12px' } }, `AS${a.asn}`) : null),
+            h('td', {}, a.country ? [countryName(a.country), ' ', h('span', { class: 'muted mono' }, a.country)] : h('span', { class: 'muted' }, '–')),
+            h('td', { class: 'num', style: { whiteSpace: 'nowrap' } }, bytes(a.bytes)), h('td', { class: 'num' }, num(a.flows))))))),
+      !ow.available ? h('p', { class: 'muted', style: { fontSize: '12px' } }, ow.error ? `No network database: ${ow.error}.` : 'The network (AS) database is not loaded yet; ONO downloads DB-IP ASN Lite shortly after it starts ([geo] in ono.toml).') : null);
+    outside.classList.add('wide');
+    const orgs = d.organisations || [];
+    const orgCard = card('Networks', 'Traffic to and from public addresses by the organisation that holds their network (AS).',
+      !ow.available ? empty('No network database yet', ow.error ? `ONO could not get it: ${ow.error}.` : 'ONO downloads DB-IP ASN Lite shortly after it starts. Without internet access, place a .mmdb ASN database and set [geo] asn_file.')
+        : orgs.length ? [rankedBars(orgs.slice(0, 12), (r) => r.bytes, bytes, (r) => h('span', { title: `${r.org || 'AS' + r.asn}: ${num(r.addresses)} addresses, ${num(r.flows)} flows` }, r.org || `AS${r.asn}`, ' ', h('span', { class: 'muted mono' }, `AS${r.asn}`))),
+          ow.attribution ? h('p', { class: 'muted', style: { fontSize: '12px' } }, h('a', { href: 'https://db-ip.com', target: '_blank', rel: 'noopener' }, 'IP data by DB-IP'), ' (CC BY 4.0)') : null]
+          : h('p', { class: 'muted' }, 'No traffic to public addresses in this period.'));
+    // Names still being looked up show on a quick second load.
+    if (outsideRows.some((a) => a.name_pending) && !pendingTimer) pendingTimer = setTimeout(() => { pendingTimer = null; if (document.body.contains(body)) load().catch(() => {}); }, 8000);
     body.replaceChildren(
-      categories, talkers,
+      categories, talkers, outside,
       card('Protocols', null, rankedBars(d.protocols.slice(0, 8), (r) => r.bytes, bytes, (r) => r.name)),
       card('Applications', 'By port and protocol: encrypted traffic shows as TLS or QUIC, not the service inside.', apps.length ? rankedBars(apps.slice(0, 12), (r) => r.bytes, bytes, appLabel) : empty('No recognised applications', '')),
       card('Flows by application', null, rankedBars([...apps].sort((a, b) => b.flows - a.flows).slice(0, 12), (r) => r.flows, num, appLabel)),
@@ -1173,8 +1208,10 @@ async function analysis() {
       d.unknown_ports.length ? card('Unrecognised ports', 'Traffic ONO has no name for (shown as Other above).',
         h('table', {}, h('thead', {}, h('tr', {}, ['Port', 'Traffic', 'Flows'].map((x, i) => h('th', { class: i ? 'num' : '' }, x)))),
           h('tbody', {}, d.unknown_ports.slice(0, 10).map((u) => h('tr', {}, h('td', { class: 'mono' }, `${u.protocol} ${u.port ?? ''}`), h('td', { class: 'num' }, bytes(u.bytes)), h('td', { class: 'num' }, num(u.flows))))))) : null,
+      orgCard,
       geoCard);
   }
+  let pendingTimer = null;
   every(60000, () => load().catch((e) => body.replaceChildren(empty('Could not load the analysis', e.message))));
 }
 
