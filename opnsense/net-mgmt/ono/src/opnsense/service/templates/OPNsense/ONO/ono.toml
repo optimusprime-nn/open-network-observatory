@@ -90,6 +90,7 @@ queue = {{ i('netflow.queue', '8192') }}
 [geo]
 enabled = true
 auto_download = {{ b('netflow.geo_download', '1') }}
+reverse_dns = {{ b('netflow.geo_reverse_dns', '1') }}
 
 [discovery]
 enabled = {{ b('discovery.enabled', '0') }}

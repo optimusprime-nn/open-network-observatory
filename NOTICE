@@ -9,7 +9,7 @@ The dashboard's world map uses country outlines from Natural Earth
 (https://www.naturalearthdata.com, 1:110m Admin 0 countries, v5.1.2), which
 are in the public domain.
 
-Country lookups use, by default, the IP to Country Lite database by DB-IP
-(https://db-ip.com), licensed under the Creative Commons Attribution 4.0
-International License. ONO downloads it at run time; it is not part of the
-source or the packages.
+Country and network (AS) lookups use, by default, the IP to Country Lite and
+IP to ASN Lite databases by DB-IP (https://db-ip.com), licensed under the
+Creative Commons Attribution 4.0 International License. ONO downloads them at
+run time; they are not part of the source or the packages.

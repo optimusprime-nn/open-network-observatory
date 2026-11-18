@@ -291,6 +291,7 @@ mod tests {
             proxmox: Default::default(),
             proxmox_trigger: crate::proxmox::Trigger::detached(),
             geo: Default::default(),
+            names: Default::default(),
             flow_queries: Default::default(),
             negotiate: Default::default(),
         });
