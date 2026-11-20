@@ -195,7 +195,7 @@ There are two packages, installed in this order:
    repository". That is expected for a package installed by hand. Firmware
    updates do not update it.
 4. Go to **Services > Network Observatory > Settings**. The tabs are
-   **General**, **NetFlow**, **Discovery**, **SNMP**, **Proxmox**,
+   **General**, **NetFlow**, **Discovery**, **SNMP**, **Proxmox**, **VMware**,
    **Storage** and **Alerts**.
 5. On **Discovery**, fill in **Networks** with your internal subnets
    *before* you tick **Enable discovery**. Left empty, ONO scans every
@@ -286,7 +286,7 @@ map lets you hide device types. The lines mean:
 | Line | Meaning | Confidence |
 | --- | --- | --- |
 | Solid | An LLDP or CDP neighbour: the devices say they are cabled together | High |
-| Dashed | A switch or access point port table puts the device on that port, or a VM sits on its Proxmox host | Medium |
+| Dashed | A switch or access point port table puts the device on that port, or a VM sits on its Proxmox or VMware host | Medium |
 | Dotted | Inferred: from a router's ARP table, from the gateway when nothing better is known, or from the NetFlow exporter that carries the device's traffic | Low |
 
 Lines carrying traffic are coloured and animated. Useful controls:
@@ -408,6 +408,42 @@ cluster.
 node's URL. Standalone hosts each need their own entry, token and authority
 (their own `pve-root-ca.pem`). `pvecm nodes` on a host tells you whether it is
 in a cluster.
+
+### VMware vSphere
+
+With a Read-only account on a vCenter Server or a standalone ESXi host, ONO
+puts each VM on its host and port group. The line shows the port group, the
+host NICs and the VLAN, for example `Servers (vmnic1, vmnic2) VLAN 30`. ONO
+also folds a host's NICs into one device and names the VMs. This is tested
+against simulated API answers, not yet against a real vCenter or host.
+
+1. **Create the account.** On a vCenter: add a user (for example
+   `ono@vsphere.local`), select the vCenter at the top of the inventory,
+   **Permissions > Add**, pick the user, the role **Read-only** and
+   **Propagate to children**. On a standalone host (Host Client): add a local
+   user, then **Host > Actions > Permissions** with the role **Read-only**.
+   VM addresses come from VMware Tools in the guests.
+
+2. **Trust the certificate.** A vCenter signs its certificates with its own
+   authority: download `https://your-vcenter/certs/download.zip` and use the
+   root certificate inside. An ESXi host has its own certificate,
+   `/etc/vmware/ssl/rui.crt`.
+   - OPNsense: System > Trust > Authorities > Add, import it, then choose it
+     under **Certificate authority** in the server entry.
+   - Windows, Linux, FreeBSD: copy the file to the ONO machine and enter its
+     path as **CA certificate file**.
+
+3. **Add the server.**
+   - Dashboard: **Settings > VMware > + Add a vCenter or ESXi host**, fill in
+     **Address** (`https://vcenter.example.net`), **User name**,
+     **Password**, **CA certificate file**, tick **Read VMware vSphere**,
+     **Save settings**. **Read now** reads it straight away.
+   - OPNsense: Settings > **VMware**, tick **Read VMware vSphere**, **+**
+     under the server list, fill in the dialog, then **Apply**.
+
+**vCenter or separate hosts?** A vCenter entry covers every host it manages;
+don't add those hosts again. Hosts without a vCenter each need their own
+entry. More in [VMWARE.md](VMWARE.md).
 
 ### Phones with random MAC addresses
 
@@ -871,6 +907,20 @@ pw groupadd ono -g 787 && pw usermod ono -u 787 -g ono && chown -R ono:ono /var/
 
 When a server cannot be read, guests keep their place for 6 hours.
 
+### VMware errors
+
+**Settings > VMware** shows each server's last error, and the product and
+version that answered.
+
+| Message | Fix |
+| --- | --- |
+| `no user name: ...` or `no password: ...` | Enter it. After changing the address or user name you must type the password again. On OPNsense, edit the server entry in the plugin and Apply. |
+| `the user name or password was refused` | Wrong user name or password, or the account is locked. A vCenter SSO user needs its domain: `ono@vsphere.local`. |
+| `permission denied: give the account the Read-only role ...` | Add the permission at the top of the inventory with **Propagate to children**. |
+| `...: no vSphere API at ...` | The address is not a vCenter or ESXi host (or a proxy is in the way). Enter `https://` and the host name only. |
+| A certificate or TLS error | ONO does not trust the certificate. Import the vCenter root from `certs/download.zip`, or the host's `rui.crt`, and select it or enter its path. |
+| A host listed as `notResponding` or `disconnected` | vCenter cannot reach that host. Its VMs keep their place for 6 hours. |
+
 ### Settings do not save
 
 - "Read-only here": the config is managed by the OPNsense plugin. Change it in
@@ -890,6 +940,7 @@ When a server cannot be read, guests keep their place for 6 hours.
 | [packaging/freebsd/README.md](../packaging/freebsd/README.md) | FreeBSD package layout and rc.d options |
 | [DEVICE_IMPORT.md](DEVICE_IMPORT.md) | CSV import and removing devices |
 | [PROXMOX.md](PROXMOX.md) | Proxmox VE token, certificate and what is read |
+| [VMWARE.md](VMWARE.md) | VMware vCenter / ESXi account, certificate and what is read |
 | [CISCO.md](CISCO.md) | Cisco IOS / NX-OS: what is read, SNMP setup for every VLAN, backups |
 | [TRAFFIC_ANALYSIS.md](TRAFFIC_ANALYSIS.md) | The Analysis page: how applications are named, countries, network owners, DNS names and the DB-IP downloads |
 | [OPENWRT.md](OPENWRT.md) | OpenWrt APs: LLDP, bridge table, softflowd |

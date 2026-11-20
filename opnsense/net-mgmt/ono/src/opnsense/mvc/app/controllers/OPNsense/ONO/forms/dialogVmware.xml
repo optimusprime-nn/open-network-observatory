@@ -1,0 +1,43 @@
+<form>
+    <field>
+        <id>vmserver.enabled</id>
+        <label>Enabled</label>
+        <type>checkbox</type>
+    </field>
+    <field>
+        <id>vmserver.description</id>
+        <label>Description</label>
+        <type>text</type>
+        <help>For example the vCenter or host name.</help>
+    </field>
+    <field>
+        <id>vmserver.url</id>
+        <label>Address</label>
+        <type>text</type>
+        <help>For example https://vcenter.example.net. A vCenter Server covers every host it manages; a standalone ESXi host needs its own entry.</help>
+    </field>
+    <field>
+        <id>vmserver.username</id>
+        <label>User name</label>
+        <type>text</type>
+        <help>An account with the Read-only role at the top of the inventory, with Propagate to children: for example ono@vsphere.local on a vCenter, or a local user on an ESXi host.</help>
+    </field>
+    <field>
+        <id>vmserver.password</id>
+        <label>Password</label>
+        <type>password</type>
+        <help>Stored in /conf/config.xml.</help>
+    </field>
+    <field>
+        <id>vmserver.ca</id>
+        <label>Certificate authority</label>
+        <type>dropdown</type>
+        <help>Import the vCenter's root certificate (in https://vcenter/certs/download.zip) or the ESXi host's certificate (/etc/vmware/ssl/rui.crt) under System: Trust: Authorities and select it here. Leave on the system trust store for a certificate from a public authority.</help>
+    </field>
+    <field>
+        <id>vmserver.verify_tls</id>
+        <label>Check the certificate</label>
+        <type>checkbox</type>
+        <help>Turn off only for a test: the password is then sent to whoever answers at the address.</help>
+    </field>
+</form>

@@ -672,6 +672,8 @@ function deviceBody(d, { full = false } = {}) {
     } catch (e) { toast(e.message); }
   };
   const ifaces = d.interfaces || [];
+  // A VMware host: port groups and VMs rather than bridges and guests.
+  const vmw = (d.guests || []).some((g) => g.platform === 'vmware');
   // Switch columns only when the device reports them.
   const hasVlan = ifaces.some((i) => i.vlan != null || i.trunk), hasPoe = ifaces.some((i) => i.poe), hasErr = ifaces.some((i) => i.in_errors != null || i.out_errors != null);
   const errCell = (i) => { const n = (i.in_errors || 0) + (i.out_errors || 0); const r = i.errors_per_min; return h('td', { class: 'num', style: r > 0 ? { color: 'var(--bad)' } : {}, title: `in ${num(i.in_errors || 0)} · out ${num(i.out_errors || 0)} since the counters started` }, r > 0 ? `${r < 10 ? r.toFixed(1) : Math.round(r)}/min` : num(n)); };
@@ -707,16 +709,16 @@ function deviceBody(d, { full = false } = {}) {
     d.guest && [h('h3', {}, d.guest.guest_type === 'container' ? 'Container' : 'Virtual machine'), h('dl', {},
       h('dt', {}, 'Host'), h('dd', {}, d.guest.host_device_id ? h('a', { href: '#', onclick: (e) => { e.preventDefault(); showDevice(d.guest.host_device_id); } }, d.guest.host_name || d.guest.node) : d.guest.node,
         d.guest.cluster ? h('span', { class: 'muted' }, ' · cluster ' + d.guest.cluster) : ''),
-      h('dt', {}, 'Proxmox ID'), h('dd', {}, String(d.guest.guest_id), d.guest.name ? h('span', { class: 'muted' }, ' · ' + d.guest.name) : ''),
+      h('dt', {}, d.guest.platform === 'vmware' ? 'VMware ID' : 'Proxmox ID'), h('dd', {}, String(d.guest.guest_id), d.guest.name ? h('span', { class: 'muted' }, ' · ' + d.guest.name) : ''),
       h('dt', {}, 'State'), h('dd', {}, d.guest.running ? 'running' : 'stopped', h('span', { class: 'muted' }, ' · read ' + when(d.guest.last_seen)))),
-      h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'NIC'), h('th', {}, 'MAC'), h('th', {}, 'Bridge'), h('th', {}, 'Host ports'), h('th', {}, 'VLAN'))),
+      h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'NIC'), h('th', {}, 'MAC'), h('th', {}, d.guest.platform === 'vmware' ? 'Port group' : 'Bridge'), h('th', {}, 'Host ports'), h('th', {}, 'VLAN'))),
         h('tbody', {}, d.guest.nics.map((n) => h('tr', {}, h('td', {}, n.nic), h('td', { class: 'mono' }, n.mac), h('td', {}, n.bridge || '–'),
           h('td', {}, n.uplinks.length ? n.uplinks.join(', ') : h('span', { class: 'muted' }, 'none (guests only)')), h('td', {}, n.vlan ?? '–')))))],
-    d.bridges?.length > 0 && [h('h3', {}, `Bridges (${d.bridges.length})`), h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Bridge'), h('th', {}, 'Ports'), h('th', {}, 'Address'), h('th', { class: 'num' }, 'Guests'))),
-      h('tbody', {}, d.bridges.map((b) => h('tr', {}, h('td', {}, b.bridge, b.vlan_aware ? h('span', { class: 'muted' }, ' · VLAN-aware') : ''),
+    d.bridges?.length > 0 && [h('h3', {}, `${vmw ? 'Port groups' : 'Bridges'} (${d.bridges.length})`), h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, vmw ? 'Port group' : 'Bridge'), h('th', {}, vmw ? 'NICs' : 'Ports'), h('th', {}, 'Address'), h('th', { class: 'num' }, vmw ? 'VMs' : 'Guests'))),
+      h('tbody', {}, d.bridges.map((b) => h('tr', {}, h('td', {}, b.bridge, b.vlan_aware ? h('span', { class: 'muted' }, vmw ? ' · trunk' : ' · VLAN-aware') : ''),
         h('td', {}, b.ports.length ? b.ports.join(', ') : h('span', { class: 'muted' }, 'none (guests only)')), h('td', { class: 'mono' }, b.addresses.join(', ') || '–'),
         h('td', { class: 'num' }, num((d.guests || []).filter((g) => g.bridges.includes(b.bridge)).length))))))],
-    d.guests?.length > 0 && [h('h3', {}, `Guests (${d.guests.length})`), h('table', {}, h('tbody', {}, d.guests.map((g) => h('tr', { class: 'click', onclick: () => showDevice(g.device_id) },
+    d.guests?.length > 0 && [h('h3', {}, `${vmw ? 'Virtual machines' : 'Guests'} (${d.guests.length})`), h('table', {}, h('tbody', {}, d.guests.map((g) => h('tr', { class: 'click', onclick: () => showDevice(g.device_id) },
       h('td', { class: 'num' }, String(g.guest_id)), h('td', {}, g.name), h('td', { class: 'muted' }, g.guest_type === 'container' ? 'container' : 'VM'),
       h('td', {}, g.running ? statusDot('up') : statusDot('down'), ' ', g.running ? 'running' : 'stopped'), h('td', { class: 'muted' }, g.bridges.join(', '))))))],
     d.neighbors?.length > 0 && [h('h3', {}, 'Connections'), h('table', {}, h('tbody', {}, d.neighbors.map((n) => h('tr', { class: 'click', onclick: () => showDevice(n.device_id) },
@@ -1311,6 +1313,7 @@ const FIELDS = {
   snmp: [['enabled', 'bool', 'SNMP discovery'], ['communities', 'secrets', 'Communities (v1/v2c)', 'Tried in order. Read-only communities are enough.'],
     ['timeout_ms', 'num', 'Timeout (ms)'], ['retries', 'num', 'Retries'], ['max_repetitions', 'num', 'GetBulk repetitions'], ['poll_minutes', 'num', 'Interface poll (minutes)']],
   proxmox: 'custom',
+  vmware: 'custom',
   netflow: [['enabled', 'bool', 'NetFlow collector'], ['listen', 'text', 'Listen address', 'UDP address:port; restart required'], ['allow', 'list', 'Allowed exporters', 'blank = accept any'], ['queue', 'num', 'Receive queue']],
   storage: [['path', 'text', 'Database file', 'blank = next to the config file; restart required'], ['raw_retention_hours', 'num', 'Keep flow records (hours)'],
     ['aggregate_retention_days', 'num', 'Keep traffic history (days)'], ['max_db_mb', 'num', 'Database size limit (MB)']],
@@ -1400,7 +1403,7 @@ async function settings() {
       h('label', { class: 'pill' }, 'Theme ', h('select', { onchange: (e) => { store.set('ono.theme', e.target.value); applyTheme(); } },
         ['auto', 'light', 'dark'].map((t) => h('option', { value: t, selected: (store.get('ono.theme') || 'auto') === t }, t)))))));
   function render() {
-    tabBar.replaceChildren(...Object.keys(FIELDS).map((t) => h('button', { class: t === tab ? 'on' : '', onclick: () => { tab = t; render(); } }, ({ snmp: 'SNMP', netflow: 'NetFlow', 'alerts.email': 'Email', accounts: 'Accounts', oidc: 'Single sign-on', ldap: 'Directory', kerberos: 'Windows sign-in', backups: 'Config backups', backup: 'Backup', proxmox: 'Proxmox' })[t] || t[0].toUpperCase() + t.slice(1))));
+    tabBar.replaceChildren(...Object.keys(FIELDS).map((t) => h('button', { class: t === tab ? 'on' : '', onclick: () => { tab = t; render(); } }, ({ snmp: 'SNMP', netflow: 'NetFlow', 'alerts.email': 'Email', accounts: 'Accounts', oidc: 'Single sign-on', ldap: 'Directory', kerberos: 'Windows sign-in', backups: 'Config backups', backup: 'Backup', proxmox: 'Proxmox', vmware: 'VMware' })[t] || t[0].toUpperCase() + t.slice(1))));
     if (tab === 'alerts' || tab === 'alerts.email') {
       const out = h('div', { class: 'help', style: { gridColumn: '1 / -1' } });
       queueMicrotask(() => form.append(h('div', { style: { gridColumn: '1 / -1' }, class: 'row' },
@@ -1413,7 +1416,7 @@ async function settings() {
         } }, 'Send test notification'), out)));
     }
     form.style.display = '';
-    if (FIELDS[tab] === 'custom') { form.replaceChildren(); (({ backup: backupPanel, proxmox: proxmoxPanel })[tab] || accountsPanel)(form); return; }
+    if (FIELDS[tab] === 'custom') { form.replaceChildren(); (({ backup: backupPanel, proxmox: proxmoxPanel, vmware: vmwarePanel })[tab] || accountsPanel)(form); return; }
     if (tab === 'reports') queueMicrotask(() => form.append(h('div', { style: { gridColumn: '1 / -1' }, class: 'row' },
       h('a', { href: '#/reports' }, 'Open the report page →'),
       h('button', { onclick: async () => {
@@ -1503,6 +1506,53 @@ async function settings() {
         h('pre', { class: 'mono', style: { whiteSpace: 'pre-wrap' } }, 'pveum user add ono@pve\npveum aclmod / -user ono@pve -role PVEAuditor\npveum user token add ono@pve observatory --privsep 0'),
         'Guest agent addresses also need VM.GuestAgent.Audit (Proxmox VE 9) or VM.Monitor (8).'),
       ...field('Read Proxmox VE', h('input', { disabled: ro, type: 'checkbox', checked: p.enabled, onchange: (e) => (p.enabled = e.target.checked) })),
+      ...field('Read every (minutes)', h('input', { disabled: ro, type: 'number', min: 1, value: p.poll_minutes, oninput: (e) => (p.poll_minutes = Number(e.target.value)) })),
+      ...field('Request timeout (ms)', h('input', { disabled: ro, type: 'number', min: 1000, value: p.timeout_ms, oninput: (e) => (p.timeout_ms = Number(e.target.value)) })),
+      list, status);
+    drawServers();
+    drawStatus();
+  }
+  // VMware vSphere: ESXi hosts, port groups and VMs from a vCenter or a host.
+  function vmwarePanel(form) {
+    const p = config.vmware;
+    const wide = { gridColumn: '1 / -1' }, ro = !!managedBy;
+    const field = (label, input, help) => [h('label', {}, label), input, help && h('div', { class: 'help' }, help)].filter(Boolean);
+    const list = h('div', { style: wide }), status = h('div', { style: wide });
+    function drawServers() {
+      list.replaceChildren(...p.servers.map((s, i) => h('div', { class: 'card', style: { margin: '10px 0' } },
+        h('div', { class: 'form' },
+          ...field('Address', h('input', { disabled: ro, type: 'text', value: s.url, placeholder: 'https://vcenter.example.net', oninput: (e) => (s.url = e.target.value.trim()) }),
+            'A vCenter Server (every host it manages is read) or a standalone ESXi host'),
+          ...field('User name', h('input', { disabled: ro, type: 'text', value: s.username, placeholder: 'ono@vsphere.local', autocomplete: 'off', oninput: (e) => (s.username = e.target.value.trim()) })),
+          ...field('Password', h('input', { disabled: ro, type: 'password', value: s.password, autocomplete: 'new-password', placeholder: s.password_file ? 'from ' + s.password_file : '', oninput: (e) => (s.password = e.target.value) }),
+            'After changing the address or user name, type the password again'),
+          ...field('CA certificate file', h('input', { disabled: ro, type: 'text', value: s.ca_file, placeholder: 'blank = this machine\'s trusted authorities', oninput: (e) => (s.ca_file = e.target.value.trim()) }),
+            'The vCenter\'s root certificate (from https://vcenter/certs/download.zip), or the ESXi host\'s /etc/vmware/ssl/rui.crt, copied to this machine'),
+          ...field('Check the certificate', h('input', { disabled: ro, type: 'checkbox', checked: s.verify_tls, onchange: (e) => (s.verify_tls = e.target.checked) }),
+            'Turn off only for a test: the password is then sent to whoever answers at the address')),
+        !ro && h('button', { onclick: () => { p.servers.splice(i, 1); drawServers(); } }, 'Remove this server'))),
+      ro ? (p.servers.length ? null : h('p', { class: 'muted' }, 'No VMware server yet. Add it on the firewall: Services > Network Observatory > Settings > VMware, then Apply.'))
+        : h('button', { onclick: () => { p.servers.push({ url: '', username: '', password: '', password_file: '', ca_file: '', verify_tls: true }); drawServers(); } }, '+ Add a vCenter or ESXi host'));
+    }
+    async function drawStatus() {
+      try {
+        const st = await api('/vmware');
+        status.replaceChildren(h('h3', {}, 'Last read'),
+          st.servers.length ? h('table', {}, h('tbody', {}, st.servers.map((s) => h('tr', {},
+            h('td', { class: 'mono' }, s.url), h('td', {}, statusDot(s.ok ? 'up' : 'down')),
+            h('td', {}, s.ok ? `${s.clusters ? num(s.clusters) + ' cluster(s) · ' : ''}${num(s.hosts)} host(s), ${num(s.vms)} VM(s)` : s.error,
+              s.ok && s.product ? h('div', { class: 'muted' }, s.product) : '',
+              (s.warnings || []).map((w) => h('div', { class: 'muted' }, w))),
+            h('td', { class: 'muted' }, when(s.last_poll_ms))))))
+            : h('p', { class: 'muted' }, st.running ? 'Reading…' : st.enabled ? 'Not read yet.' : (p.enabled ? 'No server added.' : 'Turned off.')),
+          h('div', { class: 'row' }, h('button', { onclick: async () => {
+            try { await api('/vmware/poll', { method: 'POST', body: '{}' }); toast('Reading the VMware servers…'); setTimeout(drawStatus, 8000); } catch (e) { toast(e.message); }
+          } }, 'Read now'), h('span', { class: 'help' }, ro ? 'Reads what the firewall last applied.' : 'Save settings first.')));
+      } catch (e) { status.textContent = e.message; }
+    }
+    form.append(
+      h('div', { class: 'help', style: wide }, 'Reads each ESXi host\'s NICs, switches and port groups and every VM from the vSphere API, so VMs hang off their host and port group on the map, a host with several NICs is one device, and VMs get their names and the addresses VMware Tools reports. Read-only: in the vSphere Client, create a user (for example ono@vsphere.local), then at the top of the inventory choose Add Permission, pick that user, the Read-only role and Propagate to children. On a standalone ESXi host do the same under Host > Actions > Permissions.'),
+      ...field('Read VMware vSphere', h('input', { disabled: ro, type: 'checkbox', checked: p.enabled, onchange: (e) => (p.enabled = e.target.checked) })),
       ...field('Read every (minutes)', h('input', { disabled: ro, type: 'number', min: 1, value: p.poll_minutes, oninput: (e) => (p.poll_minutes = Number(e.target.value)) })),
       ...field('Request timeout (ms)', h('input', { disabled: ro, type: 'number', min: 1000, value: p.timeout_ms, oninput: (e) => (p.timeout_ms = Number(e.target.value)) })),
       list, status);

@@ -121,6 +121,7 @@ pub struct BridgeRow {
 #[derive(Debug, Clone, Serialize)]
 pub struct HostedGuest {
     pub device_id: i64,
+    pub platform: String,
     pub name: String,
     pub guest_id: i64,
     pub guest_type: String,
@@ -673,7 +674,8 @@ impl Store {
                 .prepare_cached(
                     "SELECT g.device_id, COALESCE(d.label, g.name, d.sys_name, d.hostname, d.primary_ip, 'device ' || d.id),
                         g.guest_id, g.guest_type, g.running, g.last_seen,
-                        (SELECT group_concat(DISTINCT n.bridge) FROM guest_nics n WHERE n.device_id = g.device_id)
+                        (SELECT group_concat(DISTINCT n.bridge) FROM guest_nics n WHERE n.device_id = g.device_id),
+                        g.platform
                      FROM guests g JOIN devices d ON d.id = g.device_id
                      WHERE g.host_device_id = ?1 ORDER BY g.guest_id",
                 )?
@@ -689,6 +691,7 @@ impl Store {
                             .get::<_, Option<String>>(6)?
                             .map(|s| s.split(',').map(str::to_string).collect())
                             .unwrap_or_default(),
+                        platform: r.get(7)?,
                     })
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;

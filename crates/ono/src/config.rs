@@ -16,6 +16,7 @@ pub struct Config {
     pub discovery: Discovery,
     pub snmp: Snmp,
     pub proxmox: Proxmox,
+    pub vmware: Vmware,
     pub geo: Geo,
     pub monitor: Monitor,
     pub alerts: Alerts,
@@ -1105,6 +1106,111 @@ impl Proxmox {
     }
 }
 
+/// VMware vSphere: ESXi hosts, their port groups and VMs, read through the
+/// vSphere API of a vCenter Server or a standalone ESXi host with an account
+/// that has the Read-only role.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Vmware {
+    pub enabled: bool,
+    /// Minutes between reads.
+    pub poll_minutes: u64,
+    /// Timeout of each API request.
+    pub timeout_ms: u64,
+    pub servers: Vec<VmwareServer>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct VmwareServer {
+    /// `https://vcenter.example.net` or `https://esxi1.example.net`.
+    pub url: String,
+    /// `ono@vsphere.local`, or `ono` on a standalone ESXi host.
+    pub username: String,
+    pub password: String,
+    /// A file holding only the password (preferred over password).
+    pub password_file: String,
+    /// PEM file of the certificate authority to trust (the vCenter's VMCA
+    /// root, or the ESXi host's own certificate). Empty = the system's
+    /// trusted authorities.
+    pub ca_file: String,
+    /// Check the server's certificate. Off only for a lab: the password is
+    /// then sent to whoever answers at the URL.
+    pub verify_tls: bool,
+}
+
+impl Default for Vmware {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            poll_minutes: 10,
+            timeout_ms: 20_000,
+            servers: Vec::new(),
+        }
+    }
+}
+
+impl Default for VmwareServer {
+    fn default() -> Self {
+        Self {
+            url: String::new(),
+            username: String::new(),
+            password: String::new(),
+            password_file: String::new(),
+            ca_file: String::new(),
+            verify_tls: true,
+        }
+    }
+}
+
+impl VmwareServer {
+    pub fn password(&self) -> Result<String, String> {
+        if !self.password_file.is_empty() {
+            return read_secret_file(&self.password_file);
+        }
+        Ok(self.password.clone())
+    }
+}
+
+impl Vmware {
+    fn validate(&self, errors: &mut Vec<String>) {
+        if self.enabled && !(1..=1440).contains(&self.poll_minutes) {
+            errors.push("vmware.poll_minutes: 1 to 1440".into());
+        }
+        if !(1000..=120_000).contains(&self.timeout_ms) {
+            errors.push("vmware.timeout_ms: 1000 to 120000".into());
+        }
+        if self.servers.len() > 32 {
+            errors.push("vmware.servers: at most 32".into());
+        }
+        for s in &self.servers {
+            let url = s.url.trim();
+            let rest = url
+                .strip_prefix("https://")
+                .or_else(|| url.strip_prefix("http://"));
+            match rest {
+                Some(r) if !r.is_empty() && !r.contains(['?', '#', ' ']) => {}
+                _ => errors.push(format!(
+                    "vmware.servers.url: must be https://vcenter-or-esxi-host: {url}"
+                )),
+            }
+            // An empty user name or password is allowed: the entry is skipped
+            // and the settings page says what is missing.
+            if s.username.chars().any(char::is_control) || s.username.len() > 256 {
+                errors.push("vmware.servers.username: not a user name".into());
+            }
+            for (key, path) in [
+                ("vmware.servers.password_file", &s.password_file),
+                ("vmware.servers.ca_file", &s.ca_file),
+            ] {
+                if path.starts_with("\\\\") || path.starts_with("//") {
+                    errors.push(format!("{key}: network (UNC) paths are not allowed"));
+                }
+            }
+        }
+    }
+}
+
 /// Countries, networks and names of public addresses (traffic analysis).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
@@ -1441,6 +1547,7 @@ impl Config {
         }
         self.backups.validate(&mut errors);
         self.proxmox.validate(&mut errors);
+        self.vmware.validate(&mut errors);
         for (key, path) in [
             ("geo.file", &self.geo.file),
             ("geo.asn_file", &self.geo.asn_file),
@@ -1488,6 +1595,9 @@ impl Config {
         hide(&mut c.federation.token);
         for s in &mut c.proxmox.servers {
             hide(&mut s.token_secret);
+        }
+        for s in &mut c.vmware.servers {
+            hide(&mut s.password);
         }
         c
     }
@@ -1568,6 +1678,21 @@ impl Config {
                 .find(|o| o.url == s.url && o.token_id == s.token_id)
                 .map(|o| o.token_secret_file.clone())
                 .unwrap_or_default();
+        }
+        // The same for VMware: a stored password stays with its server and
+        // user, and the password file is a config-file setting.
+        for s in &mut self.vmware.servers {
+            let old = current
+                .vmware
+                .servers
+                .iter()
+                .find(|o| o.url == s.url && o.username == s.username);
+            match old {
+                Some(old) => keep(&mut s.password, &old.password),
+                None if s.password == REDACTED => s.password.clear(),
+                None => {}
+            }
+            s.password_file = old.map(|o| o.password_file.clone()).unwrap_or_default();
         }
         self
     }
@@ -1717,6 +1842,35 @@ mod tests {
             file.merge_secrets(&c).proxmox.servers[0].token_secret_file,
             ""
         );
+    }
+
+    #[test]
+    fn vmware_servers_are_checked_and_their_passwords_kept() {
+        let ok = "[vmware]\nenabled = true\n[[vmware.servers]]\nurl = 'https://vc.example'\nusername = 'ono@vsphere.local'\npassword = 'pw'\n";
+        let c = Config::parse(ok).unwrap();
+        assert!(c.vmware.servers[0].verify_tls, "on unless turned off");
+        assert!(Config::parse(&ok.replace("password = 'pw'", "")).is_ok());
+        for bad in [
+            ok.replace("https://vc.example", "vc.example"),
+            format!("{ok}password_file = '//attacker/share/pw'\n"),
+            ok.replace("enabled = true", "enabled = true\npoll_minutes = 0"),
+            ok.replace("'ono@vsphere.local'", "\"ono\\u0000\""),
+        ] {
+            assert!(Config::parse(&bad).is_err(), "{bad}");
+        }
+        let shown = c.redacted();
+        assert_eq!(shown.vmware.servers[0].password, REDACTED);
+        let kept = shown.clone().merge_secrets(&c);
+        assert_eq!(kept.vmware.servers[0].password, "pw");
+        let mut moved = shown.clone();
+        moved.vmware.servers[0].url = "https://evil.example".into();
+        assert_eq!(moved.merge_secrets(&c).vmware.servers[0].password, "");
+        let mut other_user = shown.clone();
+        other_user.vmware.servers[0].username = "root".into();
+        assert_eq!(other_user.merge_secrets(&c).vmware.servers[0].password, "");
+        let mut file = shown;
+        file.vmware.servers[0].password_file = "/etc/master.passwd".into();
+        assert_eq!(file.merge_secrets(&c).vmware.servers[0].password_file, "");
     }
 
     #[test]
