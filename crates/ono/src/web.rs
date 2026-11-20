@@ -50,6 +50,9 @@ pub struct App {
     /// The Proxmox VE poller's last results, and a way to poll now.
     pub proxmox: crate::proxmox::SharedStatus,
     pub proxmox_trigger: crate::proxmox::Trigger,
+    /// The VMware vSphere poller's last results, and a way to poll now.
+    pub vmware: crate::vmware::SharedStatus,
+    pub vmware_trigger: crate::vmware::Trigger,
     /// Country lookups for the traffic analysis page.
     pub geo: Arc<crate::geo::Geo>,
     pub names: Arc<crate::names::Names>,
@@ -300,6 +303,8 @@ pub fn router(app: Shared) -> Router {
         )
         .route("/proxmox", get(proxmox_status))
         .route("/proxmox/poll", post(proxmox_poll))
+        .route("/vmware", get(vmware_status))
+        .route("/vmware/poll", post(vmware_poll))
         .route("/topology", get(topology))
         .route("/traffic/analysis", get(traffic_analysis))
         .route("/traffic/owner", get(traffic_owner))
@@ -1588,6 +1593,27 @@ async fn proxmox_poll(
     Ok(Json(serde_json::json!({ "queued": queued })))
 }
 
+/// The VMware vSphere poller's last results per server (administrators).
+async fn vmware_status(
+    State(app): State<Shared>,
+    axum::Extension(p): axum::Extension<crate::auth::Principal>,
+) -> ApiResult {
+    proxmox_admin(&p)?;
+    let st = app.vmware.lock().map(|x| x.clone()).unwrap_or_default();
+    Ok(Json(serde_json::json!(st)))
+}
+
+/// Read the VMware servers now (administrators).
+async fn vmware_poll(
+    State(app): State<Shared>,
+    axum::Extension(p): axum::Extension<crate::auth::Principal>,
+) -> ApiResult {
+    proxmox_admin(&p)?;
+    let queued = app.vmware_trigger.poll_now();
+    Ok(Json(serde_json::json!({ "queued": queued })))
+}
+
+/// Hypervisor settings and status are for full administrators only.
 fn proxmox_admin(p: &crate::auth::Principal) -> Result<(), ApiError> {
     if p.role == crate::auth::Role::Admin && p.sites.is_none() {
         Ok(())

@@ -1,0 +1,13 @@
+<form>
+    <field>
+        <id>ono.vmware.enabled</id>
+        <label>Read VMware vSphere</label>
+        <type>checkbox</type>
+        <help>Read each ESXi host's NICs, switches and port groups and every VM from the vSphere API, so VMs hang off their host and port group on the map, a host with several NICs is one device, and VMs get their names and the addresses VMware Tools reports. Read-only. Add a vCenter Server (it covers every host it manages) or each standalone ESXi host below.</help>
+    </field>
+    <field>
+        <id>ono.vmware.poll_minutes</id>
+        <label>Read every (minutes)</label>
+        <type>text</type>
+    </field>
+</form>

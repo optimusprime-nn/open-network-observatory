@@ -20,6 +20,9 @@ use OPNsense\Base\ApiMutableModelControllerBase;
  * POST     /api/ono/settings/set_server/{uuid}
  * POST     /api/ono/settings/del_server/{uuid}
  * POST     /api/ono/settings/toggle_server/{uuid}[/{enabled}]
+ *
+ * VMware vCenter / ESXi servers (vmware.servers.server), the same with
+ * _vmware in place of _server (payload {"vmserver": {...}}).
  */
 class SettingsController extends ApiMutableModelControllerBase
 {
@@ -54,5 +57,35 @@ class SettingsController extends ApiMutableModelControllerBase
     public function toggleServerAction($uuid, $enabled = null)
     {
         return $this->toggleBase('proxmox.servers.server', $uuid, $enabled);
+    }
+
+    public function searchVmwareAction()
+    {
+        return $this->searchBase('vmware.servers.server', ['enabled', 'description', 'url', 'username']);
+    }
+
+    public function getVmwareAction($uuid = null)
+    {
+        return $this->getBase('vmserver', 'vmware.servers.server', $uuid);
+    }
+
+    public function addVmwareAction()
+    {
+        return $this->addBase('vmserver', 'vmware.servers.server');
+    }
+
+    public function setVmwareAction($uuid)
+    {
+        return $this->setBase('vmserver', 'vmware.servers.server', $uuid);
+    }
+
+    public function delVmwareAction($uuid)
+    {
+        return $this->delBase('vmware.servers.server', $uuid);
+    }
+
+    public function toggleVmwareAction($uuid, $enabled = null)
+    {
+        return $this->toggleBase('vmware.servers.server', $uuid, $enabled);
     }
 }

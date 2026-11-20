@@ -39,6 +39,7 @@ SAMPLE = REPO / "packaging/freebsd/ono.toml.sample"
 
 V3_KEYS = {"user", "auth_protocol", "auth_password", "priv_protocol", "priv_password"}
 PROXMOX_KEYS = {"url", "token_id", "token_secret", "token_secret_file", "ca_file", "verify_tls", "guest_agent"}
+VMWARE_KEYS = {"url", "username", "password", "password_file", "ca_file", "verify_tls"}
 
 
 class Helpers:
@@ -122,6 +123,12 @@ def check_keys(doc, ref, where):
                     if extra:
                         errors.append(f"{where}: unknown [[proxmox.servers]] keys {sorted(extra)}")
                 continue
+            if section == "vmware" and key == "servers":
+                for server in value:
+                    extra = set(server) - VMWARE_KEYS
+                    if extra:
+                        errors.append(f"{where}: unknown [[vmware.servers]] keys {sorted(extra)}")
+                continue
             if section == "snmp" and key == "v3":
                 for user in value:
                     extra = set(user) - V3_KEYS
@@ -168,6 +175,8 @@ def main():
         errors.append("defaults: [[snmp.v3]] rendered without a user")
     if "servers" in doc["proxmox"]:
         errors.append("defaults: [[proxmox.servers]] rendered without a server")
+    if "servers" in doc["vmware"]:
+        errors.append("defaults: [[vmware.servers]] rendered without a server")
 
     # 2. Awkward values.
     d = copy.deepcopy(data)
@@ -259,6 +268,35 @@ def main():
     old = doc["proxmox"].get("servers", [{}])[0]
     if old.get("url") != "https://pve1.example.net:8006" or old.get("ca_file") != "/usr/local/etc/ono/proxmox-ca.pem":
         errors.append(f"proxmox: the old single server was not rendered: {doc['proxmox']!r}")
+
+    # 2d. VMware: one [[vmware.servers]] per enabled list entry with an
+    # address; the password keeps quotes, backslashes and spaces.
+    d = copy.deepcopy(data)
+    vmw = d["OPNsense"]["ONO"]["vmware"]
+    vmw.update(enabled="1", poll_minutes="20")
+    pw = ' p"a\\ss w0rd '
+    vmw["servers"] = {"server": [
+        {"@uuid": "11111111-2222-3333-4444-555555555555", "enabled": "1", "description": "vc",
+         "url": "https://vcenter.example.net", "username": "ono@vsphere.local", "password": pw,
+         "ca": "5f1a2b3c4d5e6", "verify_tls": "1"},
+        {"@uuid": "66666666-7777-8888-9999-000000000000", "enabled": "1",
+         "url": "https://esxi1.example.net/", "username": "ono", "verify_tls": "0"},
+        {"@uuid": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", "enabled": "0",
+         "url": "https://off.example.net", "username": "x", "password": "y"},
+    ]}
+    doc = tomllib.loads(render("OPNsense/ONO/ono.toml", d))
+    errors += check_keys(doc, ref, "vmware")
+    want = [
+        {"url": "https://vcenter.example.net", "username": "ono@vsphere.local", "password": pw,
+         "ca_file": "/usr/local/etc/ono/vmware-ca-11111111-2222-3333-4444-555555555555.pem", "verify_tls": True},
+        {"url": "https://esxi1.example.net/", "username": "ono", "password": "", "ca_file": "", "verify_tls": False},
+    ]
+    if doc["vmware"].get("servers") != want or doc["vmware"]["enabled"] is not True or doc["vmware"]["poll_minutes"] != 20:
+        errors.append(f"vmware list: {doc['vmware']!r}")
+    vmw["servers"] = {"server": vmw["servers"]["server"][0]}
+    doc = tomllib.loads(render("OPNsense/ONO/ono.toml", d))
+    if doc["vmware"].get("servers") != want[:1]:
+        errors.append(f"vmware single entry: {doc['vmware']!r}")
 
     # 3. Section missing entirely (plugin installed, never saved).
     doc = tomllib.loads(render("OPNsense/ONO/ono.toml", {"OPNsense": {}}))

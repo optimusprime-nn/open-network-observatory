@@ -5,7 +5,7 @@
 
 <script>
     $(document).ready(function() {
-        const forms = ['frm_general', 'frm_netflow', 'frm_discovery', 'frm_snmp', 'frm_proxmox', 'frm_storage', 'frm_alerts'];
+        const forms = ['frm_general', 'frm_netflow', 'frm_discovery', 'frm_snmp', 'frm_proxmox', 'frm_vmware', 'frm_storage', 'frm_alerts'];
         const dataMap = {};
         forms.forEach(function(id) { dataMap[id] = '/api/ono/settings/get'; });
 
@@ -16,6 +16,14 @@
             add: '/api/ono/settings/add_server/',
             del: '/api/ono/settings/del_server/',
             toggle: '/api/ono/settings/toggle_server/'
+        });
+        $('#grid-vmware').UIBootgrid({
+            search: '/api/ono/settings/search_vmware',
+            get: '/api/ono/settings/get_vmware/',
+            set: '/api/ono/settings/set_vmware/',
+            add: '/api/ono/settings/add_vmware/',
+            del: '/api/ono/settings/del_vmware/',
+            toggle: '/api/ono/settings/toggle_vmware/'
         });
 
         mapDataToFormUI(dataMap).done(function() {
@@ -67,6 +75,7 @@
     <li><a data-toggle="tab" href="#tab_discovery">{{ lang._('Discovery') }}</a></li>
     <li><a data-toggle="tab" href="#tab_snmp">{{ lang._('SNMP') }}</a></li>
     <li><a data-toggle="tab" href="#tab_proxmox">{{ lang._('Proxmox') }}</a></li>
+    <li><a data-toggle="tab" href="#tab_vmware">{{ lang._('VMware') }}</a></li>
     <li><a data-toggle="tab" href="#tab_storage">{{ lang._('Storage') }}</a></li>
     <li><a data-toggle="tab" href="#tab_alerts">{{ lang._('Alerts') }}</a></li>
 </ul>
@@ -111,6 +120,34 @@
             {{ lang._('After changing Proxmox servers, press Apply to pass them to ONO.') }}
         </div>
     </div>
+    <div id="tab_vmware" class="tab-pane fade in">
+        {{ partial('layout_partials/base_form', ['fields': vmwareForm, 'id': 'frm_vmware']) }}
+        <table id="grid-vmware" class="table table-condensed table-hover table-striped table-responsive" data-editDialog="DialogVmware" data-editAlert="vmwareChangeMessage">
+            <thead>
+                <tr>
+                    <th data-column-id="uuid" data-type="string" data-identifier="true" data-visible="false">{{ lang._('ID') }}</th>
+                    <th data-column-id="enabled" data-width="6em" data-type="string" data-formatter="rowtoggle">{{ lang._('Enabled') }}</th>
+                    <th data-column-id="description" data-type="string">{{ lang._('Description') }}</th>
+                    <th data-column-id="url" data-type="string">{{ lang._('Address') }}</th>
+                    <th data-column-id="username" data-type="string">{{ lang._('User name') }}</th>
+                    <th data-column-id="commands" data-width="7em" data-formatter="commands" data-sortable="false">{{ lang._('Commands') }}</th>
+                </tr>
+            </thead>
+            <tbody></tbody>
+            <tfoot>
+                <tr>
+                    <td></td>
+                    <td>
+                        <button data-action="add" type="button" class="btn btn-xs btn-primary"><span class="fa fa-fw fa-plus"></span></button>
+                        <button data-action="deleteSelected" type="button" class="btn btn-xs btn-default"><span class="fa fa-fw fa-trash-o"></span></button>
+                    </td>
+                </tr>
+            </tfoot>
+        </table>
+        <div id="vmwareChangeMessage" class="alert alert-info" style="display: none" role="alert">
+            {{ lang._('After changing VMware servers, press Apply to pass them to ONO.') }}
+        </div>
+    </div>
     <div id="tab_storage" class="tab-pane fade in">
         {{ partial('layout_partials/base_form', ['fields': storageForm, 'id': 'frm_storage']) }}
     </div>
@@ -120,5 +157,6 @@
 </div>
 
 {{ partial('layout_partials/base_dialog', {'fields': formDialogServer, 'id': 'DialogServer', 'label': lang._('Proxmox server')}) }}
+{{ partial('layout_partials/base_dialog', {'fields': formDialogVmware, 'id': 'DialogVmware', 'label': lang._('VMware server')}) }}
 
 {{ partial('layout_partials/base_apply_button', {'data_endpoint': '/api/ono/service/reconfigure', 'data_service_widget': 'ono'}) }}

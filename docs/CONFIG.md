@@ -75,6 +75,12 @@ poll_minutes = 10           # 1-1440
 timeout_ms = 10000          # per API request
 servers = []                # [[proxmox.servers]] entries, see "Proxmox VE" below
 
+[vmware]
+enabled = false             # read ESXi hosts, port groups and VMs from the vSphere API
+poll_minutes = 10           # 1-1440
+timeout_ms = 20000          # per API request
+servers = []                # [[vmware.servers]] entries, see "VMware" below
+
 [geo]
 enabled = true              # countries and networks of public addresses on the Analysis page
 auto_download = true        # fetch DB-IP's free IP-to-Country and IP-to-ASN Lite (CC BY 4.0) monthly from
@@ -250,6 +256,15 @@ communities = []            # accepted v1/v2c communities; empty = any
 # ca_file = ""              # PEM to trust: the cluster's /etc/pve/pve-root-ca.pem; "" = system roots
 # verify_tls = true         # false only for a test: the token goes to whoever answers
 # guest_agent = true        # ask the QEMU guest agent of running VMs for their addresses
+
+# VMware vSphere: a vCenter Server (covers every host it manages) or a standalone ESXi host.
+# [[vmware.servers]]
+# url = "https://vcenter.example.net"
+# username = "ono@vsphere.local"  # Read-only role at the inventory root, propagated
+# password = "..."
+# password_file = ""        # read the password from this file instead (config file only)
+# ca_file = ""              # PEM to trust: the vCenter root (certs/download.zip) or the host certificate; "" = system roots
+# verify_tls = true         # false only for a test: the password goes to whoever answers
 ```
 
 Trap reception (`[traps]`):
@@ -279,10 +294,14 @@ nothing is changed on the hosts. Over the API, `token_secret_file` cannot be cha
 stored `token_secret` is kept only while the entry's `url` and `token_id` stay the same:
 pointing an entry at another server needs the secret typed again.
 
+VMware vSphere (`[vmware]`, see docs/VMWARE.md): one session per read with only property reads;
+nothing is changed. Over the API, `password_file` cannot be changed, and a stored `password` is
+kept only while the entry's `url` and `username` stay the same.
+
 Over the API, `storage.path`, `server.cert`, `server.key`, `oidc.client_secret_file`,
 `ldap.url`, `ldap.ca_file`, `ldap.bind_password_file`, `backups.ssh_program`, `backups.known_hosts`, `[[backups.profiles]]` and `federation.central_url`, `federation.token`, `federation.token_file` and `federation.ca_file` cannot be changed (edit the file);
 UNC/network paths are refused. On Windows the service restricts `%ProgramData%\ONO` to SYSTEM and
 Administrators; on Unix the config is written mode 0600.
 
-Secrets (`token`, communities, v3 passwords, webhook and ntfy URLs, SMTP password, Proxmox token secrets) are never returned by the API; the Settings page
+Secrets (`token`, communities, v3 passwords, webhook and ntfy URLs, SMTP password, Proxmox token secrets, VMware passwords) are never returned by the API; the Settings page
 shows them as set/unset.
