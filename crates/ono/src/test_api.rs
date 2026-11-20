@@ -67,6 +67,8 @@ pub fn serve() -> Server {
         federation: crate::federation::SharedStatus::default(),
         proxmox: Default::default(),
         proxmox_trigger: crate::proxmox::Trigger::detached(),
+        vmware: Default::default(),
+        vmware_trigger: crate::vmware::Trigger::detached(),
         geo: Default::default(),
         names: Default::default(),
         flow_queries: Default::default(),

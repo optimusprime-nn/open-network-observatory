@@ -177,3 +177,23 @@ ca_file = {{ q('/usr/local/etc/ono/proxmox-ca.pem' if s('proxmox.ca') != '' else
 verify_tls = {{ b('proxmox.verify_tls', '1') }}
 guest_agent = {{ b('proxmox.guest_agent', '1') }}
 {% endif %}
+
+[vmware]
+enabled = {{ b('vmware.enabled', '0') }}
+poll_minutes = {{ i('vmware.poll_minutes', '10') }}
+{#
+  One [[vmware.servers]] per enabled list entry with an address.
+  export_proxmox_ca.php writes each entry's authority to
+  vmware-ca-<uuid>.pem.
+#}
+{% for srv in helpers.toList('OPNsense.ONO.vmware.servers.server') %}
+{% if srv.enabled|default('1') != '0' and (srv.url|default('') | string | trim) != '' %}
+
+[[vmware.servers]]
+url = {{ q(srv.url | string | trim) }}
+username = {{ q(srv.username|default('') | string | trim) }}
+password = {{ q(srv.password|default('')) }}
+ca_file = {{ q('/usr/local/etc/ono/vmware-ca-' ~ (srv['@uuid'] | string | regex_replace('[^0-9a-fA-F-]', '')) ~ '.pem' if (srv.ca|default('') | string | trim) != '' else '') }}
+verify_tls = {{ 'false' if srv.verify_tls|default('1') == '0' else 'true' }}
+{% endif %}
+{% endfor %}

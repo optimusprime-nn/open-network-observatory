@@ -158,6 +158,48 @@ pub fn poll(cfg: &Proxmox) -> (Vec<HypervisorHost>, Vec<ServerStatus>) {
     (hosts, statuses)
 }
 
+/// An HTTPS client for a management API: no redirects, HTTP errors as
+/// answers, and either the authority in `ca_file`, the system's, or (lab
+/// only) no certificate check.
+pub(crate) fn http_agent(
+    verify_tls: bool,
+    ca_file: &str,
+    timeout: Duration,
+) -> Result<ureq::Agent, String> {
+    let mut b = ureq::Agent::config_builder()
+        .timeout_global(Some(timeout))
+        .max_redirects(0)
+        .http_status_as_error(false)
+        .user_agent(concat!(
+            "open-network-observatory/",
+            env!("CARGO_PKG_VERSION")
+        ));
+    if !verify_tls {
+        b = b.tls_config(
+            ureq::tls::TlsConfig::builder()
+                .disable_verification(true)
+                .build(),
+        );
+    } else if !ca_file.is_empty() {
+        let pem = std::fs::read(ca_file).map_err(|e| format!("{ca_file}: {e}"))?;
+        let certs: Vec<_> = ureq::tls::parse_pem(&pem)
+            .filter_map(|i| match i {
+                Ok(ureq::tls::PemItem::Certificate(c)) => Some(c),
+                _ => None,
+            })
+            .collect();
+        if certs.is_empty() {
+            return Err(format!("{ca_file}: no certificate in the file"));
+        }
+        b = b.tls_config(
+            ureq::tls::TlsConfig::builder()
+                .root_certs(ureq::tls::RootCerts::new_with_certs(&certs))
+                .build(),
+        );
+    }
+    Ok(b.build().into())
+}
+
 struct Client {
     agent: ureq::Agent,
     base: String,
@@ -176,39 +218,8 @@ impl Client {
                     .into(),
             );
         }
-        let mut b = ureq::Agent::config_builder()
-            .timeout_global(Some(timeout))
-            .max_redirects(0)
-            .http_status_as_error(false)
-            .user_agent(concat!(
-                "open-network-observatory/",
-                env!("CARGO_PKG_VERSION")
-            ));
-        if !s.verify_tls {
-            b = b.tls_config(
-                ureq::tls::TlsConfig::builder()
-                    .disable_verification(true)
-                    .build(),
-            );
-        } else if !s.ca_file.is_empty() {
-            let pem = std::fs::read(&s.ca_file).map_err(|e| format!("{}: {e}", s.ca_file))?;
-            let certs: Vec<_> = ureq::tls::parse_pem(&pem)
-                .filter_map(|i| match i {
-                    Ok(ureq::tls::PemItem::Certificate(c)) => Some(c),
-                    _ => None,
-                })
-                .collect();
-            if certs.is_empty() {
-                return Err(format!("{}: no certificate in the file", s.ca_file));
-            }
-            b = b.tls_config(
-                ureq::tls::TlsConfig::builder()
-                    .root_certs(ureq::tls::RootCerts::new_with_certs(&certs))
-                    .build(),
-            );
-        }
         Ok(Self {
-            agent: b.build().into(),
+            agent: http_agent(s.verify_tls, &s.ca_file, timeout)?,
             base: s.url.trim().trim_end_matches('/').to_string(),
             auth: format!("PVEAPIToken={}={}", s.token_id.trim(), secret),
         })

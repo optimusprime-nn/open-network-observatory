@@ -42,6 +42,7 @@ ldap3 = { version = "0.12.1", default-features = false, features = ["tls-rustls-
 rustls-native-certs = "0.8.5"
 maxminddb = "0.33.0"
 flate2 = "1.1"
+roxmltree = "0.21.2"
 
 [target."cfg(windows)".dependencies]
 windows-service = "0.8.1"

@@ -32,6 +32,7 @@ mod test_api;
 mod tls;
 mod tools;
 mod traps;
+mod vmware;
 mod web;
 mod web_auth;
 mod web_backups;
@@ -585,6 +586,8 @@ pub(crate) fn serve(
     federation::queries::spawn(config.clone(), store.clone(), shutdown.clone());
     let (proxmox_status, proxmox_trigger) =
         proxmox::spawn(config.clone(), store.clone(), shutdown.clone());
+    let (vmware_status, vmware_trigger) =
+        vmware::spawn(config.clone(), store.clone(), shutdown.clone());
     let names = names::spawn();
     let geo = geo::spawn(
         config.clone(),
@@ -650,6 +653,8 @@ pub(crate) fn serve(
         federation: federation_status,
         proxmox: proxmox_status,
         proxmox_trigger,
+        vmware: vmware_status,
+        vmware_trigger,
         geo,
         names,
         flow_queries: Default::default(),

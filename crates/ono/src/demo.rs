@@ -3,8 +3,8 @@
 //! Nothing is probed: discovery is disabled and all data is invented.
 
 use ono_core::inventory::{
-    DeviceKind, FdbFacts, HostObservation, InterfaceFacts, Mac, NeighborFacts, NeighborProtocol,
-    ObservationSource, SnmpFacts,
+    DeviceKind, FdbFacts, Guest, GuestNic, GuestType, HostBridge, HostObservation, HypervisorHost,
+    InterfaceFacts, Mac, NeighborFacts, NeighborProtocol, ObservationSource, SnmpFacts,
 };
 use ono_core::netflow::builder::{PacketBuilder, STANDARD_V4_TEMPLATE, V4Record};
 use ono_store::{Store, now_ms};
@@ -217,7 +217,58 @@ pub fn seed(store: &Store) {
     ap.snmp = Some(a);
     obs.push(ap);
     store.record_discovery(obs, None);
+    store.record_hypervisors(vec![demo_esxi(now)]);
     store.flush();
+}
+
+/// A VMware ESXi host with port groups and VMs, as the vSphere reader
+/// reports one. Two of its VMs are hosts discovery already knows.
+fn demo_esxi(now: u64) -> HypervisorHost {
+    let pg = |name: &str, ports: &[&str], addresses: Vec<IpAddr>, vlan_aware: bool| HostBridge {
+        name: name.into(),
+        ports: ports.iter().map(|p| p.to_string()).collect(),
+        addresses,
+        vlan_aware,
+    };
+    let vm = |id: u32,
+              name: &str,
+              m: u32,
+              bridge: &str,
+              vlan: Option<u16>,
+              addr: Option<u8>,
+              running: bool| Guest {
+        id,
+        guest_type: GuestType::Vm,
+        name: Some(name.into()),
+        running,
+        nics: vec![GuestNic {
+            name: "Network adapter 1".into(),
+            mac: mac(m),
+            bridge: Some(bridge.into()),
+            vlan,
+            addresses: addr.map(ip).into_iter().collect(),
+        }],
+    };
+    HypervisorHost {
+        platform: "vmware".into(),
+        cluster: Some("Demo".into()),
+        name: "esx1.demo.lan".into(),
+        addresses: vec![ip(20)],
+        macs: vec![mac(1020), mac(1021)],
+        bridges: vec![
+            pg("Management Network", &["vmnic0"], vec![ip(20)], false),
+            pg("VM Network", &["vmnic0"], Vec::new(), false),
+            pg("Servers", &["vmnic1", "vmnic2"], Vec::new(), false),
+            pg("Trunk", &["vmnic1", "vmnic2"], Vec::new(), true),
+        ],
+        guests: vec![
+            vm(42, "web01", 1012, "VM Network", None, Some(12), true),
+            vm(43, "db01", 1013, "Servers", Some(30), Some(13), true),
+            vm(44, "build-agent", 1090, "Servers", Some(30), Some(90), true),
+            vm(45, "lab-router", 1091, "Trunk", None, None, false),
+        ],
+        observed_ms: now,
+    }
 }
 
 /// Send plausible traffic between demo hosts and "the internet" until stopped.

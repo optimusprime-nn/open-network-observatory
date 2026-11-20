@@ -255,6 +255,56 @@
                 <Required>Y</Required>
             </guest_agent>
         </proxmox>
+        <!-- [vmware] and one [[vmware.servers]] per enabled entry of servers.server -->
+        <vmware>
+            <enabled type="BooleanField">
+                <Default>0</Default>
+                <Required>Y</Required>
+            </enabled>
+            <poll_minutes type="IntegerField">
+                <Default>10</Default>
+                <Required>Y</Required>
+                <MinimumValue>1</MinimumValue>
+                <MaximumValue>1440</MaximumValue>
+                <ValidationMessage>Enter 1 to 1440 minutes.</ValidationMessage>
+            </poll_minutes>
+            <servers>
+                <server type="ArrayField">
+                    <enabled type="BooleanField">
+                        <Default>1</Default>
+                        <Required>Y</Required>
+                    </enabled>
+                    <description type="TextField">
+                        <Mask>/^[^\x00-\x1f\x7f]{0,64}$/</Mask>
+                        <ValidationMessage>Up to 64 characters.</ValidationMessage>
+                    </description>
+                    <url type="TextField">
+                        <Required>Y</Required>
+                        <Mask>/^https?:\/\/[A-Za-z0-9.:\[\]-]{1,260}\/?$/</Mask>
+                        <ValidationMessage>Enter the vCenter or ESXi address, for example https://vcenter.example.net</ValidationMessage>
+                    </url>
+                    <username type="TextField">
+                        <Required>Y</Required>
+                        <Mask>/^[^\x00-\x1f\x7f]{1,128}$/</Mask>
+                        <ValidationMessage>Enter the user name, for example ono@vsphere.local</ValidationMessage>
+                    </username>
+                    <password type="TextField">
+                        <Required>Y</Required>
+                        <Mask>/^[^\x00-\x1f\x7f]{1,256}$/</Mask>
+                        <ValidationMessage>Enter the account's password (up to 256 characters).</ValidationMessage>
+                    </password>
+                    <ca type="CertificateField">
+                        <Type>ca</Type>
+                        <BlankDesc>System trust store</BlankDesc>
+                        <ValidationMessage>Please select an authority from System: Trust: Authorities.</ValidationMessage>
+                    </ca>
+                    <verify_tls type="BooleanField">
+                        <Default>1</Default>
+                        <Required>Y</Required>
+                    </verify_tls>
+                </server>
+            </servers>
+        </vmware>
         <!-- [storage]; path is fixed to /var/db/ono/ono.db by the template -->
         <storage>
             <raw_retention_hours type="IntegerField">

@@ -7,11 +7,12 @@
  */
 
 /*
- * Copy the authority chosen for each Proxmox server (Services: Network
- * Observatory: Settings: Proxmox) from System: Trust into
- * /usr/local/etc/ono/proxmox-ca-<uuid>.pem, the ca_file ono.toml names for
- * that [[proxmox.servers]] entry; the single server of plugin 0.1_4/0.1_5
- * uses proxmox-ca.pem. Files no entry uses any more are removed.
+ * Copy the authority chosen for each Proxmox and VMware server (Services:
+ * Network Observatory: Settings: Proxmox, VMware) from System: Trust into
+ * /usr/local/etc/ono/proxmox-ca-<uuid>.pem or vmware-ca-<uuid>.pem, the
+ * ca_file ono.toml names for that [[proxmox.servers]] or [[vmware.servers]]
+ * entry; the single server of plugin 0.1_4/0.1_5 uses proxmox-ca.pem. Files
+ * no entry uses any more are removed.
  *
  * Runs as root from service.sh before every start and restart. Takes no
  * arguments. Exit status 0 unless a file could not be written.
@@ -26,7 +27,7 @@ const ONO_GROUP = 'ono';
 
 function ono_log($msg)
 {
-    echo "ono proxmox authority: {$msg}\n";
+    echo "ono server authority: {$msg}\n";
 }
 
 function ca_pem($config, $refid)
@@ -62,6 +63,15 @@ if ($pve !== null) {
         $wanted['proxmox-ca.pem'] = trim((string)$pve->ca);
     }
 }
+if (isset($config->OPNsense->ONO->vmware->servers->server)) {
+    foreach ($config->OPNsense->ONO->vmware->servers->server as $server) {
+        $uuid = preg_replace('/[^0-9a-fA-F-]/', '', (string)$server['uuid']);
+        $refid = trim((string)$server->ca);
+        if ($uuid !== '' && $refid !== '' && (string)$server->enabled !== '0') {
+            $wanted["vmware-ca-{$uuid}.pem"] = $refid;
+        }
+    }
+}
 
 if (!is_dir(ONO_DIR)) {
     ono_log(ONO_DIR . ' does not exist');
@@ -88,7 +98,8 @@ foreach ($wanted as $name => $refid) {
     }
     ono_log("exported to {$path}");
 }
-foreach (glob(ONO_DIR . '/proxmox-ca*.pem') ?: [] as $path) {
+$exported = array_merge(glob(ONO_DIR . '/proxmox-ca*.pem') ?: [], glob(ONO_DIR . '/vmware-ca*.pem') ?: []);
+foreach ($exported as $path) {
     if (!isset($wanted[basename($path)])) {
         @unlink($path);
     }

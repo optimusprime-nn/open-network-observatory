@@ -1,6 +1,6 @@
 PLUGIN_NAME=		ono
 PLUGIN_VERSION=		0.1
-PLUGIN_REVISION=	9
+PLUGIN_REVISION=	10
 PLUGIN_COMMENT=		Open Network Observatory network map, flow and monitoring suite
 PLUGIN_DEPENDS=
 PLUGIN_MAINTAINER=	optimusprimeums@gmail.com
