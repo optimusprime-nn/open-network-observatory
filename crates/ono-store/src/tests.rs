@@ -383,6 +383,16 @@ fn external_traffic_lines_are_capped_at_the_busiest() {
 
 #[test]
 fn unlinked_devices_and_outside_traffic_go_through_the_gateway() {
+    // Traffic is kept per minute and a 1-minute map counts the minutes that
+    // started in the last 60 s. A packet stored just before a minute ends
+    // drops out of that window a few seconds later, so on a slow runner the
+    // second map below saw no traffic. Start well clear of the minute's end.
+    let into_minute = now_ms() % 60_000;
+    if into_minute > 45_000 {
+        std::thread::sleep(std::time::Duration::from_millis(
+            (60_000 - into_minute + 100) as u64,
+        ));
+    }
     let (_d, s) = open();
     s.record_discovery(
         vec![
