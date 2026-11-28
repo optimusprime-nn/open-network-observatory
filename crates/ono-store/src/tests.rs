@@ -3853,6 +3853,17 @@ fn guests_on_a_port_whose_neighbour_is_a_server_hang_off_it() {
 
 #[test]
 fn neighbours_heard_through_a_bridge_are_not_on_the_cable() {
+    // nexus1's Ethernet1/21 is cabled to 10GSwitch, a MikroTik whose bridge
+    // passes LLDP on: the port also hears tv_switch and pve3 behind it.
+    // NX-OS names the port Ethernet1/21 in CDP and Eth1/21 in LLDP, and may
+    // not list 10GSwitch at all: 10GSwitch's own CDP entry still puts it on
+    // that port.
+    for nexus_lists_10g in [true, false] {
+        check_heard_through(nexus_lists_10g);
+    }
+}
+
+fn check_heard_through(nexus_lists_10g: bool) {
     let (_d, s) = open();
     let now = now_ms() as u64;
     let nb = |protocol, local: &str, name: &str, remote: &str, mgmt: &str| NeighborFacts {
@@ -3875,42 +3886,39 @@ fn neighbours_heard_through_a_bridge_are_not_on_the_cable() {
         });
         o
     };
-    // nexus1's Ethernet1/21 is cabled to 10GSwitch, a MikroTik whose bridge
-    // passes LLDP on: the port also hears tv_switch and pve3 behind it.
-    let nexus1 = switch(
-        "10.0.30.1",
-        "nexus1",
-        vec![
-            nb(
-                NeighborProtocol::Cdp,
-                "Ethernet1/21",
-                "10GSwitch",
-                "bridge/sfp-sfpplus2",
-                "10.0.30.2",
-            ),
-            nb(
-                NeighborProtocol::Lldp,
-                "Ethernet1/21",
-                "tv_switch",
-                "sfp-sfpplus1",
-                "10.0.30.3",
-            ),
-            nb(
-                NeighborProtocol::Lldp,
-                "Ethernet1/21",
-                "pve3",
-                "00:1E:06:45:56:64",
-                "10.0.30.4",
-            ),
-            nb(
-                NeighborProtocol::Lldp,
-                "Ethernet1/9",
-                "spare",
-                "port 1",
-                "10.0.30.9",
-            ),
-        ],
-    );
+    let mut seen_by_nexus = vec![
+        nb(
+            NeighborProtocol::Lldp,
+            "Eth1/21",
+            "tv_switch",
+            "sfp-sfpplus1",
+            "10.0.30.3",
+        ),
+        nb(
+            NeighborProtocol::Lldp,
+            "Eth1/21",
+            "pve3",
+            "00:1E:06:45:56:64",
+            "10.0.30.4",
+        ),
+        nb(
+            NeighborProtocol::Lldp,
+            "Eth1/9",
+            "spare",
+            "port 1",
+            "10.0.30.9",
+        ),
+    ];
+    if nexus_lists_10g {
+        seen_by_nexus.push(nb(
+            NeighborProtocol::Cdp,
+            "Ethernet1/21",
+            "10GSwitch",
+            "bridge/sfp-sfpplus2",
+            "10.0.30.2",
+        ));
+    }
+    let nexus1 = switch("10.0.30.1", "nexus1", seen_by_nexus);
     let ten_g = switch(
         "10.0.30.2",
         "10GSwitch",
@@ -3941,6 +3949,11 @@ fn neighbours_heard_through_a_bridge_are_not_on_the_cable() {
     s.record_discovery(vec![nexus1, ten_g], None);
     s.flush();
 
+    let case = if nexus_lists_10g {
+        "nexus1 lists 10GSwitch"
+    } else {
+        "nexus1 does not list 10GSwitch"
+    };
     let t = s.topology(3_600_000, 5).unwrap();
     let id = |label: &str| t.nodes.iter().find(|n| n.label == label).unwrap().id;
     let (n1, tg, tv, pve) = (id("nexus1"), id("10GSwitch"), id("tv_switch"), id("pve3"));
@@ -3949,12 +3962,12 @@ fn neighbours_heard_through_a_bridge_are_not_on_the_cable() {
             .iter()
             .any(|e| (e.from, e.to) == (a, b) || (e.from, e.to) == (b, a))
     };
-    assert!(joined(n1, tg), "the cable itself stays");
-    assert!(!joined(n1, tv), "tv_switch is behind 10GSwitch");
-    assert!(!joined(n1, pve), "pve3 is behind 10GSwitch");
-    assert!(joined(tg, tv) && joined(tg, pve));
+    assert!(joined(n1, tg), "{case}: the cable itself stays");
+    assert!(!joined(n1, tv), "{case}: tv_switch is behind 10GSwitch");
+    assert!(!joined(n1, pve), "{case}: pve3 is behind 10GSwitch");
+    assert!(joined(tg, tv) && joined(tg, pve), "{case}");
     // A port whose only neighbour never reports back keeps it.
-    assert!(joined(n1, id("spare")));
+    assert!(joined(n1, id("spare")), "{case}");
 
     let names = |dev: i64| -> Vec<String> {
         let mut v: Vec<String> = s
@@ -3969,6 +3982,102 @@ fn neighbours_heard_through_a_bridge_are_not_on_the_cable() {
         v.dedup();
         v
     };
-    assert_eq!(names(n1), ["10GSwitch", "spare"]);
-    assert_eq!(names(tv), ["10GSwitch"]);
+    assert_eq!(names(n1), ["10GSwitch", "spare"], "{case}");
+    assert_eq!(names(tv), ["10GSwitch"], "{case}");
+}
+
+#[test]
+fn port_keys_match_short_and_long_names() {
+    use crate::query::port_key;
+    assert_eq!(port_key("Ethernet1/21"), port_key("Eth1/21"));
+    assert_eq!(port_key("GigabitEthernet1/0/1"), port_key("Gi1/0/1"));
+    assert_eq!(port_key("TenGigabitEthernet1/1"), port_key("Te1/1"));
+    assert_ne!(port_key("Eth1/21"), port_key("Eth1/2"));
+    assert_ne!(
+        port_key("GigabitEthernet1/0/1"),
+        port_key("TenGigabitEthernet1/0/1")
+    );
+    // Names without a number right after the word are kept whole.
+    assert_eq!(port_key("sfp-sfpplus2"), "sfp-sfpplus2");
+    assert_eq!(port_key("bridge/sfp-sfpplus2"), "bridge/sfp-sfpplus2");
+    assert_eq!(port_key(" Port 8 "), "port 8");
+}
+
+#[test]
+fn a_servers_lldp_port_id_mac_is_its_own() {
+    let (_d, s) = open();
+    let now = now_ms() as u64;
+    // pve3 (lldpd) on two switch ports; lldpd sends each interface's MAC as
+    // the port ID. The switch also sees pve3's second NIC and a VM there.
+    let poll = |port_ids: [&str; 2]| {
+        let nb = |local: &str, port_id: &str| NeighborFacts {
+            protocol: NeighborProtocol::Lldp,
+            local_port: local.into(),
+            remote_name: Some("pve3".into()),
+            remote_chassis_mac: Some(mac("00:1e:06:45:56:60")),
+            remote_port: Some(port_id.into()),
+            remote_mgmt_ip: Some(ip("10.0.50.4")),
+            remote_descr: Some("Linux pve3 6.8.12-pve".into()),
+            remote_kind: DeviceKind::Switch,
+        };
+        let fdb = |m: &str, port: &str| FdbFacts {
+            mac: mac(m),
+            port: port.into(),
+            vlan: None,
+        };
+        let mut sw = HostObservation::new(ip("10.0.50.2"), ObservationSource::Snmp, now);
+        sw.snmp = Some(SnmpFacts {
+            sys_name: Some("10GSwitch".into()),
+            kind: DeviceKind::Switch,
+            neighbors: vec![
+                nb("sfp-sfpplus3", port_ids[0]),
+                nb("sfp-sfpplus4", port_ids[1]),
+            ],
+            fdb: vec![
+                fdb("00:1e:06:45:56:64", "sfp-sfpplus4"),
+                fdb("bc:24:11:00:00:99", "sfp-sfpplus4"),
+            ],
+            ..Default::default()
+        });
+        s.record_discovery(vec![sw], None);
+        s.flush();
+    };
+    let guests = || -> Vec<String> {
+        let t = s.topology(3_600_000, 5).unwrap();
+        let pve3 = t.nodes.iter().find(|n| n.label == "pve3").unwrap().id;
+        let mut v: Vec<String> = t
+            .edges
+            .iter()
+            .filter(|e| e.from == pve3 && e.kind == "vm")
+            .map(|e| {
+                let n = t.nodes.iter().find(|n| n.id == e.to).unwrap();
+                n.label.clone()
+            })
+            .collect();
+        v.sort();
+        v
+    };
+    let owner = |m: &str| {
+        let c = Connection::open(s.path()).unwrap();
+        c.query_row(
+            "SELECT COALESCE(d.sys_name, d.label, d.primary_mac) FROM macs m JOIN devices d ON d.id = m.device_id WHERE m.mac = ?1",
+            [m],
+            |r| r.get::<_, String>(0),
+        )
+        .unwrap()
+    };
+
+    // An older lldpd sending interface names: the second NIC looks like a
+    // guest of pve3, as v0.1.17 drew it.
+    poll(["eth0", "eth1"]);
+    assert_eq!(guests().len(), 2, "{:?}", guests());
+
+    // Port IDs that are MACs: the second NIC is pve3's own, and the device
+    // made from it before is folded into pve3; only the VM hangs off it.
+    poll(["00:1E:06:45:56:63", "00:1E:06:45:56:64"]);
+    assert_eq!(owner("00:1e:06:45:56:64"), "pve3");
+    assert_eq!(owner("00:1e:06:45:56:63"), "pve3");
+    let g = guests();
+    assert_eq!(g.len(), 1, "{g:?}");
+    assert_ne!(g[0], "00:1e:06:45:56:64");
 }

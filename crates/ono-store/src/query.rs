@@ -313,44 +313,66 @@ fn is_host_line(kind: &str) -> bool {
     matches!(kind, "fdb" | "arp" | "exporter" | "gateway" | "vm")
 }
 
+/// A port name for comparing two spellings of one port: lowercase, with a
+/// leading word that is followed by a number cut to its first two letters.
+/// NX-OS names a port `Ethernet1/21` in CDP and `Eth1/21` in LLDP; IOS uses
+/// `GigabitEthernet1/0/1` and `Gi1/0/1`. Names without a number right after
+/// the word (`sfp-sfpplus2`, `bridge/ether1`) stay as they are.
+pub(crate) fn port_key(port: &str) -> String {
+    let lower = port.trim().to_ascii_lowercase();
+    let word = lower.bytes().take_while(u8::is_ascii_alphabetic).count();
+    if word > 2 && lower.as_bytes().get(word).is_some_and(u8::is_ascii_digit) {
+        format!("{}{}", &lower[..2], &lower[word..])
+    } else {
+        lower
+    }
+}
+
 /// LLDP/CDP entries a port heard through the device on the other end of its
-/// cable, as `(device, lowercase port, neighbour)`. Some bridges (MikroTik
+/// cable, as `(device, port_key(port), neighbour)`. Some bridges (MikroTik
 /// RouterOS among them) pass LLDP on, so a switch port lists the switch on
-/// the cable and also the devices behind it. When one of a port's neighbours
-/// reports this device back from its own end, that one is the cable; the
-/// rest were heard through it. A port with no confirmed neighbour keeps all
-/// of them (an IP phone and the PC behind it, neither speaking SNMP).
+/// the cable and also the devices behind it. A neighbour is on a port when
+/// the port's device lists it there, or when the neighbour itself reports
+/// that port as the far end of its own cable (also when the port's device
+/// does not list it: NX-OS may not). When one of a port's neighbours reports
+/// this device back, that one is the cable; the rest were heard through it.
+/// A port with no confirmed neighbour keeps all of them (an IP phone and the
+/// PC behind it, neither speaking SNMP).
 fn heard_through(c: &Connection) -> Result<HashSet<(i64, String, i64)>> {
-    let rows: Vec<(i64, String, i64)> = c
+    let rows: Vec<(i64, String, i64, String)> = c
         .prepare_cached(
-            "SELECT a_device, a_port, b_device FROM links
-             WHERE kind IN ('lldp', 'cdp') AND a_port <> ''",
+            "SELECT a_device, a_port, b_device, b_port FROM links
+             WHERE kind IN ('lldp', 'cdp')",
         )?
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
         .collect::<rusqlite::Result<_>>()?;
-    let reports: HashSet<(i64, i64)> = rows.iter().map(|(a, _, b)| (*a, *b)).collect();
+    // (reporter, neighbour it reported)
+    let reports: HashSet<(i64, i64)> = rows.iter().map(|(a, _, b, _)| (*a, *b)).collect();
     let mut on_port: BTreeMap<(i64, String), BTreeSet<i64>> = BTreeMap::new();
-    for (a, port, b) in rows {
-        on_port
-            .entry((a, port.to_ascii_lowercase()))
-            .or_default()
-            .insert(b);
+    for (a, a_port, b, b_port) in rows {
+        if !a_port.trim().is_empty() {
+            on_port.entry((a, port_key(&a_port))).or_default().insert(b);
+        }
+        // a says its cable ends on b's b_port: a is on that port of b.
+        if !b_port.trim().is_empty() {
+            on_port.entry((b, port_key(&b_port))).or_default().insert(a);
+        }
     }
     let mut out = HashSet::new();
-    for ((a, port), remotes) in on_port {
+    for ((dev, port), remotes) in on_port {
         if remotes.len() < 2 {
             continue;
         }
         let confirmed: Vec<i64> = remotes
             .iter()
             .copied()
-            .filter(|b| reports.contains(&(*b, a)))
+            .filter(|r| reports.contains(&(*r, dev)))
             .collect();
         if confirmed.is_empty() || confirmed.len() == remotes.len() {
             continue;
         }
-        for b in remotes.into_iter().filter(|b| !confirmed.contains(b)) {
-            out.insert((a, port.clone(), b));
+        for r in remotes.into_iter().filter(|r| !confirmed.contains(r)) {
+            out.insert((dev, port.clone(), r));
         }
     }
     Ok(out)
@@ -611,8 +633,8 @@ impl Store {
             let passed_on = heard_through(c)?;
             let heard = |n: &NeighborRow| {
                 matches!(n.link.as_str(), "lldp" | "cdp")
-                    && (passed_on.contains(&(id, n.local_port.to_ascii_lowercase(), n.device_id))
-                        || passed_on.contains(&(n.device_id, n.remote_port.to_ascii_lowercase(), id)))
+                    && (passed_on.contains(&(id, port_key(&n.local_port), n.device_id))
+                        || passed_on.contains(&(n.device_id, port_key(&n.remote_port), id)))
             };
             let mut seen = HashSet::new();
             let neighbors: Vec<NeighborRow> = neighbors
@@ -1140,7 +1162,7 @@ impl Store {
             let passed_on = heard_through(c)?;
             let heard = |e: &TopoEdge| {
                 matches!(e.kind.as_str(), "lldp" | "cdp")
-                    && passed_on.contains(&(e.from, e.from_port.to_ascii_lowercase(), e.to))
+                    && passed_on.contains(&(e.from, port_key(&e.from_port), e.to))
             };
             for e in raw.iter().filter(|e| e.kind != "arp" && !shared_port(e) && !heard(e)) {
                 physical.insert(e.from);
