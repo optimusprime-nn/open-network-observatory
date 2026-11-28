@@ -280,6 +280,12 @@ shown as a server with the model "Stratum 1 time server (GPS)".
 The **Discovery** page shows each run: networks, hosts probed and found, SNMP
 devices, errors.
 
+Each method can be turned off: **Settings > Discovery** (ICMP ping, reverse
+DNS, ARP table, IPv6 neighbors, and under **Fingerprint devices** MAC vendor,
+NTP, NetBIOS, mDNS, UPnP, SSH and HTTP banners) and **Settings > SNMP**. On
+OPNsense they are under Services > Network Observatory > Discovery, where
+NetBIOS, mDNS, UPnP and banners start off.
+
 ### Read the map
 
 Open **Network map**. Routers and firewalls are hexagons; the legend below the

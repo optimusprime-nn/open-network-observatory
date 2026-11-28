@@ -57,8 +57,13 @@ timeout_ms = 400
 workers = 128
 reverse_dns = true
 arp = true                  # read the local ARP/neighbor table
-identify = true             # fingerprint hosts: MAC vendor (IEEE oui.csv in the state dir if present),
-                            #   NetBIOS, NTP, mDNS, UPnP/SSDP, SSH and HTTP banners
+identify = true             # fingerprint hosts with the methods below; false turns all of them off
+mac_vendor = true           # maker from the MAC (IEEE oui.csv in the state dir if present); sends nothing
+ntp = true                  # NTP query to each host (UDP 123): stratum 1 GPS/PPS time servers
+netbios = true              # NetBIOS node status query to each host (UDP 137)
+mdns = true                 # mDNS browse on every local interface, then a query to each host
+ssdp = true                 # UPnP: SSDP search on every local interface and the descriptions it names
+banners = true              # SSH greeting and HTTP page title of hosts with those ports open
 ipv6 = true                 # IPv6 neighbors from the neighbor cache: inside an IPv6 network, or by MAC
 
 [snmp]

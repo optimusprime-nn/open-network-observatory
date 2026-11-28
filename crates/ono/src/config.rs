@@ -961,8 +961,22 @@ pub struct Discovery {
     pub workers: usize,
     pub reverse_dns: bool,
     pub arp: bool,
-    /// Fingerprint hosts: MAC vendor, NetBIOS, mDNS, UPnP, SSH/HTTP banners.
+    /// Fingerprint hosts at all; false turns every method below off.
     pub identify: bool,
+    /// MAC vendor lookup (local, sends nothing).
+    pub mac_vendor: bool,
+    /// NetBIOS node status query to each host (UDP 137).
+    pub netbios: bool,
+    /// NTP query to each host (UDP 123): recognises stratum 1 time servers.
+    pub ntp: bool,
+    /// mDNS: a multicast browse on every local interface, then a unicast
+    /// query to hosts that did not answer it.
+    pub mdns: bool,
+    /// UPnP: an SSDP multicast search on every local interface and the
+    /// device descriptions it points to.
+    pub ssdp: bool,
+    /// SSH and HTTP banners from hosts with those ports open.
+    pub banners: bool,
     /// Attach IPv6 addresses from the neighbor cache to devices (by MAC).
     pub ipv6: bool,
 }
@@ -1298,6 +1312,12 @@ impl Default for Discovery {
             reverse_dns: true,
             arp: true,
             identify: true,
+            mac_vendor: true,
+            netbios: true,
+            ntp: true,
+            mdns: true,
+            ssdp: true,
+            banners: true,
             ipv6: true,
         }
     }
