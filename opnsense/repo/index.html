@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ONO packages</title>
+<style>
+  :root { --bg: #ffffff; --fg: #1d2330; --muted: #5b6475; --code: #f2f4f8; --line: #dde1e8; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #11151c; --fg: #e6e9ef; --muted: #9aa3b2; --code: #1b212b; --line: #2a3240; }
+  }
+  body { background: var(--bg); color: var(--fg); font: 16px/1.55 system-ui, sans-serif; margin: 0; }
+  main { max-width: 760px; margin: 0 auto; padding: 32px 16px 48px; }
+  h1 { font-size: 26px; margin: 0 0 4px; }
+  p.lead { color: var(--muted); margin: 0 0 28px; }
+  h2 { font-size: 18px; margin: 28px 0 8px; }
+  pre { background: var(--code); border: 1px solid var(--line); border-radius: 6px; padding: 12px 14px; overflow-x: auto; font-size: 14px; }
+  code { font-family: ui-monospace, Consolas, monospace; }
+  li { margin: 4px 0; }
+  .muted { color: var(--muted); font-size: 14px; }
+</style>
+</head>
+<body>
+<main>
+<h1>Open Network Observatory packages</h1>
+<p class="lead">A signed FreeBSD package repository for the ONO daemon (<code>ono</code>) and its OPNsense plugin (<code>os-ono</code>), for OPNsense and FreeBSD 14 and 15 on amd64.</p>
+<p><b>Documentation:</b> <a href="docs/">user guide and reference</a> for this release.</p>
+
+<h2>Add the repository (once, as root)</h2>
+<pre><code>mkdir -p /usr/local/etc/pkg/keys
+fetch -o /usr/local/etc/pkg/keys/ono.pub https://optimusprime-nn.github.io/open-network-observatory/ono.pub
+fetch -o /usr/local/etc/pkg/repos/ONO.conf https://optimusprime-nn.github.io/open-network-observatory/ONO.conf
+pkg update -f</code></pre>
+
+<h2>Install</h2>
+<ul>
+  <li><b>OPNsense:</b> System &gt; Firmware &gt; Plugins, then install <code>os-ono</code> (it brings <code>ono</code> with it). Updates arrive with the regular firmware updates.</li>
+  <li><b>FreeBSD:</b> <code>pkg install ono</code></li>
+</ul>
+
+<h2>Already installed with pkg add?</h2>
+<p>Re-install once from the repository so updates come from here: <code>pkg install -f ono os-ono</code></p>
+
+<p class="muted">Release published here: see <a href="release.txt">release.txt</a>. Source: github.com/optimusprime-nn/open-network-observatory.</p>
+</main>
+</body>
+</html>
