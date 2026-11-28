@@ -349,6 +349,10 @@ the edge port where its MAC is seen (dashed lines). Ports that see many MACs
 are treated as uplinks or as an unmanaged switch behind the port; hosts there
 get low confidence. A port with one factory MAC and several VM MACs is read as
 a virtualisation host with its VMs.
+A port whose LLDP or CDP neighbour is a server (a Proxmox or Docker host running
+`lldpd`) has that server on it, and the other MACs there are its VMs and
+containers: they hang off the server, not off the router that lists them in
+its ARP table.
 
 ### OpenWrt access points
 
