@@ -136,8 +136,13 @@ cp -R opnsense/net-mgmt/ono "$stubdir/plugins/net-mgmt/ono"
 rm -rf "$stubdir/plugins/net-mgmt/ono/test"
 # The plugins master branch builds "-devel" packages by default;
 # PLUGIN_DEVEL= produces the regular os-ono package name.
+# os-ono depends on ono (one install from System > Firmware > Plugins brings
+# the daemon too); plugins.mk records the dependency from the installed ono.
+pkg add dist/ono-*.pkg
 make -C "$stubdir/plugins/net-mgmt/ono" package PLUGIN_DEVEL=
+pkg delete -y ono
 cp "$stubdir"/plugins/net-mgmt/ono/work/pkg/*.pkg dist/
+pkg info -d -F dist/os-ono-*.pkg | grep -q '^[[:space:]]*ono-'
 for p in dist/*.pkg; do
   echo "== $p"
   pkg info -F "$p"
