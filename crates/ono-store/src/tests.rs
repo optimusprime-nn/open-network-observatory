@@ -3761,6 +3761,97 @@ fn the_service_port_is_the_known_one() {
 }
 
 #[test]
+fn guests_on_a_port_whose_neighbour_is_a_server_hang_off_it() {
+    let (_d, s) = open();
+    let now = now_ms() as u64;
+    let mut fw = HostObservation::new(ip("10.0.40.1"), ObservationSource::Snmp, now);
+    fw.snmp = Some(SnmpFacts {
+        sys_name: Some("opn1".into()),
+        kind: DeviceKind::Firewall,
+        arp: vec![(ip("10.0.40.99"), mac("bc:24:11:00:00:99"))],
+        ..Default::default()
+    });
+    let nb = |local: &str, name: &str, descr: &str, mgmt: &str, chassis: &str| NeighborFacts {
+        protocol: NeighborProtocol::Lldp,
+        local_port: local.into(),
+        remote_name: Some(name.into()),
+        remote_chassis_mac: Some(mac(chassis)),
+        remote_port: Some("eth0".into()),
+        remote_mgmt_ip: Some(ip(mgmt)),
+        remote_descr: Some(descr.into()),
+        // lldpd on a Linux bridge advertises Bridge.
+        remote_kind: DeviceKind::Switch,
+    };
+    let fdb = |m: &str, port: &str| FdbFacts {
+        mac: mac(m),
+        port: port.into(),
+        vlan: None,
+    };
+    let mut sw = HostObservation::new(ip("10.0.40.2"), ObservationSource::Snmp, now);
+    sw.snmp = Some(SnmpFacts {
+        sys_name: Some("10GSwitch".into()),
+        kind: DeviceKind::Switch,
+        neighbors: vec![
+            nb(
+                "sfp-sfpplus3",
+                "pve3",
+                "Linux pve3 6.8.12-pve",
+                "10.0.40.4",
+                "00:1e:06:45:56:60",
+            ),
+            nb(
+                "sfp-sfpplus1",
+                "tv_switch",
+                "RouterOS CRS305",
+                "10.0.40.3",
+                "00:1e:06:45:57:01",
+            ),
+        ],
+        fdb: vec![
+            // pve3 itself, a VM and a container.
+            fdb("00:1e:06:45:56:60", "sfp-sfpplus3"),
+            fdb("bc:24:11:00:00:99", "sfp-sfpplus3"),
+            fdb("02:42:ac:11:00:02", "sfp-sfpplus3"),
+            // Behind tv_switch: not tv_switch's guests.
+            fdb("00:50:56:00:40:31", "sfp-sfpplus1"),
+        ],
+        ..Default::default()
+    });
+    s.record_discovery(
+        vec![fw, sw, obs("10.0.40.99", Some("bc:24:11:00:00:99"))],
+        None,
+    );
+    s.flush();
+
+    let t = s.topology_via(3_600_000, 5, &["10.0.40.1".into()]).unwrap();
+    let by_label = |l: &str| t.nodes.iter().find(|n| n.label == l).unwrap().id;
+    let (pve3, opn1, tv) = (by_label("pve3"), by_label("opn1"), by_label("tv_switch"));
+    let vm = t
+        .nodes
+        .iter()
+        .find(|n| n.ip.as_deref() == Some("10.0.40.99"))
+        .unwrap()
+        .id;
+    let lines_to = |to: i64| -> Vec<(i64, String)> {
+        t.edges
+            .iter()
+            .filter(|e| e.to == to && e.kind != "flow")
+            .map(|e| (e.from, e.kind.clone()))
+            .collect()
+    };
+    assert_eq!(lines_to(vm), [(pve3, "vm".to_string())]);
+    assert!(lines_to(vm).iter().all(|(from, _)| *from != opn1));
+    // The container MAC hangs off pve3 too.
+    assert!(
+        t.edges
+            .iter()
+            .any(|e| e.from == pve3 && e.kind == "vm" && e.to != vm)
+    );
+    // A switch neighbour's port is still an uplink: nothing hangs off tv_switch.
+    assert!(t.edges.iter().all(|e| !(e.from == tv && e.kind == "vm")));
+}
+
+#[test]
 fn neighbours_heard_through_a_bridge_are_not_on_the_cable() {
     let (_d, s) = open();
     let now = now_ms() as u64;

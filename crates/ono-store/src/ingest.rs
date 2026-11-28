@@ -831,6 +831,8 @@ fn snmp(
         neighbors.iter().filter(identified).collect();
     ordered.extend(neighbors.iter().filter(|n| !identified(n)));
     let mut on_port: HashMap<&str, i64> = HashMap::new();
+    // Every device each port's neighbours resolved to.
+    let mut port_remotes: HashMap<&str, HashSet<i64>> = HashMap::new();
     for n in ordered {
         uplinks.insert(n.local_port.as_str());
         if !identified(&n) {
@@ -862,6 +864,10 @@ fn snmp(
                     now,
                 )?;
                 on_port.insert(n.local_port.as_str(), remote);
+                port_remotes
+                    .entry(n.local_port.as_str())
+                    .or_default()
+                    .insert(remote);
                 continue;
             }
         }
@@ -947,6 +953,10 @@ fn snmp(
             now,
         )?;
         on_port.insert(n.local_port.as_str(), remote);
+        port_remotes
+            .entry(n.local_port.as_str())
+            .or_default()
+            .insert(remote);
     }
     forget_superseded_neighbours(tx, device)?;
 
@@ -959,6 +969,12 @@ fn snmp(
     }
     for (port, macs) in by_port {
         if uplinks.contains(port) {
+            // A server running lldpd (a Proxmox host, a Docker host) is
+            // the neighbour on its own port: the other MACs there are its
+            // VMs and containers, not hosts somewhere beyond an uplink.
+            if let Some(server) = lone_server(tx, port_remotes.get(port))? {
+                server_guests(tx, device, server, &macs, now)?;
+            }
             continue;
         }
         let radio = is_wireless_ap_port(port) || s.radio_ports.iter().any(|r| r == port);
@@ -1092,6 +1108,71 @@ fn hypervisor_port(
         link(tx, host, "", vm, "", "vm", "medium", now)?;
     }
     Ok(true)
+}
+
+/// The server a port's LLDP/CDP neighbours all resolved to, when there is
+/// exactly one and it is a server (not a switch, router, firewall or AP:
+/// their ports lead on to other hosts).
+fn lone_server(tx: &Transaction, remotes: Option<&HashSet<i64>>) -> rusqlite::Result<Option<i64>> {
+    let Some(remotes) = remotes else {
+        return Ok(None);
+    };
+    let mut it = remotes.iter();
+    let (Some(&only), None) = (it.next(), it.next()) else {
+        return Ok(None);
+    };
+    let server: bool = tx
+        .query_row(
+            "SELECT kind = 'server' FROM devices WHERE id = ?1",
+            [only],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or(false);
+    Ok(server.then_some(only))
+}
+
+/// The MACs a switch sees on the port of a server that announces itself
+/// with LLDP/CDP: besides the server's own, its VMs and containers, which
+/// hang off it (`vm`, medium confidence). Guests a hypervisor API placed
+/// keep that place; a port with more MACs than a shared port is left alone.
+fn server_guests(
+    tx: &Transaction,
+    device: i64,
+    server: i64,
+    macs: &[Mac],
+    now: i64,
+) -> rusqlite::Result<()> {
+    if macs.len() > SHARED_PORT_MAX_MACS {
+        return Ok(());
+    }
+    for &mac in macs {
+        let owner = device_by_mac(tx, mac)?;
+        if owner == Some(device) || owner == Some(server) {
+            continue;
+        }
+        let guest = resolve(tx, None, Some(mac), None, now)?;
+        if guest == server || guest == device {
+            continue;
+        }
+        attach_mac(tx, guest, mac, now)?;
+        touch(tx, guest, now)?;
+        let infrastructure: bool = tx.query_row(
+            "SELECT kind IN ('router', 'firewall', 'switch', 'access_point') FROM devices WHERE id = ?1",
+            [guest],
+            |r| r.get(0),
+        )?;
+        if infrastructure || crate::hypervisor::placed_by_api(tx, guest, now)? {
+            continue;
+        }
+        // A guest runs on one host at a time, and is not on a switch port.
+        tx.execute(
+            "DELETE FROM links WHERE b_device = ?1 AND (kind = 'fdb' OR (kind = 'vm' AND a_device <> ?2))",
+            params![guest, server],
+        )?;
+        link(tx, server, "", guest, "", "vm", "medium", now)?;
+    }
+    Ok(())
 }
 
 /// LLDP and CDP entries for the same port, one of each, are one cable to
