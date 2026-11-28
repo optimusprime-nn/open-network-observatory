@@ -274,7 +274,9 @@ to the config file (`ono-tls-cert.pem`); your browser will warn about it once.
 
 Press **Scan now** at the top. The button shows progress. Discovery pings and
 TCP-probes each address, reads the ARP table, looks up names, fingerprints
-devices (vendor, NetBIOS, mDNS, UPnP, SSH and HTTP banners) and queries SNMP.
+devices (vendor, NetBIOS, NTP, mDNS, UPnP, SSH and HTTP banners) and queries SNMP.
+A device answering NTP as a stratum 1 server (its own GPS or PPS clock) is
+shown as a server with the model "Stratum 1 time server (GPS)".
 The **Discovery** page shows each run: networks, hosts probed and found, SNMP
 devices, errors.
 
@@ -341,6 +343,11 @@ LLDP (and Cisco's CDP) neighbour tables give the solid, high-confidence lines.
 Turn LLDP on in your switches, and on servers and access points that support
 it (Linux and OpenWrt: `lldpd`). ONO reads them from the switches over SNMP;
 nothing needs to be set in ONO.
+
+Some bridges pass LLDP on (MikroTik RouterOS does), so the switch port facing
+one also hears the devices behind it. When the device on the cable is read
+over SNMP too and lists that port as its own neighbour, ONO draws only that
+cable; the others hang off the bridge where it hears them.
 
 ### Switch MAC tables
 

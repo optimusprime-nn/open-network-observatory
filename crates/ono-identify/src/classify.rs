@@ -56,6 +56,7 @@
 //! | `_smb._tcp` | workstation | 35 |
 //! | `_rfb._tcp` | workstation | 30 |
 //! | `_ssh._tcp`, `_sftp-ssh._tcp` | server | 30 |
+//! | `_ntp._udp`, `_ptp._udp` (a time server announcing itself) | server | 55 |
 //! | Apple `model`/`am` = `MacBook*`, `iMac*`, `Macmini*`, `MacPro*`, `Mac1*` | workstation | 75 (OS macOS) |
 //! | Apple `model`/`am` = `iPhone*`, `iPad*`, `iPod*` | phone | 75 (OS iOS/iPadOS) |
 //! | Apple `model`/`am` = `AppleTV*`, `AudioAccessory*` (HomePod) | iot | 75 (OS tvOS / audioOS) |
@@ -89,6 +90,11 @@
 //! 45; any banner -> server 25. OS from [`SshBanner::os_hint`] (score 60;
 //! Windows 50).
 //!
+//! **NTP** (a client query to UDP 123): a synchronised stratum 1 answer (its
+//! own reference clock, leap indicator not 3) -> server 60, model "Stratum 1
+//! time server (GPS)" with the reference ID. Stratum 2 and up give nothing:
+//! routers, firewalls and servers running ntpd or chrony answer that way.
+//!
 //! **OUI vendor** (weak priors): Fortinet, Palo Alto Networks, SonicWall,
 //! WatchGuard, Check Point -> firewall 40; Arista -> switch 40; Extreme
 //! Networks -> switch 35; Cisco -> switch 25; Juniper -> router 30; MikroTik
@@ -108,7 +114,7 @@
 use ono_core::inventory::DeviceKind;
 
 use crate::{
-    http::HttpInfo, mdns::MdnsHost, netbios::NetbiosInfo, ssdp::DeviceDescription,
+    http::HttpInfo, mdns::MdnsHost, netbios::NetbiosInfo, ntp::NtpInfo, ssdp::DeviceDescription,
     ssdp::SsdpResponse, ssh::SshBanner,
 };
 
@@ -126,6 +132,7 @@ pub struct Evidence {
     pub ssdp: Vec<SsdpResponse>,
     pub upnp: Vec<DeviceDescription>,
     pub ssh: Option<SshBanner>,
+    pub ntp: Option<NtpInfo>,
     pub http: Vec<HttpInfo>,
     pub open_tcp_ports: Vec<u16>,
 }
@@ -293,6 +300,7 @@ pub fn guess(e: &Evidence) -> Guess {
             (&["_workstation._tcp"], Workstation, 40),
             (&["_smb._tcp"], Workstation, 35),
             (&["_rfb._tcp"], Workstation, 30),
+            (&["_ntp._udp", "_ptp._udp"], Server, 55),
             (&["_ssh._tcp", "_sftp-ssh._tcp"], Server, 30),
         ];
         for (types, kind, score) in svc_rules {
@@ -438,6 +446,17 @@ pub fn guess(e: &Evidence) -> Guess {
         if let Some(os) = b.os_hint() {
             s.os(if os == "Windows" { 50 } else { 60 }, os);
         }
+    }
+
+    // NTP: a primary server has its own reference clock (a GPS or PPS
+    // time server). Routers, firewalls and servers running ntpd or chrony
+    // answer at stratum 2 or more, which says nothing about what they are.
+    if let Some(n) = &e.ntp
+        && n.primary()
+    {
+        let reference = n.reference.as_deref().unwrap_or("reference clock");
+        s.kind(Server, 60, format!("NTP stratum 1 server ({reference})"));
+        s.model(60, format!("Stratum 1 time server ({reference})"));
     }
 
     // OUI
@@ -738,5 +757,48 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(g.model.as_deref(), Some("virtual machine (QEMU/KVM)"));
+    }
+
+    #[test]
+    fn stratum_one_ntp_is_a_time_server() {
+        let ntp = |stratum, leap, reference: Option<&str>| NtpInfo {
+            stratum,
+            leap,
+            version: 4,
+            reference: reference.map(str::to_string),
+        };
+        let esp = |n| Evidence {
+            vendor: Some("Espressif".into()),
+            ntp: n,
+            ..Default::default()
+        };
+        // An ESP32 alone is IoT; one answering NTP from its own GPS is a
+        // time server.
+        assert_eq!(guess(&esp(None)).kind, Some(DeviceKind::Iot));
+        let g = guess(&esp(Some(ntp(1, 0, Some("GPS")))));
+        assert_eq!(g.kind, Some(DeviceKind::Server));
+        assert_eq!(g.model.as_deref(), Some("Stratum 1 time server (GPS)"));
+        // Waiting for a fix, or synchronised from elsewhere: no change.
+        assert_eq!(
+            guess(&esp(Some(ntp(1, 3, Some("GPS"))))).kind,
+            Some(DeviceKind::Iot)
+        );
+        assert_eq!(
+            guess(&esp(Some(ntp(2, 0, None)))).kind,
+            Some(DeviceKind::Iot)
+        );
+        // A firewall answering NTP is still a firewall.
+        let fw = Evidence {
+            http: vec![http("OPNsense")],
+            ntp: Some(ntp(1, 0, Some("PPS"))),
+            ..Default::default()
+        };
+        assert_eq!(guess(&fw).kind, Some(DeviceKind::Firewall));
+        // A time server announcing itself over mDNS.
+        let announced = Evidence {
+            mdns: Some(mdns(&["_ntp._udp"], &[])),
+            ..Default::default()
+        };
+        assert_eq!(guess(&announced).kind, Some(DeviceKind::Server));
     }
 }

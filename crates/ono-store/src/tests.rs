@@ -3850,3 +3850,125 @@ fn guests_on_a_port_whose_neighbour_is_a_server_hang_off_it() {
     // A switch neighbour's port is still an uplink: nothing hangs off tv_switch.
     assert!(t.edges.iter().all(|e| !(e.from == tv && e.kind == "vm")));
 }
+
+#[test]
+fn neighbours_heard_through_a_bridge_are_not_on_the_cable() {
+    let (_d, s) = open();
+    let now = now_ms() as u64;
+    let nb = |protocol, local: &str, name: &str, remote: &str, mgmt: &str| NeighborFacts {
+        protocol,
+        local_port: local.into(),
+        remote_name: Some(name.into()),
+        remote_chassis_mac: None,
+        remote_port: Some(remote.into()),
+        remote_mgmt_ip: Some(ip(mgmt)),
+        remote_descr: None,
+        remote_kind: DeviceKind::Switch,
+    };
+    let switch = |addr: &str, name: &str, neighbors| {
+        let mut o = HostObservation::new(ip(addr), ObservationSource::Snmp, now);
+        o.snmp = Some(SnmpFacts {
+            sys_name: Some(name.into()),
+            kind: DeviceKind::Switch,
+            neighbors,
+            ..Default::default()
+        });
+        o
+    };
+    // nexus1's Ethernet1/21 is cabled to 10GSwitch, a MikroTik whose bridge
+    // passes LLDP on: the port also hears tv_switch and pve3 behind it.
+    let nexus1 = switch(
+        "10.0.30.1",
+        "nexus1",
+        vec![
+            nb(
+                NeighborProtocol::Cdp,
+                "Ethernet1/21",
+                "10GSwitch",
+                "bridge/sfp-sfpplus2",
+                "10.0.30.2",
+            ),
+            nb(
+                NeighborProtocol::Lldp,
+                "Ethernet1/21",
+                "tv_switch",
+                "sfp-sfpplus1",
+                "10.0.30.3",
+            ),
+            nb(
+                NeighborProtocol::Lldp,
+                "Ethernet1/21",
+                "pve3",
+                "00:1E:06:45:56:64",
+                "10.0.30.4",
+            ),
+            nb(
+                NeighborProtocol::Lldp,
+                "Ethernet1/9",
+                "spare",
+                "port 1",
+                "10.0.30.9",
+            ),
+        ],
+    );
+    let ten_g = switch(
+        "10.0.30.2",
+        "10GSwitch",
+        vec![
+            nb(
+                NeighborProtocol::Cdp,
+                "bridge/sfp-sfpplus2",
+                "nexus1",
+                "Ethernet1/21",
+                "10.0.30.1",
+            ),
+            nb(
+                NeighborProtocol::Lldp,
+                "sfp-sfpplus1",
+                "tv_switch",
+                "sfp-sfpplus1",
+                "10.0.30.3",
+            ),
+            nb(
+                NeighborProtocol::Lldp,
+                "sfp-sfpplus3",
+                "pve3",
+                "00:1E:06:45:56:64",
+                "10.0.30.4",
+            ),
+        ],
+    );
+    s.record_discovery(vec![nexus1, ten_g], None);
+    s.flush();
+
+    let t = s.topology(3_600_000, 5).unwrap();
+    let id = |label: &str| t.nodes.iter().find(|n| n.label == label).unwrap().id;
+    let (n1, tg, tv, pve) = (id("nexus1"), id("10GSwitch"), id("tv_switch"), id("pve3"));
+    let joined = |a: i64, b: i64| {
+        t.edges
+            .iter()
+            .any(|e| (e.from, e.to) == (a, b) || (e.from, e.to) == (b, a))
+    };
+    assert!(joined(n1, tg), "the cable itself stays");
+    assert!(!joined(n1, tv), "tv_switch is behind 10GSwitch");
+    assert!(!joined(n1, pve), "pve3 is behind 10GSwitch");
+    assert!(joined(tg, tv) && joined(tg, pve));
+    // A port whose only neighbour never reports back keeps it.
+    assert!(joined(n1, id("spare")));
+
+    let names = |dev: i64| -> Vec<String> {
+        let mut v: Vec<String> = s
+            .device(dev, 3_600_000)
+            .unwrap()
+            .unwrap()
+            .neighbors
+            .into_iter()
+            .map(|n| n.name)
+            .collect();
+        v.sort();
+        v.dedup();
+        v
+    };
+    assert_eq!(names(n1), ["10GSwitch", "spare"]);
+    assert_eq!(names(tv), ["10GSwitch"]);
+}
