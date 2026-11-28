@@ -2,9 +2,9 @@
 
 use crate::{Result, Store, now_ms};
 use ono_core::inventory::DeviceKind;
-use rusqlite::{OptionalExtension, Row, params};
+use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::Serialize;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct DeviceFilter<'a> {
@@ -313,6 +313,49 @@ fn is_host_line(kind: &str) -> bool {
     matches!(kind, "fdb" | "arp" | "exporter" | "gateway" | "vm")
 }
 
+/// LLDP/CDP entries a port heard through the device on the other end of its
+/// cable, as `(device, lowercase port, neighbour)`. Some bridges (MikroTik
+/// RouterOS among them) pass LLDP on, so a switch port lists the switch on
+/// the cable and also the devices behind it. When one of a port's neighbours
+/// reports this device back from its own end, that one is the cable; the
+/// rest were heard through it. A port with no confirmed neighbour keeps all
+/// of them (an IP phone and the PC behind it, neither speaking SNMP).
+fn heard_through(c: &Connection) -> Result<HashSet<(i64, String, i64)>> {
+    let rows: Vec<(i64, String, i64)> = c
+        .prepare_cached(
+            "SELECT a_device, a_port, b_device FROM links
+             WHERE kind IN ('lldp', 'cdp') AND a_port <> ''",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let reports: HashSet<(i64, i64)> = rows.iter().map(|(a, _, b)| (*a, *b)).collect();
+    let mut on_port: BTreeMap<(i64, String), BTreeSet<i64>> = BTreeMap::new();
+    for (a, port, b) in rows {
+        on_port
+            .entry((a, port.to_ascii_lowercase()))
+            .or_default()
+            .insert(b);
+    }
+    let mut out = HashSet::new();
+    for ((a, port), remotes) in on_port {
+        if remotes.len() < 2 {
+            continue;
+        }
+        let confirmed: Vec<i64> = remotes
+            .iter()
+            .copied()
+            .filter(|b| reports.contains(&(*b, a)))
+            .collect();
+        if confirmed.is_empty() || confirmed.len() == remotes.len() {
+            continue;
+        }
+        for b in remotes.into_iter().filter(|b| !confirmed.contains(b)) {
+            out.insert((a, port.clone(), b));
+        }
+    }
+    Ok(out)
+}
+
 /// Most devices drawn with a traffic line to [`EXTERNAL_NODE`] (the busiest).
 pub const MAX_EXTERNAL_EDGES: usize = 30;
 
@@ -564,9 +607,17 @@ impl Store {
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             // Both ends report the same physical link; keep one row per neighbor/port.
+            // Neighbours a port heard through a bridge are not on its cable.
+            let passed_on = heard_through(c)?;
+            let heard = |n: &NeighborRow| {
+                matches!(n.link.as_str(), "lldp" | "cdp")
+                    && (passed_on.contains(&(id, n.local_port.to_ascii_lowercase(), n.device_id))
+                        || passed_on.contains(&(n.device_id, n.remote_port.to_ascii_lowercase(), id)))
+            };
             let mut seen = HashSet::new();
             let neighbors: Vec<NeighborRow> = neighbors
                 .into_iter()
+                .filter(|n| !heard(n))
                 .filter(|n| seen.insert((n.device_id, n.link.clone(), n.local_port.clone())))
                 .collect();
             let traffic_last_hour = c.query_row(
@@ -1086,7 +1137,12 @@ impl Store {
             // drawn there only if nothing more specific places it: the AP
             // whose export carries its traffic, below, comes first.
             let shared_port = |e: &TopoEdge| e.kind == "fdb" && e.confidence == "low";
-            for e in raw.iter().filter(|e| e.kind != "arp" && !shared_port(e)) {
+            let passed_on = heard_through(c)?;
+            let heard = |e: &TopoEdge| {
+                matches!(e.kind.as_str(), "lldp" | "cdp")
+                    && passed_on.contains(&(e.from, e.from_port.to_ascii_lowercase(), e.to))
+            };
+            for e in raw.iter().filter(|e| e.kind != "arp" && !shared_port(e) && !heard(e)) {
                 physical.insert(e.from);
                 physical.insert(e.to);
                 // LLDP and CDP for the same cable are one line.

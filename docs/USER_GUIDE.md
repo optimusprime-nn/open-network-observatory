@@ -342,6 +342,11 @@ Turn LLDP on in your switches, and on servers and access points that support
 it (Linux and OpenWrt: `lldpd`). ONO reads them from the switches over SNMP;
 nothing needs to be set in ONO.
 
+Some bridges pass LLDP on (MikroTik RouterOS does), so the switch port facing
+one also hears the devices behind it. When the device on the cable is read
+over SNMP too and lists that port as its own neighbour, ONO draws only that
+cable; the others hang off the bridge where it hears them.
+
 ### Switch MAC tables
 
 With SNMP, ONO reads each switch's forwarding table and places every host on
