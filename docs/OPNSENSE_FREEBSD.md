@@ -131,8 +131,11 @@ package still has to be installed separately.
    Storage and discovery are also sized for a firewall rather than a server: a
    256 MB database budget and 24 hours of raw flows (instead of 2048 MB and 48 h),
    and discovery with 16 parallel probes, at most 1,024 hosts per sweep and no
-   multicast fingerprinting or banner grabs (`identify` off), and a 1.5 s probe
-   timeout (instead of 400 ms).
+   a 1.5 s probe timeout (instead of 400 ms). Fingerprinting is chosen per
+   method under Discovery: MAC vendor and NTP are on (a local lookup and one
+   query per host), NetBIOS, mDNS, UPnP and SSH/HTTP banners are off (mDNS and
+   UPnP go out on every interface, WAN included). Plugin 0.1_10 and earlier
+   had all fingerprinting off.
    **With CrowdSec or Suricata on the firewall, whitelist the LAN in it before
    enabling discovery.** Answers that arrive after a probe gave up meet no pf
    state; pf blocks and logs them as packets from the probed host to many

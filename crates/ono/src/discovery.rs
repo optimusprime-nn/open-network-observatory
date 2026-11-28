@@ -312,8 +312,8 @@ pub fn run_pass(
             .parent()
             .map(std::path::Path::to_path_buf)
             .unwrap_or_default();
-        let oui = crate::identify::load_oui(&dir);
-        let mc = crate::identify::multicast_sweep(Duration::from_millis(1500));
+        let oui = d.mac_vendor.then(|| crate::identify::load_oui(&dir));
+        let mc = crate::identify::multicast_sweep(Duration::from_millis(1500), d.mdns, d.ssdp);
         let mut extra: Vec<IpAddr> = mc.mdns.keys().chain(mc.ssdp.keys()).copied().collect();
         extra.sort();
         extra.dedup();
@@ -356,7 +356,13 @@ pub fn run_pass(
                         o.hostname = net::reverse_dns(o.ip);
                     }
                     if let Some(oui) = &oui {
-                        crate::identify::enrich(&mut o, oui, &mc, Duration::from_millis(400));
+                        crate::identify::enrich(
+                            &mut o,
+                            d,
+                            oui.as_ref(),
+                            &mc,
+                            Duration::from_millis(400),
+                        );
                     }
                     if cfg.snmp.enabled
                         && !local.contains(&o.ip)

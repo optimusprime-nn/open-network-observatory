@@ -125,6 +125,33 @@
                 <Default>1</Default>
                 <Required>Y</Required>
             </arp>
+            <!-- Fingerprinting, per method. On a firewall the cheap ones (a local
+                 vendor lookup, one NTP query per host) are on; multicast and
+                 banner grabs, which go out on every interface, are off. -->
+            <mac_vendor type="BooleanField">
+                <Default>1</Default>
+                <Required>Y</Required>
+            </mac_vendor>
+            <ntp type="BooleanField">
+                <Default>1</Default>
+                <Required>Y</Required>
+            </ntp>
+            <netbios type="BooleanField">
+                <Default>0</Default>
+                <Required>Y</Required>
+            </netbios>
+            <mdns type="BooleanField">
+                <Default>0</Default>
+                <Required>Y</Required>
+            </mdns>
+            <ssdp type="BooleanField">
+                <Default>0</Default>
+                <Required>Y</Required>
+            </ssdp>
+            <banners type="BooleanField">
+                <Default>0</Default>
+                <Required>Y</Required>
+            </banners>
         </discovery>
         <!-- [snmp] and one optional [[snmp.v3]] user -->
         <snmp>
