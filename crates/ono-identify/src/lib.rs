@@ -18,6 +18,7 @@
 //! | [`ssdp`] | SSDP M-SEARCH and UPnP device description fetch |
 //! | [`http`] | Minimal HTTP/1.1 GET: `<title>`, `Server`, auth realm |
 //! | [`ssh`] | SSH identification string (RFC 4253 4.2) |
+//! | [`ntp`] | NTP client query (RFC 5905), UDP 123: stratum and reference clock |
 //! | [`classify`] | Rule-based device kind / model / OS guess from all evidence |
 //!
 //! TLS is deliberately not implemented (no certificate subject extraction):
@@ -29,6 +30,7 @@ pub mod http;
 pub mod mdns;
 mod net;
 pub mod netbios;
+pub mod ntp;
 pub mod oui;
 pub mod ssdp;
 pub mod ssh;
@@ -40,6 +42,7 @@ pub use classify::{Evidence, Guess, guess};
 pub use http::{HttpInfo, http_title, http_title_at};
 pub use mdns::{MdnsHost, mdns_browse, mdns_browse_at, mdns_query_host, mdns_query_host_at};
 pub use netbios::{NetbiosInfo, NetbiosName, netbios_names, netbios_names_at};
+pub use ntp::{NtpInfo, ntp_query, ntp_query_at};
 pub use oui::{Oui, OuiMatch, normalize_org};
 pub use ssdp::{DeviceDescription, SsdpResponse, fetch_description, ssdp_search, ssdp_search_at};
 pub use ssh::{SshBanner, ssh_banner, ssh_banner_at};

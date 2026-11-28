@@ -274,7 +274,9 @@ to the config file (`ono-tls-cert.pem`); your browser will warn about it once.
 
 Press **Scan now** at the top. The button shows progress. Discovery pings and
 TCP-probes each address, reads the ARP table, looks up names, fingerprints
-devices (vendor, NetBIOS, mDNS, UPnP, SSH and HTTP banners) and queries SNMP.
+devices (vendor, NetBIOS, NTP, mDNS, UPnP, SSH and HTTP banners) and queries SNMP.
+A device answering NTP as a stratum 1 server (its own GPS or PPS clock) is
+shown as a server with the model "Stratum 1 time server (GPS)".
 The **Discovery** page shows each run: networks, hosts probed and found, SNMP
 devices, errors.
 
