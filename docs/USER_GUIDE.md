@@ -169,10 +169,26 @@ FreeBSD 15.1); the newest plugin changes (certificate choice, extra host
 names) are not yet verified there. Take a configuration backup (or a
 snapshot) first.
 
-There are two packages, installed in this order:
+There are two packages: `ono` (the program and its service) and `os-ono`
+(the plugin: settings pages in the OPNsense GUI).
 
-- `ono`: the program and its service.
-- `os-ono`: the plugin (settings pages in the OPNsense GUI).
+**From the ONO package repository (recommended).** Add it once, as root on
+the firewall:
+
+```sh
+mkdir -p /usr/local/etc/pkg/keys
+fetch -o /usr/local/etc/pkg/keys/ono.pub https://optimusprime-nn.github.io/open-network-observatory/ono.pub
+fetch -o /usr/local/etc/pkg/repos/ONO.conf https://optimusprime-nn.github.io/open-network-observatory/ONO.conf
+pkg update -f
+```
+
+Then install **os-ono** under **System > Firmware > Plugins**; it brings
+`ono` with it. Updates arrive with the regular firmware updates. If you
+installed by hand before, run `pkg install -f ono os-ono` once so the
+packages come from the repository. Details: [PACKAGE_REPO.md](PACKAGE_REPO.md).
+Then continue at step 4 below.
+
+**By hand**, in this order:
 
 1. Find your FreeBSD major release on the firewall:
 
@@ -193,7 +209,7 @@ There are two packages, installed in this order:
 
    System > Firmware > Plugins then lists it as "orphaned" from an "unknown
    repository". That is expected for a package installed by hand. Firmware
-   updates do not update it.
+   updates do not update it. The package repository above avoids that.
 4. Go to **Services > Network Observatory > Settings**. The tabs are
    **General**, **NetFlow**, **Discovery**, **SNMP**, **Proxmox**, **VMware**,
    **Storage** and **Alerts**.
@@ -956,6 +972,7 @@ version that answered.
 | [OPNSENSE_FREEBSD.md](OPNSENSE_FREEBSD.md) | OPNsense and FreeBSD install, plugin, certificates, diagnosis |
 | [packaging/freebsd/README.md](../packaging/freebsd/README.md) | FreeBSD package layout and rc.d options |
 | [DEVICE_IMPORT.md](DEVICE_IMPORT.md) | CSV import and removing devices |
+| [PACKAGE_REPO.md](PACKAGE_REPO.md) | The signed package repository: add it to a firewall, how releases are published |
 | [PROXMOX.md](PROXMOX.md) | Proxmox VE token, certificate and what is read |
 | [VMWARE.md](VMWARE.md) | VMware vCenter / ESXi account, certificate and what is read |
 | [CISCO.md](CISCO.md) | Cisco IOS / NX-OS: what is read, SNMP setup for every VLAN, backups |

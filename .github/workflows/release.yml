@@ -162,3 +162,18 @@ jobs:
           owner="$(stat -c '%u:%g' "$GITHUB_WORKSPACE/..")"
           chown -R "$owner" "$GITHUB_WORKSPACE"
           chown -R "$owner" "$RUNNER_TEMP" 2>/dev/null || true
+
+  # The signed package repository on GitHub Pages (docs/PACKAGE_REPO.md):
+  # OPNsense firewalls that added it update ONO with their firmware.
+  pkg-repo:
+    if: github.ref_type == 'tag'
+    needs: publish
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/pkg-repo.yml
+    with:
+      tag: ${{ github.ref_name }}
+    secrets:
+      PKG_REPO_KEY: ${{ secrets.PKG_REPO_KEY }}
