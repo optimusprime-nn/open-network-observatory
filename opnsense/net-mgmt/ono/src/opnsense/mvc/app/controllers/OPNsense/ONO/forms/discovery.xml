@@ -53,4 +53,40 @@
         <type>checkbox</type>
         <help>Read the local ARP/neighbor table for MAC addresses.</help>
     </field>
+    <field>
+        <id>ono.discovery.mac_vendor</id>
+        <label>Fingerprint: MAC vendor</label>
+        <type>checkbox</type>
+        <help>Name the maker of each device from its MAC address. A local lookup; sends nothing.</help>
+    </field>
+    <field>
+        <id>ono.discovery.ntp</id>
+        <label>Fingerprint: NTP</label>
+        <type>checkbox</type>
+        <help>Ask each discovered device for the time (UDP 123). A device answering as a stratum 1 server (its own GPS or PPS clock) is shown as a time server.</help>
+    </field>
+    <field>
+        <id>ono.discovery.netbios</id>
+        <label>Fingerprint: NetBIOS</label>
+        <type>checkbox</type>
+        <help>Ask each discovered device for its Windows name (UDP 137). Answers arriving after ONO gave up are blocked and logged by pf; see the CrowdSec note under Enable discovery.</help>
+    </field>
+    <field>
+        <id>ono.discovery.mdns</id>
+        <label>Fingerprint: mDNS</label>
+        <type>checkbox</type>
+        <help>An mDNS browse on every interface of the firewall (including WAN), then a query to each device that did not answer: names, printers, Apple and smart-home devices.</help>
+    </field>
+    <field>
+        <id>ono.discovery.ssdp</id>
+        <label>Fingerprint: UPnP</label>
+        <type>checkbox</type>
+        <help>An SSDP search on every interface of the firewall (including WAN) and the device descriptions it points to: TVs, media players, routers.</help>
+    </field>
+    <field>
+        <id>ono.discovery.banners</id>
+        <label>Fingerprint: SSH and HTTP banners</label>
+        <type>checkbox</type>
+        <help>Read the SSH greeting and the web page title of devices with those ports open.</help>
+    </field>
 </form>

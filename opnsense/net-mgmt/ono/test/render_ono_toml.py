@@ -166,7 +166,9 @@ def main():
     expected["discovery"]["workers"] = 16
     expected["discovery"]["timeout_ms"] = 1500
     expected["discovery"]["max_hosts"] = 1024
-    expected["discovery"]["identify"] = False
+    # Fingerprinting: the cheap methods on, multicast and banners off.
+    for method in ("netbios", "mdns", "ssdp", "banners"):
+        expected["discovery"][method] = False
     for section, table in doc.items():
         for key, value in table.items():
             if value != expected[section][key]:
@@ -183,7 +185,8 @@ def main():
     ono = d["OPNsense"]["ONO"]
     ono["general"].update(listen_address="::1", listen_port="9000", token="abc/def+ghi=jkl_mno-pqr~")
     ono["netflow"].update(listen_address="0.0.0.0", allow="192.0.2.1,2001:db8::1", enabled="0")
-    ono["discovery"].update(networks="192.168.1.0/24,10.0.0.0/8", exclude="192.168.1.1", tcp_ports="22, 443", interval_minutes="0")
+    ono["discovery"].update(networks="192.168.1.0/24,10.0.0.0/8", exclude="192.168.1.1", tcp_ports="22, 443", interval_minutes="0",
+                           ntp="0", mdns="1", banners="1")
     ono["snmp"].update(
         communities='public,we"ird\\one, spaced one ',
         v3_user="ono",
@@ -204,6 +207,10 @@ def main():
         ("discovery", "exclude"): ["192.168.1.1"],
         ("discovery", "tcp_ports"): [22, 443],
         ("discovery", "interval_minutes"): 0,
+        ("discovery", "ntp"): False,
+        ("discovery", "mdns"): True,
+        ("discovery", "banners"): True,
+        ("discovery", "mac_vendor"): True,
         ("snmp", "communities"): ["public", 'we"ird\\one', "spaced one"],
     }
     for (section, key), value in want.items():
