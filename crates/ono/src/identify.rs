@@ -1,10 +1,10 @@
-//! Discovery's fingerprinting step: MAC vendor, NetBIOS, mDNS, UPnP/SSDP,
-//! SSH and HTTP banners, combined into a type/OS/model guess.
+//! Discovery's fingerprinting step: MAC vendor, NetBIOS, NTP, mDNS,
+//! UPnP/SSDP, SSH and HTTP banners, combined into a type/OS/model guess.
 
 use ono_core::inventory::HostObservation;
 use ono_identify::{
     Evidence, MdnsHost, Oui, SsdpResponse, fetch_description, guess, http_title, mdns_browse,
-    mdns_query_host, netbios_names, ssdp_search, ssh_banner,
+    mdns_query_host, netbios_names, ntp_query, ssdp_search, ssh_banner,
 };
 use std::{
     collections::HashMap,
@@ -76,8 +76,17 @@ pub fn enrich(o: &mut HostObservation, oui: &Oui, mc: &Multicast, timeout: Durat
         ev.mac_local_hint = m.local_hint.map(str::to_string);
         ev.vendor = oui.vendor_short(mac);
     }
+    // NTP (is it a time server?) runs beside NetBIOS, so a host answering
+    // neither costs one timeout, not two.
+    let ip = o.ip;
+    std::thread::scope(|s| {
+        let ntp = s.spawn(move || ntp_query(ip, timeout));
+        if let IpAddr::V4(v4) = ip {
+            ev.netbios = netbios_names(v4, timeout);
+        }
+        ev.ntp = ntp.join().ok().flatten();
+    });
     if let IpAddr::V4(v4) = o.ip {
-        ev.netbios = netbios_names(v4, timeout);
         ev.mdns = mc
             .mdns
             .get(&o.ip)

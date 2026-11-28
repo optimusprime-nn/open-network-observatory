@@ -58,7 +58,7 @@ workers = 128
 reverse_dns = true
 arp = true                  # read the local ARP/neighbor table
 identify = true             # fingerprint hosts: MAC vendor (IEEE oui.csv in the state dir if present),
-                            #   NetBIOS, mDNS, UPnP/SSDP, SSH and HTTP banners
+                            #   NetBIOS, NTP, mDNS, UPnP/SSDP, SSH and HTTP banners
 ipv6 = true                 # IPv6 neighbors from the neighbor cache: inside an IPv6 network, or by MAC
 
 [snmp]
