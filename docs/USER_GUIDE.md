@@ -369,7 +369,13 @@ nothing needs to be set in ONO.
 Some bridges pass LLDP on (MikroTik RouterOS does), so the switch port facing
 one also hears the devices behind it. When the device on the cable is read
 over SNMP too and lists that port as its own neighbour, ONO draws only that
-cable; the others hang off the bridge where it hears them.
+cable; the others hang off the bridge where it hears them. This works when
+the switch names the port differently in LLDP and CDP (NX-OS: `Eth1/21` and
+`Ethernet1/21`) and when the switch does not list the bridge at all.
+
+A server running `lldpd` sends each interface's MAC address as its port ID;
+ONO counts those MACs as the server's own, so a second NIC is not drawn as a
+VM hanging off the server.
 
 ### Switch MAC tables
 

@@ -910,6 +910,15 @@ fn snmp(
         if let Some(m) = n.remote_chassis_mac {
             attach_mac(tx, remote, m, now)?;
         }
+        // lldpd (Linux, Proxmox) sends the interface's MAC as the port ID:
+        // that MAC is the neighbour's own, not a guest or a host behind it.
+        // Only from a neighbour that says who it is: a nameless entry is
+        // whatever else is on the port (handled above).
+        if identified(&n)
+            && let Some(m) = port_id_mac(n.remote_port.as_deref())
+        {
+            own_port_mac(tx, device, remote, m, now)?;
+        }
         if let Some(a) = n.remote_mgmt_ip {
             attach_address(tx, remote, a, None, None, ObservationSource::Snmp, now)?;
         }
@@ -1209,6 +1218,55 @@ fn one_cable_identities(
         }
     }
     out
+}
+
+/// An LLDP/CDP port ID that is a MAC address (`00:1E:06:00:56:64`, as
+/// lldpd sends it), written with separators so a port number is never read
+/// as one.
+fn port_id_mac(port: Option<&str>) -> Option<Mac> {
+    let port = port?.trim();
+    if !port.contains([':', '-', '.']) {
+        return None;
+    }
+    port.parse::<Mac>().ok().filter(Mac::is_unicast)
+}
+
+/// Give a neighbour's port-ID MAC to the neighbour. A device made from that
+/// MAC alone before (a switch saw it on the neighbour's port and took it for
+/// a guest) is folded in only when it is nothing but that MAC: no name,
+/// address, other MAC or user setting, not an SNMP agent.
+fn own_port_mac(
+    tx: &Transaction,
+    device: i64,
+    remote: i64,
+    mac: Mac,
+    now: i64,
+) -> rusqlite::Result<()> {
+    match device_by_mac(tx, mac)? {
+        Some(owner) if owner == device => return Ok(()),
+        Some(owner) if owner != remote => {
+            let copy: bool = tx
+                .query_row(
+                    "SELECT d.snmp = 0 AND d.kind_locked = 0 AND d.label IS NULL AND d.notes IS NULL
+                        AND d.site IS NULL AND d.tags IS NULL
+                        AND d.sys_name IS NULL AND d.hostname IS NULL
+                        AND (SELECT COUNT(*) FROM macs WHERE device_id = d.id) = 1
+                        AND NOT EXISTS (SELECT 1 FROM addresses WHERE device_id = d.id)
+                        AND NOT EXISTS (SELECT 1 FROM service_checks WHERE device_id = d.id)
+                        AND NOT EXISTS (SELECT 1 FROM config_backups WHERE device_id = d.id)
+                     FROM devices d WHERE d.id = ?1",
+                    [owner],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .unwrap_or(false);
+            if copy {
+                crate::merge::merge_into(tx, remote, owner)?;
+            }
+        }
+        _ => {}
+    }
+    attach_mac(tx, remote, mac, now)
 }
 
 /// Record the name a neighbour advertises on the device it resolved to (when
