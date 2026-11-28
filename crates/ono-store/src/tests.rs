@@ -2622,12 +2622,7 @@ fn a_radio_found_by_its_interface_type_places_every_client() {
     s.record_discovery(vec![mt], None);
     s.flush();
     let t = s.topology(3_600_000, 5).unwrap();
-    let id = t
-        .nodes
-        .iter()
-        .find(|n| n.label == "camera-ap")
-        .unwrap()
-        .id;
+    let id = t.nodes.iter().find(|n| n.label == "camera-ap").unwrap().id;
     let on = |port: &str| {
         t.edges
             .iter()
@@ -3956,7 +3951,12 @@ fn check_heard_through(nexus_lists_10g: bool) {
     };
     let t = s.topology(3_600_000, 5).unwrap();
     let id = |label: &str| t.nodes.iter().find(|n| n.label == label).unwrap().id;
-    let (n1, tg, tv, pve) = (id("core1"), id("agg-switch"), id("media-switch"), id("pve3"));
+    let (n1, tg, tv, pve) = (
+        id("core1"),
+        id("agg-switch"),
+        id("media-switch"),
+        id("pve3"),
+    );
     let joined = |a: i64, b: i64| {
         t.edges
             .iter()
