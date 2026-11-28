@@ -1,11 +1,13 @@
-name: Package repository
+name: Package repository, docs site and wiki
 
 # Publishes a release's FreeBSD packages (ono and the os-ono OPNsense plugin)
 # as a signed pkg(8) repository on GitHub Pages, one catalogue per FreeBSD
 # major release. An OPNsense firewall with opnsense/repo/ONO.conf and the
 # public key then lists os-ono under System > Firmware > Plugins and updates it
-# with the firmware. Called by the release workflow after it publishes a tag;
-# run it by hand to publish an existing release again.
+# with the firmware. The same Pages site carries the docs (docs/*.md of that
+# release as web pages), and the wiki gets the same pages. Called by the
+# release workflow after it publishes a tag; run it by hand to publish an
+# existing release again.
 
 on:
   workflow_call:
@@ -51,7 +53,7 @@ jobs:
       - name: Tools
         run: |
           apt-get update -qq
-          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq sudo git ca-certificates curl python3 openssh-client rsync zstd gh
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq sudo git ca-certificates curl python3 openssh-client rsync zstd gh pandoc
           mkdir -p "$HOME/.ssh"
           if [ "$HOME" != /root ]; then rm -rf /root/.ssh; ln -s "$HOME/.ssh" /root/.ssh; fi
       - name: Check the tag
@@ -61,6 +63,12 @@ jobs:
             *) echo "::error::not a release tag: $TAG"; exit 1 ;;
           esac
       - uses: actions/checkout@v4
+      # The docs of the release itself (the repository files above come from
+      # the workflow's own checkout, so an older tag can be published too).
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
+          path: tagsrc
       - name: Fetch the release's FreeBSD packages
         env:
           GH_TOKEN: ${{ github.token }}
@@ -119,6 +127,7 @@ jobs:
           cp opnsense/repo/ONO.conf opnsense/repo/ono.pub opnsense/repo/index.html site/
           touch site/.nojekyll
           printf '%s\n' "$TAG" > site/release.txt
+          bash .github/scripts/docs-site.sh tagsrc/docs site/docs "$TAG"
           # The catalogue must verify against the public key that is published.
           test -s "site/FreeBSD:14:amd64/meta.conf" -o -s "site/FreeBSD:14:amd64/meta"
       - uses: actions/upload-pages-artifact@v3
@@ -150,3 +159,52 @@ jobs:
     steps:
       - id: deployment
         uses: actions/deploy-pages@v4
+
+  wiki:
+    name: Update the wiki
+    # The wiki repository exists once its first page has been created in the
+    # web interface (docs/PACKAGE_REPO.md, one-time setup).
+    runs-on: [self-hosted, Linux, X64, big]
+    container:
+      image: debian:bookworm
+    permissions:
+      contents: write
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    env:
+      TAG: ${{ inputs.tag }}
+    steps:
+      - run: apt-get update -qq && apt-get install -y -qq git ca-certificates
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
+          path: tagsrc
+      - name: Generate and push the pages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          rm -rf wiki
+          if ! git clone -q "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.wiki.git" wiki; then
+            echo "::error::no wiki repository yet: create its first page once in the web interface (docs/PACKAGE_REPO.md)"
+            exit 1
+          fi
+          bash .github/scripts/docs-wiki.sh tagsrc/docs wiki "$TAG"
+          cd wiki
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "wiki already up to date"
+          else
+            git commit -q -m "Docs of $TAG"
+            git push -q origin HEAD
+          fi
+      - name: Give the workspace back to the runner user
+        if: always()
+        run: |
+          owner="$(stat -c '%u:%g' "$GITHUB_WORKSPACE/..")"
+          chown -R "$owner" "$GITHUB_WORKSPACE"
+          chown -R "$owner" "$RUNNER_TEMP" 2>/dev/null || true

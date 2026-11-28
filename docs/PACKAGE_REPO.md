@@ -11,6 +11,9 @@ System > Firmware > Plugins like any other plugin, installs `ono` with it
 Without it, packages installed with `pkg add` show as "orphaned" and are never
 updated.
 
+The same site carries the documentation of that release as web pages
+(`/docs/`), and the repository's wiki gets the same pages.
+
 The packages and the setup page are public, even though the source
 repository is private. Anyone with the URL can download them.
 
@@ -45,8 +48,13 @@ publishes a tag:
 2. Boots a FreeBSD VM and runs `pkg repo` on each folder with the private
    key. The key reaches the VM over ssh's stdin and is removed right after.
 3. Adds `ONO.conf`, `ono.pub`, the setup page and `release.txt` (the tag).
-4. Deploys the result to GitHub Pages. Each release replaces the previous
+4. Renders the release's `docs/*.md` into the docs site under `docs/`
+   (`.github/scripts/docs-site.sh`, pandoc).
+5. Deploys the result to GitHub Pages. Each release replaces the previous
    one: the repository holds only the newest packages.
+6. Writes the same docs to the wiki (`.github/scripts/docs-wiki.sh`): one
+   page per file, a Home page and a sidebar. Pages edited in the wiki are
+   replaced at the next release.
 
 To publish an existing release again (for example after changing the key):
 Actions > Package repository > Run workflow, with the tag.
@@ -68,7 +76,10 @@ Actions > Package repository > Run workflow, with the tag.
    **GitHub Actions**.
 3. **Tags may deploy.** Settings > Environments > `github-pages` >
    Deployment branches and tags: add the tag rule `v*` (the release runs on
-   the tag, not on main).
+   the tag) and the branch `main` (for runs started by hand).
+4. **Wiki.** Open the repository's Wiki tab and save a first page (any
+   text). That creates the wiki repository; the workflow replaces it with the
+   docs at the next run.
 
 ## Changing the key
 
