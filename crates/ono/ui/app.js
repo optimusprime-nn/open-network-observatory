@@ -368,6 +368,7 @@ async function map() {
   const hideHosts = h('input', { type: 'checkbox' });
   const showArp = h('input', { type: 'checkbox', checked: true });
   const animate = h('input', { type: 'checkbox', checked: true });
+  const rates = h('input', { type: 'checkbox', checked: store.get('ono.map.rates') !== '0', onchange: () => store.set('ono.map.rates', rates.checked ? '1' : '0') });
   const window_ = h('select', {}, [['1', 'Traffic: 1 min'], ['5', '5 min'], ['15', '15 min'], ['60', '1 hour']].map(([v, t]) => h('option', { value: v, selected: v === '5' }, t)));
   const siteF = h('select', { title: 'Show one site', onchange: () => { store.set('ono.map.site', siteF.value); layout.heat = Math.max(layout.heat, .4); userCam = false; } }, h('option', { value: '*' }, 'All sites'));
   const bySite = h('input', { type: 'checkbox', checked: store.get('ono.map.bysite') === '1', onchange: () => { store.set('ono.map.bysite', bySite.checked ? '1' : '0'); layout.heat = Math.max(layout.heat, .6); } });
@@ -391,6 +392,7 @@ async function map() {
       h('label', { class: 'pill' }, hideHosts, 'Infrastructure only'),
       h('label', { class: 'pill' }, showArp, 'Inferred links'),
       h('label', { class: 'pill' }, animate, 'Animate traffic'),
+      h('label', { class: 'pill', title: "Write each link's traffic rate along its line" }, rates, 'Link rates'),
       h('button', { onclick: () => { layout.reset(); } }, 'Re-layout'),
       h('button', { onclick: () => { userCam = false; fit(); } }, 'Fit'),
       h('button', { title: 'Download the current view as PNG', onclick: () => {
@@ -545,6 +547,23 @@ async function map() {
           const t = (tick * speed + i / n) % 1;
           ctx.beginPath(); ctx.arc(e.a.x + (e.b.x - e.a.x) * t, e.a.y + (e.b.y - e.a.y) * t, 2.6 / Math.sqrt(cam.k), 0, 7); ctx.fill();
         }
+      }
+      // The rate is written along the line, on every link with traffic that
+      // has room for it (always on the focused device's links).
+      if (e.bytes_per_s > 0 && !dim && (rates.checked || focus)) {
+        ctx.globalAlpha = 1; ctx.font = `${11 / cam.k}px system-ui`;
+        const label = bps(e.bytes_per_s), width = ctx.measureText(label).width * cam.k;
+        const [p, q] = e.b.x < e.a.x ? [e.b, e.a] : [e.a, e.b];
+        const len = Math.hypot(q.x - p.x, q.y - p.y) * cam.k;
+        if (focus || len >= width + (radius(e.a) + radius(e.b)) * cam.k + 12) {
+          ctx.save();
+          ctx.translate((p.x + q.x) / 2, (p.y + q.y) / 2); ctx.rotate(Math.atan2(q.y - p.y, q.x - p.x));
+          ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
+          ctx.lineWidth = 3 / cam.k; ctx.strokeStyle = panel; ctx.strokeText(label, 0, -2 / cam.k);
+          ctx.fillStyle = text; ctx.fillText(label, 0, -2 / cam.k);
+          ctx.restore();
+        }
+        ctx.globalAlpha = dim ? .12 : .85;
       }
       if (cam.k > .9 && !dim && (e.from_port || e.to_port) && focus) {
         ctx.globalAlpha = 1; ctx.fillStyle = muted; ctx.font = '10px system-ui';
