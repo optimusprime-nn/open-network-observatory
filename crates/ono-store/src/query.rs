@@ -1228,7 +1228,33 @@ impl Store {
                 matches!(e.kind.as_str(), "lldp" | "cdp")
                     && passed_on.contains(&(e.from, port_key(&e.from_port), e.to))
             };
-            for e in raw.iter().filter(|e| e.kind != "arp" && !shared_port(e) && !heard(e)) {
+            // A VM's NICs sit on its host's bridges, and a Linux bridge
+            // passes CDP (and LLDP, when allowed) through, so the switch on
+            // the host's cable hears the guest as its own neighbour. When the
+            // host is linked to that switch too, the guest hangs off the host.
+            let mut hosts_of: HashMap<i64, Vec<i64>> = HashMap::new();
+            for e in raw.iter().filter(|e| e.kind == "vm") {
+                hosts_of.entry(e.to).or_default().push(e.from);
+            }
+            let wired: HashSet<(i64, i64)> = raw
+                .iter()
+                .filter(|e| matches!(e.kind.as_str(), "lldp" | "cdp" | "fdb"))
+                .map(|e| (e.from.min(e.to), e.from.max(e.to)))
+                .collect();
+            let through_host = |e: &TopoEdge| {
+                let via = |guest: i64, other: i64| {
+                    hosts_of.get(&guest).is_some_and(|hosts| {
+                        hosts
+                            .iter()
+                            .any(|&h| h != other && wired.contains(&(h.min(other), h.max(other))))
+                    })
+                };
+                matches!(e.kind.as_str(), "lldp" | "cdp") && (via(e.to, e.from) || via(e.from, e.to))
+            };
+            for e in raw
+                .iter()
+                .filter(|e| e.kind != "arp" && !shared_port(e) && !heard(e) && !through_host(e))
+            {
                 physical.insert(e.from);
                 physical.insert(e.to);
                 // LLDP and CDP for the same cable are one line.
