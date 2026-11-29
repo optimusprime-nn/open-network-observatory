@@ -93,11 +93,12 @@
 <div class="content-box" style="padding-bottom: 1.5em;">
     <div class="table-responsive">
         <table class="table table-striped table-condensed" style="table-layout: fixed; width: 100%;">
+            <colgroup><col style="width: 22%;"><col></colgroup>
             <thead>
                 <tr><th colspan="2">{{ lang._('Status') }}</th></tr>
             </thead>
             <tbody>
-                <tr><td style="width: 22%">{{ lang._('Service') }}</td><td id="ono_service">...</td></tr>
+                <tr><td>{{ lang._('Service') }}</td><td id="ono_service">...</td></tr>
                 <tr><td>{{ lang._('Health (GET /api/v1/health)') }}</td><td id="ono_health">...</td></tr>
                 <tr><td>{{ lang._('ONO version') }}</td><td id="ono_version">...</td></tr>
                 <tr><td>{{ lang._('Plugin version') }}</td><td id="ono_plugin_version">...</td></tr>
