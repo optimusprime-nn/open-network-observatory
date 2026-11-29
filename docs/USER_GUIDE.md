@@ -319,6 +319,10 @@ Lines carrying traffic are coloured and animated. Useful controls:
 - **Infrastructure only**: show only routers, firewalls, switches and access
   points.
 - **Traffic: 1 min / 5 min / 15 min / 1 hour**: the traffic window.
+- **Link rates**: write each link's current rate along its line (from the
+  switch port counters when SNMP polls them, otherwise from flow data). A
+  link too short for its label shows it when you hover or select one of its
+  devices.
 - **All sites** and **Group by site**: one site, or sites clustered.
 - **Re-layout**, **Fit**, **Export PNG**.
 
