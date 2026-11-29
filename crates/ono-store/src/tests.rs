@@ -2350,7 +2350,7 @@ fn access_point_radio_ports_place_every_client() {
     // placed on it at low confidence (nothing else sees them).
     fdb.extend((1..=5).map(|i| entry(format!("00:50:56:00:06:{i:02x}"), "lan")));
     ap.snmp = Some(SnmpFacts {
-        sys_name: Some("upstairs-ap".into()),
+        sys_name: Some("ap-1".into()),
         kind: DeviceKind::AccessPoint,
         fdb,
         ..Default::default()
@@ -2358,12 +2358,7 @@ fn access_point_radio_ports_place_every_client() {
     s.record_discovery(vec![ap], None);
     s.flush();
     let t = s.topology(3_600_000, 5).unwrap();
-    let ap_id = t
-        .nodes
-        .iter()
-        .find(|n| n.label == "upstairs-ap")
-        .unwrap()
-        .id;
+    let ap_id = t.nodes.iter().find(|n| n.label == "ap-1").unwrap().id;
     let radio: Vec<_> = t
         .edges
         .iter()
@@ -2453,7 +2448,7 @@ fn hosts_behind_an_unmanaged_switch_hang_off_its_port() {
             .map(|m| entry(m, "lan")),
     );
     ap.snmp = Some(SnmpFacts {
-        sys_name: Some("upstairs-ap".into()),
+        sys_name: Some("ap-1".into()),
         kind: DeviceKind::AccessPoint,
         fdb: ap_fdb,
         ..Default::default()
@@ -2487,7 +2482,7 @@ fn hosts_behind_an_unmanaged_switch_hang_off_its_port() {
         assert_eq!(d.len(), 1, "{m}: {d:?}");
         d[0].id
     };
-    let (nexus, ap) = (node("CORE2"), node("upstairs-ap"));
+    let (nexus, ap) = (node("CORE2"), node("ap-1"));
     let line = |host: i64| {
         let l: Vec<_> = t
             .edges
@@ -4029,6 +4024,145 @@ fn check_heard_through(nexus_lists_10g: bool, behind_report_back: bool) {
 }
 
 #[test]
+fn neighbours_behind_a_bridge_without_reports_back() {
+    // core1 (NX-OS, CDP only) hears four neighbours on Eth1/21 through
+    // agg-switch's bridge, which passes CDP on. The MikroTiks export only
+    // LLDP, so nobody reports core1 back; their own tables still show that
+    // media-switch and pve3 hang off agg-switch's other ports, and camera-ap
+    // off media-switch. MikroTik CDP prefixes the bridge to the port name.
+    let (_d, s) = open();
+    let now = now_ms() as u64;
+    let nb = |protocol, local: &str, name: &str, remote: &str, mgmt: &str| NeighborFacts {
+        protocol,
+        local_port: local.into(),
+        remote_name: Some(name.into()),
+        remote_chassis_mac: None,
+        remote_port: Some(remote.into()),
+        remote_mgmt_ip: Some(ip(mgmt)),
+        remote_descr: None,
+        remote_kind: DeviceKind::Switch,
+    };
+    let switch = |addr: &str, name: &str, neighbors| {
+        let mut o = HostObservation::new(ip(addr), ObservationSource::Snmp, now);
+        o.snmp = Some(SnmpFacts {
+            sys_name: Some(name.into()),
+            kind: DeviceKind::Switch,
+            neighbors,
+            ..Default::default()
+        });
+        o
+    };
+    use NeighborProtocol::{Cdp, Lldp};
+    let core1 = switch(
+        "10.0.40.1",
+        "core1",
+        vec![
+            nb(Cdp, "Ethernet1/21", "pve3", "nic0", "10.0.40.4"),
+            nb(Cdp, "Ethernet1/21", "camera-ap", "main/ether1", "10.0.40.5"),
+            nb(
+                Cdp,
+                "Ethernet1/21",
+                "agg-switch",
+                "bridge/sfp-sfpplus2",
+                "10.0.40.2",
+            ),
+            nb(
+                Cdp,
+                "Ethernet1/21",
+                "media-switch",
+                "local/sfp-sfpplus1",
+                "10.0.40.3",
+            ),
+            nb(Cdp, "Ethernet1/19", "ap-1", "br-lan", "10.0.40.9"),
+        ],
+    );
+    let agg = switch(
+        "10.0.40.2",
+        "agg-switch",
+        vec![
+            nb(
+                Lldp,
+                "sfp-sfpplus1",
+                "media-switch",
+                "sfp-sfpplus1",
+                "10.0.40.3",
+            ),
+            nb(
+                Lldp,
+                "sfp-sfpplus3",
+                "pve3",
+                "00:1E:06:00:56:64",
+                "10.0.40.4",
+            ),
+            nb(
+                Lldp,
+                "sfp-sfpplus4",
+                "pve3",
+                "00:1E:06:00:56:63",
+                "10.0.40.4",
+            ),
+        ],
+    );
+    let media = switch(
+        "10.0.40.3",
+        "media-switch",
+        vec![
+            nb(Lldp, "ether1", "camera-ap", "ether1", "10.0.40.5"),
+            nb(
+                Lldp,
+                "sfp-sfpplus1",
+                "agg-switch",
+                "sfp-sfpplus1",
+                "10.0.40.2",
+            ),
+        ],
+    );
+    let camera = switch(
+        "10.0.40.5",
+        "camera-ap",
+        vec![nb(Lldp, "ether1", "media-switch", "ether1", "10.0.40.3")],
+    );
+    s.record_discovery(vec![core1, agg, media, camera], None);
+    s.flush();
+
+    let t = s.topology(3_600_000, 5).unwrap();
+    let id = |label: &str| t.nodes.iter().find(|n| n.label == label).unwrap().id;
+    let joined = |a: &str, b: &str| {
+        let (a, b) = (id(a), id(b));
+        t.edges
+            .iter()
+            .any(|e| (e.from, e.to) == (a, b) || (e.from, e.to) == (b, a))
+    };
+    assert!(joined("core1", "agg-switch"), "the cable");
+    for behind in ["media-switch", "pve3", "camera-ap"] {
+        assert!(!joined("core1", behind), "{behind} is behind agg-switch");
+    }
+    assert!(joined("agg-switch", "media-switch"));
+    assert!(joined("agg-switch", "pve3"));
+    assert!(joined("media-switch", "camera-ap"));
+    assert!(
+        joined("core1", "ap-1"),
+        "a port with one neighbour keeps it"
+    );
+
+    let names = |label: &str| -> Vec<String> {
+        let mut v: Vec<String> = s
+            .device(id(label), 3_600_000)
+            .unwrap()
+            .unwrap()
+            .neighbors
+            .into_iter()
+            .map(|n| n.name)
+            .collect();
+        v.sort();
+        v.dedup();
+        v
+    };
+    assert_eq!(names("core1"), ["agg-switch", "ap-1"]);
+    assert_eq!(names("media-switch"), ["agg-switch", "camera-ap"]);
+}
+
+#[test]
 fn port_keys_match_short_and_long_names() {
     use crate::query::port_key;
     assert_eq!(port_key("Ethernet1/21"), port_key("Eth1/21"));
@@ -4041,7 +4175,11 @@ fn port_keys_match_short_and_long_names() {
     );
     // Names without a number right after the word are kept whole.
     assert_eq!(port_key("sfp-sfpplus2"), "sfp-sfpplus2");
-    assert_eq!(port_key("bridge/sfp-sfpplus2"), "bridge/sfp-sfpplus2");
+    // MikroTik CDP names the bridge first; LLDP does not.
+    assert_eq!(port_key("bridge/sfp-sfpplus2"), "sfp-sfpplus2");
+    assert_eq!(port_key("local/sfp-sfpplus1"), port_key("sfp-sfpplus1"));
+    assert_eq!(port_key("main/ether1"), "ether1");
+    assert_eq!(port_key("Gi1/0/1"), "gi1/0/1");
     assert_eq!(port_key(" Port 8 "), "port 8");
 }
 
