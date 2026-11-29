@@ -146,7 +146,13 @@ jobs:
       # on this runner left (v0.1.0 picked up stale FreeBSD packages): start
       # from an empty dist.
       - run: rm -rf dist
-      - run: apt-get update -qq && apt-get install -y -qq gh ca-certificates
+      - run: |
+          # apt-get update only warns when the archive is unreachable; retry via a mirror.
+          get() { apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq gh ca-certificates; }
+          if ! get; then
+            sed -i -E 's#http://(archive|security)\.ubuntu\.com/ubuntu#http://mirrors.edge.kernel.org/ubuntu#g' /etc/apt/sources.list.d/*.sources /etc/apt/sources.list 2>/dev/null || true
+            get
+          fi
       - uses: actions/download-artifact@v4
         with:
           path: dist
