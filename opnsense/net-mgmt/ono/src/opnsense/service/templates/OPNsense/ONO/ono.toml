@@ -68,12 +68,11 @@ tls = {{ b('general.tls', '1') }}
 {% for h in s('general.allowed_hosts').split(',') if h | trim != '' and (h | trim | lower) not in host_names %}
 {% do host_names.append(h | trim | lower) %}
 {% endfor %}
-# The firewall's own names and the extra host names may reach the UI; the
-# OPNsense GUI (HTTPS) may embed it. With HTTPS on, the plugin exports the
+# The firewall's own names and the extra host names may reach the UI (the
+# OPNsense GUI links to it; nothing may frame it). With HTTPS on, the plugin exports the
 # selected certificate (scripts/OPNsense/ONO/export_cert.php) to
 # ono-tls-cert.pem / ono-tls-key.pem, where ONO looks when cert/key are empty.
 allowed_hosts = [{% for h in host_names %}{{ q(h) }}{% if not loop.last %}, {% endif %}{% endfor %}]
-frame_ancestors = ["https:"]
 
 [storage]
 path = "/var/db/ono/ono.db"

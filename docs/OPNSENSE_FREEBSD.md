@@ -168,8 +168,10 @@ package still has to be installed separately.
 
 ### The ONO web UI, its name, certificate and token
 
-The plugin does not reverse-proxy the ONO UI. The Dashboard page links to (and,
-when possible, frames) `https://<firewall>:<port>/` directly:
+The plugin does not reverse-proxy or frame the ONO UI (the OPNsense GUI's own
+security policy blocks frames from other sites). The Dashboard page has an
+**Open the ONO web UI** button that opens `https://<firewall>:<port>/` in a new
+tab:
 
 - With the default `127.0.0.1` listen address no browser can reach it except
   through an SSH tunnel: `ssh -L 8787:127.0.0.1:8787 root@<firewall>`, then

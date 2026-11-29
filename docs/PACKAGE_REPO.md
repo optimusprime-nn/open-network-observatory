@@ -8,6 +8,8 @@ plugin) are published as a signed pkg(8) repository on GitHub Pages:
 An OPNsense firewall that knows this repository lists **os-ono** under
 System > Firmware > Plugins like any other plugin, installs `ono` with it
 (os-ono depends on it), and updates both with the regular firmware updates.
+An update restarts ONO when it is enabled (from ono 0.1.19; the update to
+0.1.19 itself still leaves it stopped, so start it once from the plugin).
 Without it, packages installed with `pkg add` show as "orphaned" and are never
 updated.
 

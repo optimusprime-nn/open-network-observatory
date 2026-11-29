@@ -122,7 +122,11 @@ if [ "$have_ono" = 1 ]; then
   test "$(stat -f '%Su:%Sg %Lp' /usr/local/etc/ono/ono-tls-key.pem)" = "root:ono 640"
   fetch --no-verify-peer -qo - https://127.0.0.1:8787/api/v1/health
   echo
+  # An upgrade stops ONO. Without configd (plain FreeBSD) post-install can
+  # only say so: pkg kills daemons its scripts start.
   service ono stop
+  pkg add -f dist/ono-*.pkg | tee "$stubdir/reinstall.log"
+  grep -q "start it with: service ono start" "$stubdir/reinstall.log"
   pkg delete -y ono
 else
   echo "Skipping ono .pkg: no ono binary."

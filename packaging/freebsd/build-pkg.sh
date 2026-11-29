@@ -152,6 +152,21 @@ for f in ono.toml ono.toml.sample; do
 		chgrp ono "${p}" && chmod g+r,o-rwx "${p}"
 	fi
 done
+# An upgrade stops ONO (pre-deinstall of the old package). pkg kills what
+# its scripts leave running, so a daemon started here would not survive:
+# on OPNsense, configd starts it (outside pkg); elsewhere, say so.
+if [ -z "${R}" ] || [ "${R}" = "/" ]; then
+	rc="${PKG_PREFIX:-/usr/local}/etc/rc.d/ono"
+	plugin=/usr/local/opnsense/scripts/OPNsense/ONO/service.sh
+	if [ -x "${rc}" ] && "${rc}" enabled >/dev/null 2>&1 	    && ! "${rc}" status >/dev/null 2>&1; then
+		if [ -x /usr/local/sbin/configctl ] && [ -x "${plugin}" ]; then
+			echo "ono: asking configd to start the service again"
+			/usr/local/sbin/configctl ono start >/dev/null 2>&1 			    || echo "ono: could not start it; use Services > Network Observatory" >&2
+		else
+			echo "ono: the service is enabled but stopped; start it with: service ono start"
+		fi
+	fi
+fi
 cat <<MSG
 
 ono installed. To run it on plain FreeBSD:

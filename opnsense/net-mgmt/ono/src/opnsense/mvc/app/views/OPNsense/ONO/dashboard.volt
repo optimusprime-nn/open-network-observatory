@@ -62,15 +62,17 @@
                 return;
             }
             const url = (ep.tls ? 'https://' : 'http://') + host + ':' + port + '/';
-            $('#ono_ui_link').attr('href', url).text(url).closest('p').show();
-            if (window.location.protocol === 'https:' && !ep.tls) {
-                $('#ono_ui_note').text('{{ lang._("This page is served over HTTPS and the ONO UI over plain HTTP, so browsers block embedding it (mixed content). Open it in a new tab with the link above.") }}');
-            } else {
-                $('#ono_ui_frame').attr('src', url).show();
-                $('#ono_ui_note').text('{{ lang._("If the frame stays empty, the browser or the ONO daemon refused framing; use the link above.") }}');
-            }
+            // A new tab, not a frame: the OPNsense GUI's own security policy
+            // blocks embedding other sites, and the ONO UI keeps its token
+            // per address, which a frame would partition per embedder.
+            $('#ono_ui_link').attr('href', url).text(url);
+            $('#ono_ui_open').attr('href', url);
+            $('#ono_ui_box').show();
             if (ep.token_set) {
-                $('#ono_ui_token').show();
+                $('#ono_ui_token').text(ep.tls
+                    ? '{{ lang._("The ONO UI asks for the API token once and keeps it in that browser, for the ONO address (not for OPNsense). It is sent over HTTPS.") }}'
+                    : '{{ lang._("The ONO UI asks for the API token once and keeps it in that browser, for the ONO address (not for OPNsense). It is sent over plain HTTP: turn on HTTPS under Settings.") }}'
+                ).show();
             }
         });
 
@@ -90,7 +92,7 @@
 
 <div class="content-box" style="padding-bottom: 1.5em;">
     <div class="table-responsive">
-        <table class="table table-striped table-condensed">
+        <table class="table table-striped table-condensed" style="table-layout: fixed; width: 100%;">
             <thead>
                 <tr><th colspan="2">{{ lang._('Status') }}</th></tr>
             </thead>
@@ -102,7 +104,7 @@
                 <tr><td>{{ lang._('Uptime') }}</td><td id="ono_uptime">...</td></tr>
                 <tr>
                     <td>{{ lang._('Statistics (GET /api/v1/stats)') }}</td>
-                    <td><pre id="ono_stats" style="max-height: 20em; overflow: auto; margin: 0;">...</pre></td>
+                    <td><pre id="ono_stats" style="max-height: 20em; overflow: auto; margin: 0; white-space: pre-wrap; word-break: break-word;">...</pre></td>
                 </tr>
             </tbody>
         </table>
@@ -110,14 +112,16 @@
     <div class="col-md-12">
         <button class="btn btn-default" id="refreshAct" type="button">{{ lang._('Refresh') }}</button>
         <button class="btn btn-default" id="checkAct" type="button">{{ lang._('Check configuration') }} <i id="checkAct_progress"></i></button>
-        <pre id="ono_check" style="display: none; margin-top: 1em;"></pre>
+        <pre id="ono_check" style="display: none; margin-top: 1em; white-space: pre-wrap; word-break: break-word;"></pre>
     </div>
 </div>
 
 <div class="content-box" style="padding: 1em; margin-top: 1em;">
     <h3 style="margin-top: 0;">{{ lang._('ONO web UI') }}</h3>
-    <p style="display: none;">{{ lang._('Open:') }} <a id="ono_ui_link" target="_blank" rel="noopener noreferrer"></a></p>
-    <p id="ono_ui_token" style="display: none;">{{ lang._('The ONO UI asks for the API token once and keeps it in this browser (for the ONO address, not for OPNsense). It is sent over plain HTTP.') }}</p>
     <p id="ono_ui_note"></p>
-    <iframe id="ono_ui_frame" style="display: none; width: 100%; height: 75vh; border: 0;" referrerpolicy="no-referrer"></iframe>
+    <div id="ono_ui_box" style="display: none;">
+        <p><a id="ono_ui_open" class="btn btn-primary" target="_blank" rel="noopener noreferrer"><i class="fa fa-external-link"></i> {{ lang._('Open the ONO web UI') }}</a></p>
+        <p>{{ lang._('Address:') }} <a id="ono_ui_link" target="_blank" rel="noopener noreferrer"></a></p>
+        <p id="ono_ui_token" style="display: none;"></p>
+    </div>
 </div>
