@@ -31,8 +31,12 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install linters
         run: |
-          apt-get update -qq
-          apt-get install -y -qq php-cli libxml2-utils shellcheck python3 python3-jinja2 busybox
+          # apt-get update only warns when the archive is unreachable; retry via a mirror.
+          get() { apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq php-cli libxml2-utils shellcheck python3 python3-jinja2 busybox; }
+          if ! get; then
+            sed -i -E 's#http://(archive|security)\.ubuntu\.com/ubuntu#http://mirrors.edge.kernel.org/ubuntu#g' /etc/apt/sources.list.d/*.sources /etc/apt/sources.list 2>/dev/null || true
+            get
+          fi
           php --version
           xmllint --version
           shellcheck --version
@@ -102,8 +106,12 @@ jobs:
     steps:
       - name: Tools the VM action expects
         run: |
-          apt-get update -qq
-          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq sudo git ca-certificates curl python3 openssh-client rsync zstd
+          # apt-get update only warns when the archive is unreachable; retry via a mirror.
+          get() { apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq sudo git ca-certificates curl python3 openssh-client rsync zstd; }
+          if ! get; then
+            sed -i -E 's#http://(archive|security)\.ubuntu\.com/ubuntu#http://mirrors.edge.kernel.org/ubuntu#g' /etc/apt/sources.list.d/*.sources /etc/apt/sources.list 2>/dev/null || true
+            get
+          fi
           ls -l /dev/kvm 2>/dev/null || echo "no /dev/kvm: the VM runs without acceleration"
           # The VM action writes its ssh settings under $HOME (/github/home
           # here); ssh run as root reads /root/.ssh.

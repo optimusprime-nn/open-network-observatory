@@ -40,8 +40,12 @@ jobs:
         run: cargo +stable clippy --locked --workspace --all-targets -- -D warnings
       - name: OpenSSH server for the loopback backup test
         run: |
-          apt-get update -qq
-          apt-get install -y -qq openssh-server
+          # apt-get update only warns when the archive is unreachable; retry via a mirror.
+          get() { apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq openssh-server; }
+          if ! get; then
+            sed -i -E 's#http://(archive|security)\.ubuntu\.com/ubuntu#http://mirrors.edge.kernel.org/ubuntu#g' /etc/apt/sources.list.d/*.sources /etc/apt/sources.list 2>/dev/null || true
+            get
+          fi
           # sshd started as root (as in this container) needs its privilege
           # separation directory.
           mkdir -p /run/sshd
