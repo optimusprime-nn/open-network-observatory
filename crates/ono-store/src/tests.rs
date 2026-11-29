@@ -4261,3 +4261,78 @@ fn a_servers_lldp_port_id_mac_is_its_own() {
     assert_eq!(g.len(), 1, "{g:?}");
     assert_ne!(g[0], "00:1e:06:00:56:64");
 }
+
+#[test]
+fn a_guest_heard_through_its_host_hangs_off_the_host() {
+    // fw1 is a VM on pve-a, bridged onto vmbr0 (enp59s0). The Linux bridge
+    // passes CDP through, so core2 lists fw1 on the port of pve-a's cable;
+    // core2 hears pve-a itself on another port. fw1 belongs behind pve-a.
+    use ono_core::inventory::GuestType;
+    let (_d, s) = open();
+    let now = now_ms() as u64;
+    let nb = |local: &str, name: &str, remote: &str, mgmt: &str, kind| NeighborFacts {
+        protocol: NeighborProtocol::Cdp,
+        local_port: local.into(),
+        remote_name: Some(name.into()),
+        remote_chassis_mac: None,
+        remote_port: Some(remote.into()),
+        remote_mgmt_ip: Some(ip(mgmt)),
+        remote_descr: None,
+        remote_kind: kind,
+    };
+    let mut core2 = HostObservation::new(ip("10.0.16.2"), ObservationSource::Snmp, now);
+    core2.snmp = Some(SnmpFacts {
+        sys_name: Some("core2".into()),
+        kind: DeviceKind::Switch,
+        neighbors: vec![
+            nb(
+                "Ethernet1/47",
+                "fw1",
+                "lan",
+                "10.0.16.1",
+                DeviceKind::Firewall,
+            ),
+            nb(
+                "Ethernet1/29",
+                "pve-a",
+                "enp59s0",
+                "10.0.16.10",
+                DeviceKind::Server,
+            ),
+        ],
+        ..Default::default()
+    });
+    s.record_discovery(
+        vec![
+            obs("10.0.16.10", Some("0c:c4:7a:00:16:01")),
+            obs("10.0.16.1", Some("bc:24:11:00:16:01")),
+            core2,
+        ],
+        None,
+    );
+    s.flush();
+    s.record_hypervisors(vec![proxmox_host(vec![guest(
+        105,
+        GuestType::Vm,
+        "fw1",
+        true,
+        ("bc:24:11:00:16:01", "vmbr0", None, Some("10.0.16.1")),
+    )])]);
+    s.flush();
+
+    let host = device_with_mac(&s, "0c:c4:7a:00:16:01").unwrap();
+    let fw = device_with_mac(&s, "bc:24:11:00:16:01").unwrap();
+    let t = s.topology(3_600_000, 5).unwrap();
+    let core = t.nodes.iter().find(|n| n.label == "core2").unwrap().id;
+    let joined = |a: i64, b: i64, kind: &str| {
+        t.edges
+            .iter()
+            .any(|e| e.kind == kind && ((e.from, e.to) == (a, b) || (e.from, e.to) == (b, a)))
+    };
+    assert!(joined(core, host, "cdp"), "the host's cable");
+    assert!(joined(host, fw, "vm"), "the guest on its host");
+    assert!(
+        !joined(core, fw, "cdp"),
+        "the guest's CDP came through the host's bridge"
+    );
+}
