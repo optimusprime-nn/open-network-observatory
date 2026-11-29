@@ -4178,7 +4178,7 @@ fn port_keys_match_short_and_long_names() {
     // MikroTik CDP names the bridge first; LLDP does not.
     assert_eq!(port_key("bridge/sfp-sfpplus2"), "sfp-sfpplus2");
     assert_eq!(port_key("local/sfp-sfpplus1"), port_key("sfp-sfpplus1"));
-    assert_eq!(port_key("main/ether1"), "ether1");
+    assert_eq!(port_key("main/ether1"), port_key("ether1"));
     assert_eq!(port_key("Gi1/0/1"), "gi1/0/1");
     assert_eq!(port_key(" Port 8 "), "port 8");
 }

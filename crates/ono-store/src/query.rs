@@ -365,22 +365,20 @@ fn heard_through(c: &Connection) -> Result<HashSet<(i64, String, i64)>> {
     let mut on_port: BTreeMap<(i64, String), BTreeSet<i64>> = BTreeMap::new();
     // (device, neighbour) -> the device's ports that face that neighbour.
     let mut facing: HashMap<(i64, i64), BTreeSet<String>> = HashMap::new();
+    // (device, neighbour) -> the ports the device's own table lists that
+    // neighbour on. Only its own table: others may name its ports another
+    // way (lldpd announces a MAC where CDP says nic0).
+    let mut listed: HashMap<(i64, i64), BTreeSet<String>> = HashMap::new();
     for (a, a_port, b, b_port) in rows {
         if !a_port.trim().is_empty() {
             on_port.entry((a, port_key(&a_port))).or_default().insert(b);
             facing.entry((a, b)).or_default().insert(port_key(&a_port));
+            listed.entry((a, b)).or_default().insert(port_key(&a_port));
         }
         // a says its cable ends on b's b_port: a is on that port of b.
         if !b_port.trim().is_empty() {
             on_port.entry((b, port_key(&b_port))).or_default().insert(a);
             facing.entry((b, a)).or_default().insert(port_key(&b_port));
-        }
-    }
-    // (device, neighbour) -> the device's ports that neighbour is on.
-    let mut listed: HashMap<(i64, i64), BTreeSet<&str>> = HashMap::new();
-    for ((dev, port), remotes) in &on_port {
-        for r in remotes {
-            listed.entry((*dev, *r)).or_default().insert(port.as_str());
         }
     }
     // Of a port's neighbours, r is behind b when b, facing this device on
@@ -393,7 +391,7 @@ fn heard_through(c: &Connection) -> Result<HashSet<(i64, String, i64)>> {
                 && facing.get(&(b, dev)).is_some_and(|towards| {
                     listed
                         .get(&(b, r))
-                        .is_some_and(|ports| ports.iter().any(|p| !towards.contains(*p)))
+                        .is_some_and(|ports| ports.iter().any(|p| !towards.contains(p)))
                 })
         })
     };
