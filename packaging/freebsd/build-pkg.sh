@@ -152,6 +152,16 @@ for f in ono.toml ono.toml.sample; do
 		chgrp ono "${p}" && chmod g+r,o-rwx "${p}"
 	fi
 done
+# An upgrade stops ONO (pre-deinstall of the old package) and nothing else
+# starts it again: start it here when it is enabled (on OPNsense, the
+# plugin's rc.conf.d says so) and not already running.
+if [ -z "${R}" ] || [ "${R}" = "/" ]; then
+	rc="${PKG_PREFIX:-/usr/local}/etc/rc.d/ono"
+	if [ -x "${rc}" ] && "${rc}" enabled >/dev/null 2>&1 	    && ! "${rc}" status >/dev/null 2>&1; then
+		echo "ono: starting the service again"
+		"${rc}" start || echo "ono: could not start; see the system log" >&2
+	fi
+fi
 cat <<MSG
 
 ono installed. To run it on plain FreeBSD:

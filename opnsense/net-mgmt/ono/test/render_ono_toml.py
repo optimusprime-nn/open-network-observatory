@@ -158,7 +158,6 @@ def main():
     expected["server"]["tls"] = True
     expected["syslog"]["listen"] = "127.0.0.1:5514"
     expected["traps"]["listen"] = "127.0.0.1:10162"
-    expected["server"]["frame_ancestors"] = ["https:"]
     expected["storage"]["path"] = "/var/db/ono/ono.db"
     # Firewall-sized defaults (docs/OPNSENSE_FREEBSD.md).
     expected["storage"]["raw_retention_hours"] = 24
