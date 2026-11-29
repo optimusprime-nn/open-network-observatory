@@ -319,7 +319,18 @@ fn is_host_line(kind: &str) -> bool {
 /// `GigabitEthernet1/0/1` and `Gi1/0/1`. Names without a number right after
 /// the word (`sfp-sfpplus2`, `bridge/ether1`) stay as they are.
 pub(crate) fn port_key(port: &str) -> String {
-    let lower = port.trim().to_ascii_lowercase();
+    let mut lower = port.trim().to_ascii_lowercase();
+    // MikroTik's CDP names a bridged port "<bridge>/<interface>"
+    // ("bridge/sfp-sfpplus2", "local/sfp-sfpplus1"), its LLDP just the
+    // interface. A prefix without digits before a name is the bridge;
+    // "Ethernet1/21" and "Gi1/0/1" keep their slashes.
+    if let Some((head, tail)) = lower.split_once('/')
+        && !head.is_empty()
+        && !head.bytes().any(|b| b.is_ascii_digit())
+        && tail.bytes().next().is_some_and(|b| b.is_ascii_alphabetic())
+    {
+        lower = tail.to_string();
+    }
     let word = lower.bytes().take_while(u8::is_ascii_alphabetic).count();
     if word > 2 && lower.as_bytes().get(word).is_some_and(u8::is_ascii_digit) {
         format!("{}{}", &lower[..2], &lower[word..])
@@ -352,15 +363,38 @@ fn heard_through(c: &Connection) -> Result<HashSet<(i64, String, i64)>> {
     // (reporter, neighbour it reported)
     let reports: HashSet<(i64, i64)> = rows.iter().map(|(a, _, b, _)| (*a, *b)).collect();
     let mut on_port: BTreeMap<(i64, String), BTreeSet<i64>> = BTreeMap::new();
+    // (device, neighbour) -> the device's ports that face that neighbour.
+    let mut facing: HashMap<(i64, i64), BTreeSet<String>> = HashMap::new();
+    // (device, neighbour) -> the ports the device's own table lists that
+    // neighbour on. Only its own table: others may name its ports another
+    // way (lldpd announces a MAC where CDP says nic0).
+    let mut listed: HashMap<(i64, i64), BTreeSet<String>> = HashMap::new();
     for (a, a_port, b, b_port) in rows {
         if !a_port.trim().is_empty() {
             on_port.entry((a, port_key(&a_port))).or_default().insert(b);
+            facing.entry((a, b)).or_default().insert(port_key(&a_port));
+            listed.entry((a, b)).or_default().insert(port_key(&a_port));
         }
         // a says its cable ends on b's b_port: a is on that port of b.
         if !b_port.trim().is_empty() {
             on_port.entry((b, port_key(&b_port))).or_default().insert(a);
+            facing.entry((b, a)).or_default().insert(port_key(&b_port));
         }
     }
+    // Of a port's neighbours, r is behind b when b, facing this device on
+    // one port, has r on another: the bridge's port to this switch is not
+    // its port to r. This needs no report back (NX-OS speaks CDP, RouterOS
+    // exports only LLDP, so neither may list the other).
+    let behind_another = |dev: i64, remotes: &BTreeSet<i64>, r: i64| {
+        remotes.iter().any(|&b| {
+            b != r
+                && facing.get(&(b, dev)).is_some_and(|towards| {
+                    listed
+                        .get(&(b, r))
+                        .is_some_and(|ports| ports.iter().any(|p| !towards.contains(p)))
+                })
+        })
+    };
     // (device, the only neighbour on one of its ports). The bridge itself
     // hears each neighbour alone on its own port; a device heard through
     // the bridge shares its port with the bridge and the rest.
@@ -370,7 +404,8 @@ fn heard_through(c: &Connection) -> Result<HashSet<(i64, String, i64)>> {
         .filter_map(|((dev, _), remotes)| remotes.first().map(|r| (*dev, *r)))
         .collect();
     let mut out = HashSet::new();
-    for ((dev, port), remotes) in on_port {
+    for ((dev, port), remotes) in &on_port {
+        let dev = *dev;
         if remotes.len() < 2 {
             continue;
         }
@@ -386,10 +421,21 @@ fn heard_through(c: &Connection) -> Result<HashSet<(i64, String, i64)>> {
         if confirmed.is_empty() {
             confirmed = remotes.iter().copied().filter(reports_back).collect();
         }
-        if confirmed.is_empty() || confirmed.len() == remotes.len() {
+        let mut heard: Vec<i64> = remotes
+            .iter()
+            .copied()
+            .filter(|&r| behind_another(dev, remotes, r))
+            .collect();
+        if !confirmed.is_empty() && confirmed.len() < remotes.len() {
+            heard.extend(remotes.iter().copied().filter(|r| !confirmed.contains(r)));
+        }
+        heard.sort_unstable();
+        heard.dedup();
+        // Something is on the other end of the cable: never drop them all.
+        if heard.len() >= remotes.len() {
             continue;
         }
-        for r in remotes.into_iter().filter(|r| !confirmed.contains(r)) {
+        for r in heard {
             out.insert((dev, port.clone(), r));
         }
     }
