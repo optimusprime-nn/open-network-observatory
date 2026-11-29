@@ -52,8 +52,15 @@ jobs:
     steps:
       - name: Tools
         run: |
-          apt-get update -qq
-          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq sudo git ca-certificates curl python3 openssh-client rsync zstd gh pandoc
+          # apt-get update only warns when the archive is unreachable, so retry the
+          # install through a mirror if it fails.
+          pkgs='sudo git ca-certificates curl python3 openssh-client rsync zstd gh pandoc'
+          get() { apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $pkgs; }
+          if ! get; then
+            echo 'apt: retrying through mirrors.edge.kernel.org'
+            sed -i -E 's#http://(archive|security)\.ubuntu\.com/ubuntu#http://mirrors.edge.kernel.org/ubuntu#g' /etc/apt/sources.list.d/*.sources /etc/apt/sources.list 2>/dev/null || true
+            get
+          fi
           mkdir -p "$HOME/.ssh"
           if [ "$HOME" != /root ]; then rm -rf /root/.ssh; ln -s "$HOME/.ssh" /root/.ssh; fi
       - name: Check the tag
@@ -176,7 +183,12 @@ jobs:
     env:
       TAG: ${{ inputs.tag }}
     steps:
-      - run: apt-get update -qq && apt-get install -y -qq git ca-certificates
+      - run: |
+          get() { apt-get update -qq && apt-get install -y -qq git ca-certificates; }
+          if ! get; then
+            sed -i -E 's#http://(archive|security)\.ubuntu\.com/ubuntu#http://mirrors.edge.kernel.org/ubuntu#g' /etc/apt/sources.list.d/*.sources /etc/apt/sources.list 2>/dev/null || true
+            get
+          fi
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
         with:
