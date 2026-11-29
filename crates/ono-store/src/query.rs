@@ -336,6 +336,9 @@ pub(crate) fn port_key(port: &str) -> String {
 /// that port as the far end of its own cable (also when the port's device
 /// does not list it: NX-OS may not). When one of a port's neighbours reports
 /// this device back, that one is the cable; the rest were heard through it.
+/// When several report it back (the bridge passes LLDP both ways, so those
+/// behind it hear this device too), the cable is the one that lists this
+/// device alone on one of its ports.
 /// A port with no confirmed neighbour keeps all of them (an IP phone and the
 /// PC behind it, neither speaking SNMP).
 fn heard_through(c: &Connection) -> Result<HashSet<(i64, String, i64)>> {
@@ -358,16 +361,31 @@ fn heard_through(c: &Connection) -> Result<HashSet<(i64, String, i64)>> {
             on_port.entry((b, port_key(&b_port))).or_default().insert(a);
         }
     }
+    // (device, the only neighbour on one of its ports). The bridge itself
+    // hears each neighbour alone on its own port; a device heard through
+    // the bridge shares its port with the bridge and the rest.
+    let alone: HashSet<(i64, i64)> = on_port
+        .iter()
+        .filter(|(_, remotes)| remotes.len() == 1)
+        .filter_map(|((dev, _), remotes)| remotes.first().map(|r| (*dev, *r)))
+        .collect();
     let mut out = HashSet::new();
     for ((dev, port), remotes) in on_port {
         if remotes.len() < 2 {
             continue;
         }
-        let confirmed: Vec<i64> = remotes
+        let reports_back = |r: &i64| reports.contains(&(*r, dev));
+        // A bridge that passes LLDP on passes it both ways, so the devices
+        // behind it may report this device back as well. The cable is then
+        // the neighbour that has this device alone on one of its ports.
+        let mut confirmed: Vec<i64> = remotes
             .iter()
             .copied()
-            .filter(|r| reports.contains(&(*r, dev)))
+            .filter(|r| reports_back(r) && alone.contains(&(*r, dev)))
             .collect();
+        if confirmed.is_empty() {
+            confirmed = remotes.iter().copied().filter(reports_back).collect();
+        }
         if confirmed.is_empty() || confirmed.len() == remotes.len() {
             continue;
         }

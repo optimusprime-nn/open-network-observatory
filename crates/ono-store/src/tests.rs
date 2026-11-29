@@ -3853,12 +3853,17 @@ fn neighbours_heard_through_a_bridge_are_not_on_the_cable() {
     // NX-OS names the port Ethernet1/21 in CDP and Eth1/21 in LLDP, and may
     // not list agg-switch at all: agg-switch's own CDP entry still puts it on
     // that port.
+    // The bridge passes LLDP both ways, so media-switch and pve3 may hear
+    // core1 too and report it back: agg-switch is still the cable, being
+    // the one that has core1 alone on a port.
     for nexus_lists_10g in [true, false] {
-        check_heard_through(nexus_lists_10g);
+        for behind_report_back in [false, true] {
+            check_heard_through(nexus_lists_10g, behind_report_back);
+        }
     }
 }
 
-fn check_heard_through(nexus_lists_10g: bool) {
+fn check_heard_through(nexus_lists_10g: bool, behind_report_back: bool) {
     let (_d, s) = open();
     let now = now_ms() as u64;
     let nb = |protocol, local: &str, name: &str, remote: &str, mgmt: &str| NeighborFacts {
@@ -3941,14 +3946,50 @@ fn check_heard_through(nexus_lists_10g: bool) {
             ),
         ],
     );
-    s.record_discovery(vec![core1, ten_g], None);
+    let mut seen = vec![core1, ten_g];
+    if behind_report_back {
+        for (addr, name, port, bridge_port) in [
+            ("10.0.30.3", "media-switch", "sfp-sfpplus1", "sfp-sfpplus1"),
+            ("10.0.30.4", "pve3", "eno1", "sfp-sfpplus3"),
+        ] {
+            seen.push(switch(
+                addr,
+                name,
+                vec![
+                    nb(
+                        NeighborProtocol::Lldp,
+                        port,
+                        "agg-switch",
+                        bridge_port,
+                        "10.0.30.2",
+                    ),
+                    nb(
+                        NeighborProtocol::Lldp,
+                        port,
+                        "core1",
+                        "Eth1/21",
+                        "10.0.30.1",
+                    ),
+                ],
+            ));
+        }
+    }
+    s.record_discovery(seen, None);
     s.flush();
 
-    let case = if nexus_lists_10g {
-        "core1 lists agg-switch"
-    } else {
-        "core1 does not list agg-switch"
-    };
+    let case = format!(
+        "core1 {} agg-switch, those behind {} core1",
+        if nexus_lists_10g {
+            "lists"
+        } else {
+            "does not list"
+        },
+        if behind_report_back {
+            "report"
+        } else {
+            "do not report"
+        },
+    );
     let t = s.topology(3_600_000, 5).unwrap();
     let id = |label: &str| t.nodes.iter().find(|n| n.label == label).unwrap().id;
     let (n1, tg, tv, pve) = (
@@ -3984,6 +4025,7 @@ fn check_heard_through(nexus_lists_10g: bool) {
     };
     assert_eq!(names(n1), ["agg-switch", "spare"], "{case}");
     assert_eq!(names(tv), ["agg-switch"], "{case}");
+    assert_eq!(names(pve), ["agg-switch"], "{case}");
 }
 
 #[test]
