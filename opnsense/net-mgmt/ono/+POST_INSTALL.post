@@ -7,3 +7,8 @@ fi
 if [ -x /usr/local/opnsense/mvc/script/run_migrations.php ]; then
 	/usr/local/opnsense/mvc/script/run_migrations.php || true
 fi
+# An update of the ono package stops ONO; start it again through configd
+# (pkg kills daemons its scripts start) when the plugin has it enabled.
+if [ -x /usr/local/etc/rc.d/ono ] && [ -x /usr/local/sbin/configctl ]     && /usr/local/etc/rc.d/ono enabled >/dev/null 2>&1     && ! /usr/local/etc/rc.d/ono status >/dev/null 2>&1; then
+	/usr/local/sbin/configctl ono start >/dev/null 2>&1 || true
+fi
