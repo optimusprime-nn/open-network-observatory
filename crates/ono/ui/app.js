@@ -403,14 +403,83 @@ async function map() {
 
   const ctx = canvas.getContext('2d');
   let nodes = [], edges = [], byId = new Map(), gatewayId = null;
-  let cam = { x: 0, y: 0, k: 1 }, hover = null, dragNode = null, panning = null, selected = null, tick = 0, userCam = false;
+  let cam = { x: 0, y: 0, k: 1 }, hover = null, dragNode = null, carried = [], panning = null, selected = null, tick = 0, userCam = false;
   const saved = JSON.parse(store.get('ono.map.pos') || '{}');
   const infra = new Set(['router', 'firewall', 'switch', 'access_point', 'external']);
 
   const layout = {
-    reset() { nodes.forEach((n) => { n.x = (Math.random() - .5) * 600; n.y = (Math.random() - .5) * 600; n.pinned = false; }); store.set('ono.map.pos', '{}'); this.heat = 1; userCam = false; },
+    reset() { nodes.forEach((n) => { n.pinned = false; }); Object.keys(saved).forEach((id) => delete saved[id]); store.set('ono.map.pos', '{}'); seedPositions(); this.heat = 1; userCam = false; },
     heat: 1,
   };
+  // Each node's neighbours over the given lines. The outside has only
+  // traffic lines, so it goes by its busiest one.
+  function linksOf(list) {
+    const links = new Map(nodes.map((n) => [n, []]));
+    const join = (e) => { links.get(e.a).push(e.b); links.get(e.b).push(e.a); };
+    const usable = list.filter((e) => e.a && e.b && e.a !== e.b);
+    usable.filter((e) => e.kind !== 'flow').forEach(join);
+    const flows = usable.filter((e) => e.kind === 'flow').sort((x, y) => y.bytes_per_s - x.bytes_per_s);
+    for (const e of flows) if (!links.get(e.a).length || !links.get(e.b).length) join(e);
+    return links;
+  }
+  // What moves with a dragged node: everything that hangs off it. Without the
+  // node the map falls into parts; the largest is the rest of the network and
+  // stays, the others come along.
+  function branchOf(node) {
+    const links = linksOf(edges), seen = new Set([node]), parts = [];
+    for (const start of links.get(node) || []) {
+      if (seen.has(start)) continue;
+      const part = [start]; seen.add(start);
+      for (const n of part) for (const m of links.get(n)) if (!seen.has(m)) { seen.add(m); part.push(m); }
+      parts.push(part);
+    }
+    return parts.sort((x, y) => y.length - x.length).slice(1).flat();
+  }
+  // Starting positions that follow the network: a tree from its middle, each
+  // branch in its own slice of the circle around its parent. From random
+  // positions the forces settle with branches caught across each other.
+  // Pinned nodes stay put and carry their branch with them.
+  function seedPositions() {
+    const links = linksOf(visibleEdges());
+    const walk = (root) => {
+      const parent = new Map([[root, null]]), order = [root];
+      for (const n of order) for (const m of links.get(n)) if (!parent.has(m)) { parent.set(m, n); order.push(m); }
+      return { parent, order };
+    };
+    const placed = new Set();
+    let offset = 0;
+    for (const start of [...nodes].sort((x, y) => links.get(y).length - links.get(x).length)) {
+      if (placed.has(start)) continue;
+      // The middle of the longest path keeps the tree shallow.
+      const last = walk(start).order.at(-1), across = walk(last);
+      const path = [];
+      for (let n = across.order.at(-1); n; n = across.parent.get(n)) path.push(n);
+      const root = path[path.length >> 1];
+      const { parent, order } = walk(root);
+      const leaves = new Map(), kids = new Map(order.map((n) => [n, []]));
+      for (const n of [...order].reverse()) {
+        const c = kids.get(n);
+        leaves.set(n, c.length ? c.reduce((sum, m) => sum + leaves.get(m), 0) : 1);
+        if (parent.get(n)) kids.get(parent.get(n)).push(n);
+      }
+      if (!root.pinned) { root.x = offset; root.y = 0; }
+      const slice = new Map([[root, [0, 2 * Math.PI]]]);
+      for (const n of order) {
+        placed.add(n);
+        let [from, width] = slice.get(n);
+        for (const m of kids.get(n)) {
+          const w = width * leaves.get(m) / leaves.get(n);
+          slice.set(m, [from, w]);
+          if (!m.pinned) {
+            const far = kids.get(m).length ? 260 : 110;
+            m.x = n.x + Math.cos(from + w / 2) * far; m.y = n.y + Math.sin(from + w / 2) * far;
+          }
+          from += w;
+        }
+      }
+      offset += 60 + 30 * Math.sqrt(order.length);
+    }
+  }
   function visible(n) {
     if (hidden.has(n.kind)) return false;
     if (siteF.value.startsWith('remote:')) { if (n.collector !== siteF.value.slice(7)) return false; }
@@ -431,6 +500,12 @@ async function map() {
       const node = { ...n, x: prev.x ?? p?.[0] ?? (Math.random() - .5) * 600, y: prev.y ?? p?.[1] ?? (Math.random() - .5) * 600, vx: 0, vy: 0, pinned: prev.pinned ?? !!p };
       byId.set(n.id, node); return node;
     });
+    // A refresh in the middle of a drag: carry on with the new node objects.
+    if (dragNode) {
+      const now = byId.get(dragNode.id);
+      if (now) { now.moved = dragNode.moved; now.down = dragNode.down; }
+      dragNode = now || null; carried = carried.map((n) => byId.get(n.id)).filter(Boolean);
+    }
     edges = t.edges.map((e) => ({ ...e, a: byId.get(e.from), b: byId.get(e.to) }));
     // New nodes start next to an already-placed neighbor instead of at random.
     for (const e of edges) {
@@ -442,7 +517,7 @@ async function map() {
     }
     for (const n of nodes) n.degree = 0;
     for (const e of edges) { if (e.a) e.a.degree++; if (e.b) e.b.degree++; }
-    if (old.size === 0) layout.heat = 1;
+    if (old.size === 0) { seedPositions(); layout.heat = 1; }
     else if (nodes.length !== old.size) layout.heat = Math.max(layout.heat, .5);
     if (!nodes.length) {
       wrap.append(h('div', { class: 'empty', id: 'map-empty', style: { position: 'absolute', top: '40%', width: '100%' } },
@@ -616,7 +691,10 @@ async function map() {
     const r = canvas.getBoundingClientRect(), px = e.clientX - r.left, py = e.clientY - r.top;
     if (dragNode) {
       if (!dragNode.moved && Math.hypot(e.clientX - dragNode.down[0], e.clientY - dragNode.down[1]) < 5) return;
-      [dragNode.x, dragNode.y] = toWorld(px, py); dragNode.pinned = true; dragNode.moved = true; userCam = true; layout.heat = Math.max(layout.heat, .08); return;
+      if (!dragNode.moved) carried = e.shiftKey ? [] : branchOf(dragNode);
+      const [x, y] = toWorld(px, py), dx = x - dragNode.x, dy = y - dragNode.y;
+      for (const n of carried) { n.x += dx; n.y += dy; }
+      dragNode.x = x; dragNode.y = y; dragNode.pinned = true; dragNode.moved = true; userCam = true; layout.heat = Math.max(layout.heat, .08); return;
     }
     if (panning) { cam.x = panning.cx + e.clientX - panning.x; cam.y = panning.cy + e.clientY - panning.y; userCam = true; return; }
     if (e.target !== canvas) return;
@@ -633,7 +711,7 @@ async function map() {
   const onUp = () => {
     if (dragNode) { if (!dragNode.moved) select(dragNode); else savePositions(); }
     else if (panning && Math.hypot(cam.x - panning.cx, cam.y - panning.cy) < 3) { selected = null; closeDrawer(); }
-    dragNode = null; panning = null; canvas.classList.remove('dragging');
+    dragNode = null; carried = []; panning = null; canvas.classList.remove('dragging');
   };
   window.addEventListener('mousemove', onMove); window.addEventListener('mouseup', onUp);
   canvas.addEventListener('dblclick', (e) => { const n = pick(e.offsetX, e.offsetY); if (n) { n.pinned = false; layout.heat = .3; savePositions(); } });

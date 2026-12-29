@@ -324,7 +324,11 @@ Lines carrying traffic are coloured and animated. Useful controls:
   link too short for its label shows it when you hover or select one of its
   devices.
 - **All sites** and **Group by site**: one site, or sites clustered.
-- **Re-layout**, **Fit**, **Export PNG**.
+- **Drag** a device to place it; it stays where you drop it. What hangs off it
+  (a switch's hosts, the switches behind it) moves along. Hold **Shift** to move
+  only the device. Double-click it to let it float again.
+- **Re-layout** arranges the whole map afresh and forgets dropped positions.
+- **Fit**, **Export PNG**.
 
 Click a device to open its panel.
 
