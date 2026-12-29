@@ -919,8 +919,10 @@ Work through these in order:
   (OPNsense) or `allowed_hosts` in `[server]` of `ono.toml`.
 - **Times out from the LAN**: ONO listens on `127.0.0.1`, or no firewall rule
   passes TCP to the dashboard port.
-- **After an ACME renewal on OPNsense**: restart ONO so it picks up the new
-  certificate.
+- **The certificate has expired after an ACME renewal on OPNsense**: up to ONO
+  0.1.21 and plugin 0.1_14, ONO read its certificate only when it started.
+  Restart ONO. Later versions pick up a renewal by themselves within about an
+  hour.
 
 ### ONO does not start on OPNsense after a reboot
 

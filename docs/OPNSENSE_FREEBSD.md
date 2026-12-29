@@ -191,11 +191,12 @@ tab:
   Administration). `scripts/OPNsense/ONO/export_cert.php` copies it with its CA
   chain to `/usr/local/etc/ono/ono-tls-cert.pem` and its key to
   `ono-tls-key.pem` (root:ono, 0640) before every start or restart of the
-  service. Using the GUI's certificate matters when the GUI sends HSTS: HSTS
+  service and every hour (at 17 past). Using the GUI's certificate matters when the GUI sends HSTS: HSTS
   applies to the host name on every port, so a browser will not let anyone
   click past a self-signed certificate on `https://<firewall name>:8787`.
-  After an ACME renewal restart ONO (an ACME automation can run "Restart Open
-  Network Observatory"); at boot the last exported copy is used. If the
+  ONO checks its certificate files every minute and serves a new pair without
+  a restart, so an ACME renewal is in use within about an hour (up to plugin
+  0.1_14, restart ONO after a renewal); at boot the last exported copy is used. If the
   certificate cannot be found, the existing copy is kept, or the rc.d script
   creates a self-signed pair.
 - The ONO UI asks for the token once and stores it in the browser for the ONO

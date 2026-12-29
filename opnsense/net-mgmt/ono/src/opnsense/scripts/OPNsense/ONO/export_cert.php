@@ -14,8 +14,8 @@
  * exactly these files; when nothing can be exported they are left alone and
  * the rc.d script creates a self-signed pair if none exists.
  *
- * Runs as root from service.sh before every start and restart. Takes no
- * arguments. Exit status 0 when exported or deliberately skipped.
+ * Runs as root from service.sh before every start and restart, and hourly from
+ * cron (ono_cron) so that ACME renewals reach ONO. Takes no arguments. Exit status 0 when exported or deliberately skipped.
  */
 
 require_once 'script/load_phalcon.php';
@@ -65,7 +65,7 @@ function write_file($path, $data, $mode)
 
 $config = Config::getInstance()->object();
 $ono = isset($config->OPNsense->ONO) ? $config->OPNsense->ONO : null;
-if ($ono === null || (string)$ono->general->tls === '0') {
+if ($ono === null || (string)$ono->general->enabled !== '1' || (string)$ono->general->tls === '0') {
     exit(0);
 }
 
