@@ -383,7 +383,7 @@ impl Store {
                     t: r.get(0)?,
                     checks: r.get(1)?,
                     ok,
-                    avg_rtt_ms: (ok > 0).then(|| sum as f64 / ok as f64),
+                    avg_rtt_ms: (ok > 0).then_some(sum as f64 / ok as f64),
                 })
             })?
             .collect()
