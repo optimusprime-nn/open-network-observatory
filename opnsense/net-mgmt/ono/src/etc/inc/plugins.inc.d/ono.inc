@@ -31,6 +31,20 @@ function ono_services()
 }
 
 /**
+ * Copy a renewed certificate (ACME) from System: Trust every hour. ONO
+ * notices the new files and serves them without a restart.
+ */
+function ono_cron()
+{
+    // Always listed: enabling ONO does not rewrite the crontab. The script
+    // does nothing while ONO or its HTTPS is off.
+    $jobs = [];
+    $jobs[]['autocron'] = ['/usr/local/sbin/configctl -d ono certificate', '17'];
+
+    return $jobs;
+}
+
+/**
  * Offer the settings for HA configuration sync.
  */
 function ono_xmlrpc_sync()

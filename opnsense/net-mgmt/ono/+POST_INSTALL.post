@@ -12,3 +12,7 @@ fi
 if [ -x /usr/local/etc/rc.d/ono ] && [ -x /usr/local/sbin/configctl ]     && /usr/local/etc/rc.d/ono enabled >/dev/null 2>&1     && ! /usr/local/etc/rc.d/ono status >/dev/null 2>&1; then
 	/usr/local/sbin/configctl ono start >/dev/null 2>&1 || true
 fi
+# Write the plugin's hourly certificate job (ono_cron) to the crontab.
+if [ -x /usr/local/sbin/configctl ]; then
+	/usr/local/sbin/configctl cron restart >/dev/null 2>&1 || true
+fi

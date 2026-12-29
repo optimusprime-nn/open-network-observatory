@@ -513,7 +513,7 @@ impl Store {
                         t: r.get(0)?,
                         checks: r.get(1)?,
                         ok,
-                        avg_rtt_ms: (ok > 0).then(|| rtt as f64 / ok as f64),
+                        avg_rtt_ms: (ok > 0).then_some(rtt as f64 / ok as f64),
                     })
                 })?
                 .collect::<rusqlite::Result<_>>()?;
@@ -522,7 +522,7 @@ impl Store {
                     .iter()
                     .filter(|p| p.t >= from - 3_600_000)
                     .fold((0, 0), |(c, o), p| (c + p.checks, o + p.ok));
-                (checks > 0).then(|| ok as f64 / checks as f64 * 100.0)
+                (checks > 0).then_some(ok as f64 / checks as f64 * 100.0)
             };
             Ok(AvailabilitySummary {
                 uptime_24h: ratio(now - 86_400_000),

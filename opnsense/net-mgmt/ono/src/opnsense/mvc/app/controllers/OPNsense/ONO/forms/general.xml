@@ -35,7 +35,7 @@
         <id>ono.general.certificate</id>
         <label>Certificate</label>
         <type>dropdown</type>
-        <help>Certificate (with its private key) from System: Trust: Certificates for the ONO web UI. "Same as the web GUI" follows System: Settings: Administration, so a browser that trusts the firewall's GUI (and a host that sends HSTS) trusts ONO too. It is copied to /usr/local/etc/ono at every start or restart of the service: after an ACME renewal, restart ONO (an ACME automation can run "Restart Open Network Observatory"). If the certificate cannot be found, ONO keeps the copy it has, or creates a self-signed one.</help>
+        <help>Certificate (with its private key) from System: Trust: Certificates for the ONO web UI. "Same as the web GUI" follows System: Settings: Administration, so a browser that trusts the firewall's GUI (and a host that sends HSTS) trusts ONO too. It is copied to /usr/local/etc/ono at every start of the service and every hour, so a renewed (ACME) certificate is in use within about an hour, without a restart. If the certificate cannot be found, ONO keeps the copy it has, or creates a self-signed one.</help>
     </field>
     <field>
         <id>ono.general.allowed_hosts</id>

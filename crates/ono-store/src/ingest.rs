@@ -1474,7 +1474,7 @@ pub(crate) fn interfaces(
                 (None, None) => return None,
                 (a, b) => a.unwrap_or(0) + b.unwrap_or(0),
             };
-            (mins >= 1.0 / 60.0).then(|| d as f64 / mins)
+            (mins >= 1.0 / 60.0).then_some(d as f64 / mins)
         });
         tx.execute(
             "INSERT INTO interfaces(device_id, if_index, name, descr, alias, mac, speed_bps, oper_up,

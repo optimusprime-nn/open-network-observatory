@@ -423,7 +423,8 @@ pub fn run(opts: &PipelineOptions) -> Result<PipelineResult, String> {
         db_bytes_before,
         db_bytes: st.db_bytes,
         db_bytes_after_close,
-        db_bytes_per_flow: (st.flows_written > 0).then(|| new_db as f64 / st.flows_written as f64),
+        db_bytes_per_flow: (st.flows_written > 0)
+            .then_some(new_db as f64 / st.flows_written as f64),
         queries,
     })
 }

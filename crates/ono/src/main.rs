@@ -697,6 +697,12 @@ pub(crate) fn serve(
             if open {
                 open_browser(&url);
             }
+            tokio::spawn(tls::follow_renewals(
+                tls.clone(),
+                cert.clone(),
+                key.clone(),
+                Duration::from_secs(60),
+            ));
             let handle = axum_server::Handle::new();
             let h = handle.clone();
             tokio::spawn(async move {
