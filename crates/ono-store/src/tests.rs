@@ -14,6 +14,18 @@ fn open() -> (tempfile::TempDir, Store) {
     (dir, store)
 }
 
+/// For tests that read back the last minute of traffic. It is stored by clock
+/// minute, so traffic sent just before a minute ends has left that window
+/// once the next one starts: wait for the next minute if this one is nearly
+/// over.
+fn open_clear_of_the_minute_end() -> (tempfile::TempDir, Store) {
+    let left = 60_000 - now_ms().rem_euclid(60_000);
+    if left < 15_000 {
+        std::thread::sleep(std::time::Duration::from_millis(left as u64 + 50));
+    }
+    open()
+}
+
 fn mac(s: &str) -> Mac {
     s.parse().unwrap()
 }
@@ -302,7 +314,7 @@ fn arp_lines_come_from_routers_only() {
 
 #[test]
 fn traffic_appears_on_nodes_edges_and_external() {
-    let (_d, s) = open();
+    let (_d, s) = open_clear_of_the_minute_end();
     s.record_discovery(
         vec![
             obs("10.0.0.1", Some("00:00:00:00:00:01")),
@@ -344,7 +356,7 @@ fn traffic_appears_on_nodes_edges_and_external() {
 
 #[test]
 fn external_traffic_lines_are_capped_at_the_busiest() {
-    let (_d, s) = open();
+    let (_d, s) = open_clear_of_the_minute_end();
     let n = MAX_EXTERNAL_EDGES + 5;
     let hosts: Vec<_> = (1..=n)
         .map(|i| {
@@ -383,17 +395,7 @@ fn external_traffic_lines_are_capped_at_the_busiest() {
 
 #[test]
 fn unlinked_devices_and_outside_traffic_go_through_the_gateway() {
-    // Traffic is kept per minute and a 1-minute map counts the minutes that
-    // started in the last 60 s. A packet stored just before a minute ends
-    // drops out of that window a few seconds later, so on a slow runner the
-    // second map below saw no traffic. Start well clear of the minute's end.
-    let into_minute = now_ms() % 60_000;
-    if into_minute > 45_000 {
-        std::thread::sleep(std::time::Duration::from_millis(
-            (60_000 - into_minute + 100) as u64,
-        ));
-    }
-    let (_d, s) = open();
+    let (_d, s) = open_clear_of_the_minute_end();
     s.record_discovery(
         vec![
             obs("10.0.2.1", Some("00:00:00:00:02:01")),
@@ -453,7 +455,7 @@ fn unlinked_devices_and_outside_traffic_go_through_the_gateway() {
 
 #[test]
 fn clients_go_behind_the_access_point_that_exports_their_traffic() {
-    let (_d, s) = open();
+    let (_d, s) = open_clear_of_the_minute_end();
     s.record_discovery(
         vec![
             obs("10.0.3.1", Some("00:00:00:00:03:01")),
@@ -2758,7 +2760,7 @@ fn factory_macs_and_different_phones_stay_apart() {
 
 #[test]
 fn a_hosts_own_line_carries_all_of_its_traffic() {
-    let (_d, s) = open();
+    let (_d, s) = open_clear_of_the_minute_end();
     let now = now_ms() as u64;
     let mut fw = HostObservation::new(ip("10.0.11.1"), ObservationSource::Snmp, now);
     fw.snmp = Some(SnmpFacts {
@@ -2829,7 +2831,7 @@ fn a_hosts_own_line_carries_all_of_its_traffic() {
 
 #[test]
 fn a_switch_that_exports_flows_places_no_hosts() {
-    let (_d, s) = open();
+    let (_d, s) = open_clear_of_the_minute_end();
     let now = now_ms() as u64;
     // The NAS is a VM: its host's port on the core switch sees the host and
     // its VMs (a shared port). A 10G switch on the way to the firewall
@@ -2896,7 +2898,7 @@ fn a_switch_that_exports_flows_places_no_hosts() {
 
 #[test]
 fn virtual_machines_hang_off_their_host() {
-    let (_d, s) = open();
+    let (_d, s) = open_clear_of_the_minute_end();
     let now = now_ms() as u64;
     let hypervisor = "0c:c4:7a:00:bd:c8";
     let vms = [
