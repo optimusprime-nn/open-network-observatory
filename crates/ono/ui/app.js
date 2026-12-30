@@ -386,29 +386,32 @@ async function map() {
     [...KINDS, 'external'].map((k) => h('label', {}, h('input', { type: 'checkbox', checked: !hidden.has(k), onchange: (e) => { e.target.checked ? hidden.delete(k) : hidden.add(k); store.set('ono.map.hidden', JSON.stringify([...hidden])); } }),
       h('span', { class: 'dot', style: { background: kindColor(k) } }), KIND_LABEL[k])),
     h('span', { class: 'muted' }, h('span', { class: 'edge-key' }), ' LLDP/CDP ', h('span', { class: 'edge-key medium' }), ' switch port / VM on its host ', h('span', { class: 'edge-key low' }), ' ARP/via gateway/flow'));
-  wrap.append(canvas,
-    h('div', { class: 'map-tools' }, search, window_, siteF,
-      h('label', { class: 'pill', title: 'Pull devices of the same site together' }, bySite, 'Group by site'), remoteLabel,
-      h('label', { class: 'pill' }, hideHosts, 'Infrastructure only'),
-      h('label', { class: 'pill' }, showArp, 'Inferred links'),
-      h('label', { class: 'pill' }, animate, 'Animate traffic'),
-      h('label', { class: 'pill', title: "Write each link's traffic rate along its line" }, rates, 'Link rates'),
-      h('button', { onclick: () => { layout.reset(); } }, 'Re-layout'),
-      h('button', { onclick: () => { userCam = false; fit(); } }, 'Fit'),
-      h('button', { title: 'Download the current view as PNG', onclick: () => {
-        const a = h('a', { href: canvas.toDataURL('image/png'), download: `ono-map-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-')}.png` }); a.click();
-      } }, 'Export PNG')),
-    legend);
+  const tools = h('div', { class: 'map-tools' }, search, window_, siteF,
+    h('label', { class: 'pill', title: 'Pull devices of the same site together' }, bySite, 'Group by site'), remoteLabel,
+    h('label', { class: 'pill' }, hideHosts, 'Infrastructure only'),
+    h('label', { class: 'pill' }, showArp, 'Inferred links'),
+    h('label', { class: 'pill' }, animate, 'Animate traffic'),
+    h('label', { class: 'pill', title: "Write each link's traffic rate along its line" }, rates, 'Link rates'),
+    h('button', { onclick: () => { layout.reset(); } }, 'Re-layout'),
+    h('button', { onclick: () => { userCam = false; fit(); } }, 'Fit'),
+    h('button', { title: 'Download the current view as PNG', onclick: () => {
+      const a = h('a', { href: canvas.toDataURL('image/png'), download: `ono-map-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-')}.png` }); a.click();
+    } }, 'Export PNG'));
+  wrap.append(canvas, tools, legend);
   view.append(wrap);
 
   const ctx = canvas.getContext('2d');
   let nodes = [], edges = [], byId = new Map(), gatewayId = null;
   let cam = { x: 0, y: 0, k: 1 }, hover = null, dragNode = null, carried = [], panning = null, selected = null, tick = 0, userCam = false;
-  const saved = JSON.parse(store.get('ono.map.pos') || '{}');
+  // Dropped positions. Those saved up to v0.1.22 (as ono.map.pos) are left out:
+  // most are from when a drag moved one device without its branch, and holding
+  // on to those spots tangles the layout that follows the network.
+  const POSITIONS = 'ono.map.positions';
+  const saved = JSON.parse(store.get(POSITIONS) || '{}');
   const infra = new Set(['router', 'firewall', 'switch', 'access_point', 'external']);
 
   const layout = {
-    reset() { nodes.forEach((n) => { n.pinned = false; }); Object.keys(saved).forEach((id) => delete saved[id]); store.set('ono.map.pos', '{}'); seedPositions(); this.heat = 1; userCam = false; },
+    reset() { nodes.forEach((n) => { n.pinned = false; }); Object.keys(saved).forEach((id) => delete saved[id]); store.set(POSITIONS, '{}'); seedPositions(); this.heat = 1; userCam = false; },
     heat: 1,
   };
   // Each node's neighbours over the given lines. The outside has only
@@ -577,9 +580,13 @@ async function map() {
     const vs = nodes.filter(visible); if (!vs.length) return;
     const xs = vs.map((n) => n.x), ys = vs.map((n) => n.y);
     const [x0, x1, y0, y1] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
-    const w = canvas.clientWidth, hh = canvas.clientHeight;
-    cam.k = Math.min(2, Math.max(.15, Math.min(w / (x1 - x0 + 160), hh / (y1 - y0 + 160))));
-    cam.x = -(x0 + x1) / 2 * cam.k; cam.y = -(y0 + y1) / 2 * cam.k;
+    // The room between the controls at the top and the legend at the bottom,
+    // or the whole canvas when they leave too little.
+    const w = canvas.clientWidth, full = canvas.clientHeight;
+    let top = tools.offsetTop + tools.offsetHeight, bottom = legend.offsetTop;
+    if (bottom - top < full * .4) { top = 0; bottom = full; }
+    cam.k = Math.min(2, Math.max(.15, Math.min(w / (x1 - x0 + 160), (bottom - top) / (y1 - y0 + 100))));
+    cam.x = -(x0 + x1) / 2 * cam.k; cam.y = (top + bottom - full) / 2 - (y0 + y1) / 2 * cam.k;
   }
   const toWorld = (px, py) => [(px - canvas.clientWidth / 2 - cam.x) / cam.k, (py - canvas.clientHeight / 2 - cam.y) / cam.k];
   function pick(px, py) {
@@ -661,10 +668,13 @@ async function map() {
       if (n === selected || match(n)) { ctx.strokeStyle = css('warn'); ctx.lineWidth = 3.5; ctx.stroke(); }
       ctx.fillStyle = '#fff'; ctx.font = `bold ${Math.round(r * .9)}px system-ui`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
       ctx.fillText(KIND_GLYPH[n.kind] || '?', n.x, n.y + 1);
-      if (cam.k > .45 || infra.has(n.kind) || n === focus || match(n)) {
-        ctx.font = `${n === focus ? 'bold ' : ''}12px system-ui`; ctx.textBaseline = 'top';
+      // Zoomed out, only what others hang off is named, in readable letters.
+      const hub = infra.has(n.kind) || n.degree > 2;
+      if (cam.k > .45 || hub || n === focus || match(n)) {
+        const size = hub || n === focus || match(n) ? Math.max(12, 10.5 / cam.k) : 12;
+        ctx.font = `${n === focus ? 'bold ' : ''}${size}px system-ui`; ctx.textBaseline = 'top';
         const label = n.label.length > 28 ? n.label.slice(0, 27) + '…' : n.label;
-        ctx.lineWidth = 3; ctx.strokeStyle = panel; ctx.strokeText(label, n.x, n.y + r + 4);
+        ctx.lineWidth = size / 4; ctx.strokeStyle = panel; ctx.strokeText(label, n.x, n.y + r + 4);
         ctx.fillStyle = text; ctx.fillText(label, n.x, n.y + r + 4);
       }
       ctx.textAlign = 'start'; ctx.textBaseline = 'alphabetic';
@@ -680,7 +690,7 @@ async function map() {
     draw();
     raf = requestAnimationFrame(frame);
   }
-  const savePositions = () => { const o = {}; nodes.forEach((n) => { if (n.pinned) o[n.id] = [Math.round(n.x), Math.round(n.y)]; }); store.set('ono.map.pos', JSON.stringify(o)); };
+  const savePositions = () => { const o = {}; nodes.forEach((n) => { if (n.pinned) o[n.id] = [Math.round(n.x), Math.round(n.y)]; }); store.set(POSITIONS, JSON.stringify(o)); };
 
   canvas.addEventListener('mousedown', (e) => {
     const n = pick(e.offsetX, e.offsetY);
