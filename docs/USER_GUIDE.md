@@ -328,6 +328,7 @@ Lines carrying traffic are coloured and animated. Useful controls:
   (a switch's hosts, the switches behind it) moves along. Hold **Shift** to move
   only the device. Double-click it to let it float again.
 - **Re-layout** arranges the whole map afresh and forgets dropped positions.
+  Positions dropped in v0.1.22 or earlier are not used by later versions.
 - **Fit**, **Export PNG**.
 
 Click a device to open its panel.
