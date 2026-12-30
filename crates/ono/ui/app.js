@@ -41,6 +41,9 @@ function h(tag, attrs, ...kids) {
   }
   return el;
 }
+// Replaces what an element holds, leaving out null and false as h() does: the
+// browser's own replaceChildren writes them out as text.
+const fill = (el, ...kids) => el.replaceChildren(...kids.flat(Infinity).filter((k) => k != null && k !== false));
 const css = (name) => getComputedStyle(document.documentElement).getPropertyValue('--' + name).trim();
 const kindColor = (k) => css(k) || css('unknown');
 function bytes(n) {
@@ -321,7 +324,7 @@ async function overview() {
       api('/traffic/top?by=talkers&minutes=60&limit=8'), api('/traffic/top?by=ports&minutes=60&limit=8')]);
     const stat = (v, l, sub) => h('div', { class: 'card stat' }, h('div', { class: 'v' }, v), h('div', { class: 'l' }, l), sub && h('div', { class: 's' }, sub));
     const nf = s && s.netflow.collector;
-    cards.replaceChildren(
+    fill(cards,
       h('a', { href: '#/events', class: 'card stat', style: { color: 'inherit', borderColor: o.down.length ? 'var(--bad)' : '' } },
         h('div', { class: 'v', style: { color: o.down.length ? 'var(--bad)' : o.open_alerts ? 'var(--warn)' : '' } }, o.down.length ? `${o.down.length} down` : num(o.open_alerts)),
         h('div', { class: 'l' }, o.down.length ? 'Monitored devices down' : 'Open alerts'),
@@ -691,7 +694,7 @@ async function map() {
     const r = canvas.getBoundingClientRect(), px = e.clientX - r.left, py = e.clientY - r.top;
     if (dragNode) {
       if (!dragNode.moved && Math.hypot(e.clientX - dragNode.down[0], e.clientY - dragNode.down[1]) < 5) return;
-      if (!dragNode.moved) carried = e.shiftKey ? [] : branchOf(dragNode);
+      if (!dragNode.moved) { carried = e.shiftKey ? [] : branchOf(dragNode); $('#tooltip').hidden = true; }
       const [x, y] = toWorld(px, py), dx = x - dragNode.x, dy = y - dragNode.y;
       for (const n of carried) { n.x += dx; n.y += dy; }
       dragNode.x = x; dragNode.y = y; dragNode.pinned = true; dragNode.moved = true; userCam = true; layout.heat = Math.max(layout.heat, .08); return;
@@ -701,7 +704,7 @@ async function map() {
     hover = pick(px, py);
     const tip = $('#tooltip');
     if (hover) {
-      tip.replaceChildren(h('b', {}, hover.label), h('div', {}, KIND_LABEL[hover.kind] || hover.kind, hover.ip ? ' · ' + hover.ip : ''),
+      fill(tip, h('b', {}, hover.label), h('div', {}, KIND_LABEL[hover.kind] || hover.kind, hover.ip ? ' · ' + hover.ip : ''),
         hover.vendor && h('div', { class: 'muted' }, hover.vendor), h('div', {}, 'Traffic: ', bps(hover.bytes_per_s)),
         h('div', { class: 'muted' }, hover.status === 'up' ? 'Seen ' + ago(hover.last_seen) : 'Not seen since ' + when(hover.last_seen)));
       tip.style.left = e.clientX + 14 + 'px'; tip.style.top = e.clientY + 14 + 'px'; tip.hidden = false;
@@ -1298,7 +1301,7 @@ async function analysis() {
           : h('p', { class: 'muted' }, 'No traffic to public addresses in this period.'));
     // Names still being looked up show on a quick second load.
     if (outsideRows.some((a) => a.name_pending) && !pendingTimer) pendingTimer = setTimeout(() => { pendingTimer = null; if (document.body.contains(body)) load().catch(() => {}); }, 8000);
-    body.replaceChildren(
+    fill(body,
       categories, talkers, outside,
       card('Protocols', null, rankedBars(d.protocols.slice(0, 8), (r) => r.bytes, bytes, (r) => r.name)),
       card('Applications', 'By port and protocol: encrypted traffic shows as TLS or QUIC, not the service inside.', apps.length ? rankedBars(apps.slice(0, 12), (r) => r.bytes, bytes, appLabel) : empty('No recognised applications', '')),
@@ -1695,7 +1698,7 @@ function monitorBox(d) {
       toast(Number(e.target.value) ? 'Alerts muted' : 'Alerts unmuted');
     } }, [['0', a.muted_until ? 'Unmute' : 'Not muted'], ['60', 'Mute 1 hour'], ['480', 'Mute 8 hours'], ['1440', 'Mute 24 hours'], ['10080', 'Mute 7 days']]
       .map(([v, t]) => h('option', { value: v }, t)));
-    box.replaceChildren(
+    fill(box,
       a.muted_until && h('div', { class: 'pill', style: { marginBottom: '6px' } }, '🔕 Alerts muted until ' + when(a.muted_until)),
       h('div', { class: 'row' }, a.state !== 'unknown' ? h('span', { class: 'pill' }, statusDot(a.state), a.state === 'up' ? 'Up' : 'Down', a.state_since ? ' since ' + ago(a.state_since).replace(' ago', '') : '') : h('span', { class: 'muted' }, 'Not checked yet'),
         a.state === 'up' && a.last_rtt_ms != null && h('span', { class: 'muted' }, `${a.last_rtt_ms} ms`), h('span', { class: 'spacer' }), sel, mute),
@@ -2114,7 +2117,7 @@ function deviceChecks(d) {
     const list = await api('/services?device=' + d.id).catch(() => []);
     const ip = d.ip || (d.addresses || [])[0]?.ip || '';
     const guess = ip ? ((d.open_ports || []).includes(443) ? `https://${ip}/` : (d.open_ports || []).includes(80) ? `http://${ip}/` : '') : '';
-    box.replaceChildren(list.length ? checkTable(list, load, true) : h('div', { class: 'muted' }, 'No service checks for this device.'),
+    fill(box, list.length ? checkTable(list, load, true) : h('div', { class: 'muted' }, 'No service checks for this device.'),
       canManage() && h('div', { class: 'row', style: { marginTop: '6px' } },
         h('button', { onclick: () => checkForm(null, load, { device_id: d.id, target: guess }) }, 'Add a check')));
   };
@@ -2256,7 +2259,7 @@ async function versionsDialog(j) {
   };
   const a = h('select', {}, versions.map((v, i) => h('option', { value: v.id, selected: i === 1 }, label(v))));
   const b = h('select', {}, versions.map((v, i) => h('option', { value: v.id, selected: i === 0 }, label(v))));
-  list.replaceChildren(
+  fill(list,
     h('table', { style: { marginTop: '8px' } }, h('thead', {}, h('tr', {}, ['Fetched', 'Last seen', 'Lines', 'Change', ''].map((t) => h('th', {}, t)))),
       h('tbody', {}, versions.map((v) => h('tr', {},
         h('td', {}, when(v.taken_ms)), h('td', { class: 'muted' }, ago(v.last_seen_ms)), h('td', { class: 'num' }, num(v.lines)),
@@ -2275,7 +2278,7 @@ function deviceBackups(d) {
   const load = async () => {
     const r = await api('/config-backups?device=' + d.id).catch(() => ({ jobs: [], profiles: [] }));
     const ip = d.ip || (d.addresses || [])[0]?.ip || '';
-    box.replaceChildren(r.jobs.length ? backupTable(r.jobs, load, true) : h('div', { class: 'muted' }, 'No configuration backups for this device.'),
+    fill(box, r.jobs.length ? backupTable(r.jobs, load, true) : h('div', { class: 'muted' }, 'No configuration backups for this device.'),
       canManage() && r.profiles.length > 0 && h('div', { class: 'row', style: { marginTop: '6px' } },
         h('button', { onclick: () => backupForm(null, load, { device_id: d.id, target: ip, name: `${d.label || d.sys_name || d.hostname || ip} config` }, r.profiles) }, 'Back up its configuration')));
   };
